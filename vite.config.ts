@@ -13,5 +13,32 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
+              return 'vendor-react';
+            }
+            if (id.includes('lucide-react')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('zustand') || id.includes('immer') || id.includes('dexie')) {
+              return 'vendor-state';
+            }
+            return 'vendor-misc';
+          }
+          if (id.includes('/src/data/storyEvents')) {
+            return 'world-stories';
+          }
+          if (id.includes('/src/data/')) {
+            return 'world-data';
+          }
+          if (id.includes('/src/components/tabs/')) {
+            return 'ui-tabs';
+          }
+        },
+      },
+    },
   },
 });

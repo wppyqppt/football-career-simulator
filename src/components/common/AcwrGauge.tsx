@@ -57,7 +57,7 @@ function getAcwrZone(acwr: number): AcwrZone {
 
 // Convert polar angle (180 = left, 0 = right) to SVG cartesian on center (CX, CY)
 const CX = 140;
-const CY = 138;
+const CY = 132;
 const R = 98;
 const MAX_ACWR = 2.0;
 
@@ -144,7 +144,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
       {/* Semi-circular SVG Gauge */}
       <div className="flex flex-col items-center">
         <svg
-          viewBox="0 0 280 162"
+          viewBox="0 0 280 202"
           className="w-full h-auto block max-w-[276px] select-none overflow-visible"
           role="meter"
           aria-valuenow={Number(acwr.toFixed(2))}
@@ -218,24 +218,25 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             />
           </g>
 
-          {/* Numeric readout */}
+          {/* Numeric readout placed clearly below pivot with generous spacing */}
           <text
             x={CX}
-            y={CY - 30}
+            y={CY + 40}
             textAnchor="middle"
             fontSize="30"
             fontWeight="900"
-            className="tabular-nums"
+            className="tabular-nums select-none"
             fill={zone.accentVar}
           >
             {acwr.toFixed(2)}
           </text>
           <text
             x={CX}
-            y={CY - 15}
+            y={CY + 60}
             textAnchor="middle"
-            fontSize="10"
+            fontSize="10.5"
             fontWeight="500"
+            className="select-none"
             fill="var(--text-muted)"
           >
             急性 / 慢性负荷比
@@ -243,7 +244,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
         </svg>
 
         <p
-          className="text-[11px] text-center leading-snug -mt-1"
+          className="text-[11px] text-center leading-snug mt-1"
           style={{ color: 'var(--text-secondary)' }}
         >
           {zone.hint}

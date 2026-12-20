@@ -154,6 +154,18 @@ export function formatMoney(eur: number): string {
   return `${sign}€${Math.round(abs).toLocaleString()}`;
 }
 
+export function formatWage(eur: number): string {
+  const abs = Math.abs(eur);
+  const sign = eur < 0 ? '-' : '';
+  if (abs >= 1_000_000) {
+    return `${sign}€${(abs / 1_000_000).toFixed(2)}M`;
+  }
+  if (abs >= 10_000) {
+    return `${sign}€${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  return `${sign}€${Math.round(abs).toLocaleString()}`;
+}
+
 export function formatSeasonLabel(season: number): string {
   return `${season}/${String((season + 1) % 100).padStart(2, '0')}`;
 }

@@ -32,7 +32,9 @@ import {
 import {
   LOCKER_TIER_META,
   POSITION_META,
+  SQUAD_STATUS_META,
   TACTICAL_STYLE_LABELS,
+  clamp,
   formatMoney,
   formatSeasonLabel,
 } from '../../engine/constants';
@@ -45,6 +47,32 @@ const TIER_ORDER: LockerRoomTier[] = [
   'core_leader',
   'captain',
 ];
+
+const TIER_REQUIREMENTS: Record<
+  LockerRoomTier,
+  { shortReq: string; hint: string }
+> = {
+  youth_rookie: {
+    shortReq: '初始层级',
+    hint: '梯队新星起点',
+  },
+  fringe: {
+    shortReq: '威望 ≥34',
+    hint: '综合威望达到 34',
+  },
+  regular: {
+    shortReq: '支持 ≥40 · 威望 ≥52',
+    hint: '更衣室支持度 ≥40 且综合威望 ≥52',
+  },
+  core_leader: {
+    shortReq: '支持 ≥62 · 威望 ≥72',
+    hint: '更衣室支持度 ≥62 且综合威望 ≥72',
+  },
+  captain: {
+    shortReq: '支持 ≥78 · 领导力 ≥65 · 队龄 ≥2季',
+    hint: '支持度 ≥78、领导力 ≥65、综合威望 ≥92 且队龄 ≥2 季（或 ≥25 岁且声望 ≥80）',
+  },
+};
 
 const FACTION_IDS: FactionId[] = ['academy', 'foreign', 'veterans'];
 
@@ -153,6 +181,78 @@ export const LockerRoomTab: React.FC = () => {
   );
 
   const curTierRank = LOCKER_TIER_META[lr.tier]?.rank ?? 1;
+  const curTierIdx = TIER_ORDER.indexOf(lr.tier);
+  const nextTierKey = curTierIdx >= 0 && curTierIdx < TIER_ORDER.length - 1 ? TIER_ORDER[curTierIdx + 1] : null;
+
+  // Match engine getSeasonsAtCurrentClub + updateLockerRoomStatus standingScore
+  let seasonsAtClub = 1;
+  for (let i = game.seasonHistory.length - 1; i >= 0; i--) {
+    if (game.seasonHistory[i].clubId === player.clubId) {
+      seasonsAtClub += 1;
+    } else {
+      break;
+    }
+  }
+  const clubAvg = club ? club.attack * 0.35 + club.midfield * 0.35 + club.defense * 0.3 : player.ovr;
+  const statusRank = SQUAD_STATUS_META[player.contract.squadStatus].rank;
+  const standingScore = Math.round(
+    lr.dressingRoomSupport * 0.55 +
+      player.mental.leadership * 0.22 +
+      clamp(seasonsAtClub, 0, 6) * 4.5 +
+      clamp((player.ovr - clubAvg) * 1.6, -12, 16) +
+      statusRank * 3.5,
+  );
+
+  // Normalize faction influence percentages (handles both 0..1 decimals and 0..100 values)
+  const rawInfluences = FACTION_IDS.map((fid) => Math.max(0.01, lr.factions[fid].influence));
+  const totalRawInfluence = rawInfluences.reduce((sum, v) => sum + v, 0);
+  const exactPcts = rawInfluences.map((v) => (v / totalRawInfluence) * 100);
+  const floorPcts = exactPcts.map((p) => Math.floor(p));
+  let remainder = 100 - floorPcts.reduce((sum, v) => sum + v, 0);
+  const orderByFrac = exactPcts
+    .map((p, idx) => ({ idx, frac: p - Math.floor(p) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < orderByFrac.length && remainder > 0; i++) {
+    floorPcts[orderByFrac[i].idx] += 1;
+    remainder -= 1;
+  }
+  const factionInfluencePct: Record<FactionId, number> = {
+    academy: Math.max(1, floorPcts[0]),
+    foreign: Math.max(1, floorPcts[1]),
+    veterans: Math.max(1, floorPcts[2]),
+  };
+
+  // Build concrete checklist for next tier promotion
+  const nextTierChecklist: { label: string; current: string; met: boolean }[] = [];
+  if (nextTierKey === 'fringe') {
+    nextTierChecklist.push({
+      label: '综合威望 ≥ 34',
+      current: `${standingScore}`,
+      met: standingScore >= 34,
+    });
+  } else if (nextTierKey === 'regular') {
+    nextTierChecklist.push(
+      { label: '更衣室支持 ≥ 40', current: `${Math.round(lr.dressingRoomSupport)}`, met: lr.dressingRoomSupport >= 40 },
+      { label: '综合威望 ≥ 52', current: `${standingScore}`, met: standingScore >= 52 },
+    );
+  } else if (nextTierKey === 'core_leader') {
+    nextTierChecklist.push(
+      { label: '更衣室支持 ≥ 62', current: `${Math.round(lr.dressingRoomSupport)}`, met: lr.dressingRoomSupport >= 62 },
+      { label: '综合威望 ≥ 72', current: `${standingScore}`, met: standingScore >= 72 },
+    );
+  } else if (nextTierKey === 'captain') {
+    const tenureMet = seasonsAtClub >= 2 || (player.age >= 25 && player.reputation >= 80);
+    nextTierChecklist.push(
+      { label: '更衣室支持 ≥ 78', current: `${Math.round(lr.dressingRoomSupport)}`, met: lr.dressingRoomSupport >= 78 },
+      { label: '领导力 ≥ 65', current: `${Math.round(player.mental.leadership)}`, met: player.mental.leadership >= 65 },
+      { label: '综合威望 ≥ 92', current: `${standingScore}`, met: standingScore >= 92 },
+      {
+        label: '队龄 ≥ 2 季（或 ≥25 岁且声望 ≥80）',
+        current: `${seasonsAtClub} 季 / ${player.age} 岁 / 声望 ${Math.round(player.reputation)}`,
+        met: tenureMet,
+      },
+    );
+  }
 
   // Exact buyout fee formula matching engine switchAgent()
   const rawBuyout = Math.round(
@@ -394,18 +494,62 @@ export const LockerRoomTab: React.FC = () => {
                   {tierKey === 'captain' && <Crown className="inline h-3.5 w-3.5 mr-1" style={{ color: 'var(--accent-gold)' }} />}
                   {meta.label}
                 </div>
-                <div className="mt-1 text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  需支持 ≥{meta.minSupport}
+                <div className="mt-1 text-[10px] tabular-nums leading-snug" style={{ color: 'var(--text-muted)' }}>
+                  {TIER_REQUIREMENTS[tierKey].shortReq}
                 </div>
               </div>
             );
           })}
         </div>
 
+        {/* Next Tier Promotion Hint Strip */}
+        <div
+          className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-bold" style={{ color: nextTierKey ? 'var(--accent-sky)' : 'var(--accent-gold)' }}>
+              {nextTierKey
+                ? `晋升「${LOCKER_TIER_META[nextTierKey].label}」条件：`
+                : '已登顶更衣室最高层级：队内绝对领袖 / 队长'}
+            </span>
+            <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              当前综合威望 <strong style={{ color: 'var(--text-primary)' }}>{standingScore}</strong>
+              {' · '}效力 <strong style={{ color: 'var(--text-primary)' }}>{seasonsAtClub}</strong> 季
+            </span>
+          </div>
+          {nextTierChecklist.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {nextTierChecklist.map((cond) => (
+                <span
+                  key={cond.label}
+                  className="rounded-md border px-2 py-0.5 text-[10.5px] font-semibold tabular-nums"
+                  style={{
+                    color: cond.met ? 'var(--accent-emerald)' : 'var(--accent-amber)',
+                    backgroundColor: cond.met
+                      ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
+                      : 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
+                    borderColor: cond.met
+                      ? 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)'
+                      : 'color-mix(in srgb, var(--accent-amber) 34%, transparent)',
+                  }}
+                >
+                  {cond.met ? '✓ ' : '○ '}
+                  {cond.label}（{cond.current}）
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* 3 Factions */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {FACTION_IDS.map((fid) => {
             const fac = lr.factions[fid];
+            const influencePct = factionInfluencePct[fid];
             const relColor =
               fac.relation >= 65
                 ? 'var(--accent-emerald)'
@@ -426,11 +570,11 @@ export const LockerRoomTab: React.FC = () => {
                     className="rounded px-2 py-0.5 text-[10px] font-bold tabular-nums"
                     style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
                   >
-                    话语权 {Math.round(fac.influence)}%
+                    话语权 {influencePct}%
                   </span>
                 </div>
                 <StatBar label="好感度" value={fac.relation} color={relColor} />
-                <StatBar label="影响力占比" value={fac.influence} color="var(--accent-sky)" />
+                <StatBar label="影响力占比" value={influencePct} color="var(--accent-sky)" />
               </div>
             );
           })}

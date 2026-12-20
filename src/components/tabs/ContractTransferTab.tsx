@@ -34,6 +34,7 @@ import {
   clamp,
   formatMoney,
   formatSeasonLabel,
+  formatWage,
   isSummerWindow,
   isWinterWindow,
 } from '../../engine/constants';
@@ -290,7 +291,7 @@ export const ContractTransferTab: React.FC = () => {
                     经纪人 {player.agent.name} 谈判建言
                   </span>
                   <span className="rounded px-2 py-0.5 font-bold tabular-nums" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
-                    建议周薪 {formatMoney(activeNeg.agentAdvice.recommendedWageGross)}（税前）
+                    建议周薪 {formatWage(activeNeg.agentAdvice.recommendedWageGross)}（税前）
                   </span>
                   <span className="rounded px-2 py-0.5 font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)' }}>
                     建议地位：{SQUAD_STATUS_META[activeNeg.agentAdvice.recommendedStatus].label}
@@ -313,7 +314,7 @@ export const ContractTransferTab: React.FC = () => {
                     拟定你的反提案条款
                   </span>
                   <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    预期税后净周薪：<strong style={{ color: 'var(--accent-emerald)' }}>{formatMoney(computeNetWage(demand.weeklyWageGross, negTaxRate))}</strong>
+                    预期税后净周薪：<strong style={{ color: 'var(--accent-emerald)' }}>{formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))}</strong>
                   </span>
                 </div>
 
@@ -331,7 +332,7 @@ export const ContractTransferTab: React.FC = () => {
                         -
                       </button>
                       <span className="min-w-[84px] text-center text-sm font-black tabular-nums" style={{ color: 'var(--accent-gold)' }}>
-                        {formatMoney(demand.weeklyWageGross)}
+                        {formatWage(demand.weeklyWageGross)}
                       </span>
                       <button
                         type="button"
@@ -353,8 +354,8 @@ export const ContractTransferTab: React.FC = () => {
                     className="w-full accent-emerald-500"
                   />
                   <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    <span>俱乐部当前报价：{formatMoney(activeNeg.clubOffer.weeklyWageGross)}</span>
-                    <span>税后实拿：{formatMoney(computeNetWage(demand.weeklyWageGross, negTaxRate))}</span>
+                    <span>俱乐部当前报价：{formatWage(activeNeg.clubOffer.weeklyWageGross)}</span>
+                    <span>税后实拿：{formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))}</span>
                   </div>
                 </div>
 
@@ -526,8 +527,8 @@ export const ContractTransferTab: React.FC = () => {
                 </div>
                 <div className="space-y-1.5 text-[11px] tabular-nums">
                   {[
-                    ['税前周薪', formatMoney(activeNeg.clubOffer.weeklyWageGross), formatMoney(demand.weeklyWageGross)],
-                    ['税后净周薪', formatMoney(computeNetWage(activeNeg.clubOffer.weeklyWageGross, negTaxRate)), formatMoney(computeNetWage(demand.weeklyWageGross, negTaxRate))],
+                    ['税前周薪', formatWage(activeNeg.clubOffer.weeklyWageGross), formatWage(demand.weeklyWageGross)],
+                    ['税后净周薪', formatWage(computeNetWage(activeNeg.clubOffer.weeklyWageGross, negTaxRate)), formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))],
                     ['年限', `${activeNeg.clubOffer.years} 年`, `${demand.years} 年`],
                     ['承诺地位', SQUAD_STATUS_META[activeNeg.clubOffer.squadStatus].label, SQUAD_STATUS_META[demand.squadStatus].label],
                     ['签字费', formatMoney(activeNeg.clubOffer.signingBonus), formatMoney(demand.signingBonus)],
@@ -632,7 +633,7 @@ export const ContractTransferTab: React.FC = () => {
             <span>
               已预签博斯曼协议：将于 {formatSeasonLabel(player.preSignedContract.startSeason)} 免签加盟{' '}
               {world.clubs[player.preSignedContract.clubId]?.name ?? player.preSignedContract.clubId}
-              （税前周薪 {formatMoney(player.preSignedContract.weeklyWageGross)}）
+              （税前周薪 {formatWage(player.preSignedContract.weeklyWageGross)}）
             </span>
           </div>
         </div>
@@ -684,7 +685,7 @@ export const ContractTransferTab: React.FC = () => {
             <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪（税率 {Math.round(taxRate * 100)}%）</div>
               <div className="mt-1 text-base font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatMoney(contract.weeklyWageGross)}
+                {formatWage(contract.weeklyWageGross)}
               </div>
               <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                 经纪人抽成 {contract.agentFeePercent}%
@@ -700,7 +701,7 @@ export const ContractTransferTab: React.FC = () => {
             >
               <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>税后净周薪</div>
               <div className="mt-1 text-lg font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
-                {formatMoney(contract.weeklyWageNet)}
+                {formatWage(contract.weeklyWageNet)}
               </div>
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 承诺地位：{SQUAD_STATUS_META[contract.squadStatus].label}
@@ -990,23 +991,23 @@ export const ContractTransferTab: React.FC = () => {
                   </p>
 
                   {/* Metrics Grid */}
-                  <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
-                    <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                  <div className="grid grid-cols-2 sm:grid-cols-[0.85fr_1.15fr_1.15fr] gap-2 text-center text-[11px]">
+                    <div className="rounded-lg border p-2 flex flex-col justify-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                       <div style={{ color: 'var(--text-muted)' }}>战术契合</div>
                       <div className="font-black tabular-nums mt-0.5" style={{ color: 'var(--accent-emerald)' }}>
                         {offer.tacticalFitScore} / 100
                       </div>
                     </div>
-                    <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                    <div className="rounded-lg border p-2 flex flex-col justify-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                       <div style={{ color: 'var(--text-muted)' }}>预期出场</div>
-                      <div className="font-bold truncate mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                      <div className="font-bold leading-snug break-words mt-0.5" style={{ color: 'var(--text-primary)' }}>
                         {offer.expectedPlayingTimeLabel}
                       </div>
                     </div>
-                    <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div style={{ color: 'var(--text-muted)' }}>首轮税前/税后</div>
-                      <div className="font-bold tabular-nums mt-0.5" style={{ color: 'var(--accent-gold)' }}>
-                        {formatMoney(offer.initialTerms.weeklyWageGross)} / {formatMoney(computeNetWage(offer.initialTerms.weeklyWageGross, offerTax))}
+                    <div className="col-span-2 sm:col-span-1 rounded-lg border p-2 flex flex-col justify-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                      <div style={{ color: 'var(--text-muted)' }}>首轮税前 / 税后</div>
+                      <div className="font-bold tabular-nums leading-snug mt-0.5" style={{ color: 'var(--accent-gold)' }}>
+                        {formatWage(offer.initialTerms.weeklyWageGross)} / {formatWage(computeNetWage(offer.initialTerms.weeklyWageGross, offerTax))}
                       </div>
                     </div>
                   </div>
@@ -1172,7 +1173,7 @@ export const ContractTransferTab: React.FC = () => {
             <Coins className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
             本周收支明细：
           </span>
-          <span style={{ color: 'var(--accent-emerald)' }}>+ 税后周薪 {formatMoney(contract.weeklyWageNet)}</span>
+          <span style={{ color: 'var(--accent-emerald)' }}>+ 税后周薪 {formatWage(contract.weeklyWageNet)}</span>
           <span style={{ color: 'var(--accent-sky)' }}>+ 商业代言 {formatMoney(fin.weeklySponsorshipIncome)}</span>
           <span style={{ color: 'var(--accent-amber)' }}>- 私人团队 {formatMoney(staffWeeklyTotal)}</span>
           <span style={{ color: 'var(--accent-crimson)' }}>- 生活开销 {formatMoney(fin.weeklyExpense)}</span>
@@ -1261,7 +1262,7 @@ export const ContractTransferTab: React.FC = () => {
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    周薪维护：{formatMoney(curFee)}
+                    周薪维护：{formatWage(curFee)}
                   </span>
                   <button
                     type="button"

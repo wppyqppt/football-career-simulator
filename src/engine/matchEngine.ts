@@ -791,7 +791,7 @@ function buildKeyMomentPrompt(
         situation: `对方高球精准砸向小禁区核心区，三名高大中卫正朝你挤压过来。`,
       },
     ];
-    const picked = rng.pick(scenarios);
+    const picked = pickUniqueScenario(scenarios, liveState, rng);
     return {
       id: `km_${fixture.id}_${minute}`,
       minute,
@@ -893,7 +893,7 @@ function buildKeyMomentPrompt(
         situation: `对方边路起脚传中砸向后点，对面中锋正发力卡位准备头球攻门！`,
       },
     ];
-    const picked = rng.pick(scenarios);
+    const picked = pickUniqueScenario(scenarios, liveState, rng);
     return {
       id: `km_${fixture.id}_${minute}`,
       minute,
@@ -1021,7 +1021,7 @@ function buildKeyMomentPrompt(
         situation: `对手两人合围逼抢而来，球队需要有人稳住节奏或送出致命一击。`,
       },
     ];
-    const picked = rng.pick(scenarios);
+    const picked = pickUniqueScenario(scenarios, liveState, rng);
     return {
       id: `km_${fixture.id}_${minute}`,
       minute,
@@ -1147,7 +1147,7 @@ function buildKeyMomentPrompt(
       situation: `门前一片混乱，皮球弹到你的脚前，中路包抄队友也在高声呼喊要球！`,
     },
   ];
-  const picked = rng.pick(scenarios);
+  const picked = pickUniqueScenario(scenarios, liveState, rng);
   return {
     id: `km_${fixture.id}_${minute}`,
     minute,
@@ -1259,6 +1259,35 @@ function buildKeyMomentPrompt(
   };
 }
 
+function pickUniqueCommentary(
+  candidates: string[],
+  liveState: LiveMatchState,
+  rng: SeededRNG,
+): string {
+  if (candidates.length === 0) return '比赛仍在激烈进行中。';
+  const used = new Set(liveState.events.map((e) => e.text));
+  const fresh = candidates.filter((c) => !used.has(c));
+  if (fresh.length > 0) {
+    return rng.pick(fresh);
+  }
+  const recent = new Set(liveState.events.slice(-6).map((e) => e.text));
+  const nonRecent = candidates.filter((c) => !recent.has(c));
+  if (nonRecent.length > 0) {
+    return rng.pick(nonRecent);
+  }
+  return candidates[(liveState.events.length + rng.int(0, candidates.length - 1)) % candidates.length];
+}
+
+function pickUniqueScenario<T extends { title: string }>(
+  scenarios: T[],
+  liveState: LiveMatchState,
+  rng: SeededRNG,
+): T {
+  const usedText = liveState.events.map((e) => e.text).join('\n');
+  const unused = scenarios.filter((s) => !usedText.includes(s.title));
+  return rng.pick(unused.length > 0 ? unused : scenarios);
+}
+
 function generateAmbientEvent(
   minute: number,
   liveState: LiveMatchState,
@@ -1267,16 +1296,30 @@ function generateAmbientEvent(
   const { club, opponent, fixture, rng } = params;
   const roll = rng.next();
   const isHome = fixture.isHome;
+  const isOnBench = liveState.startedAsSub && minute < 60;
+  const playerGoals = isHome ? liveState.homeScore : liveState.awayScore;
+  const oppGoals = isHome ? liveState.awayScore : liveState.homeScore;
+  const isLeading = playerGoals > oppGoals;
+  const isTrailing = playerGoals < oppGoals;
 
   // Ambient goal rate tuned so average match ends ~2.3-3.0 goals including player key moments
   if (roll < 0.075) {
     if (isHome) liveState.homeScore += 1;
     else liveState.awayScore += 1;
-    const text = rng.pick([
-      `${club.shortName}在边路打出流畅二过一配合，禁区内推射远角破门！`,
-      `角球开到前点形成混乱，本方队友抢点捅射得分！`,
-      `本方快速反击三箭齐发，队长弧顶贴地斩直窜死角！`,
-    ]);
+    const text = pickUniqueCommentary(
+      [
+        `${club.shortName}在边路打出流畅二过一配合，禁区内推射远角破门！`,
+        `角球开到前点形成混乱，本方队友抢点捅射得分！`,
+        `本方快速反击三箭齐发，队长弧顶贴地斩直窜死角！`,
+        `${club.shortName}前场断球后就地反击，斜传后点空位凌空扫射入网！`,
+        `一次精准的过顶挑传撕开${opponent.shortName}越位线，队友冷静挑射破门！`,
+        `禁区前沿连续短传渗透，${club.shortName}中场突然前插低射建功！`,
+        `定位球二次进攻制造杀机，混战中本方球员近距离补射破网！`,
+        `边后卫套上送出急促倒三角，插上的队友迎球怒射洞穿球门！`,
+      ],
+      liveState,
+      rng,
+    );
     return {
       minute,
       type: 'goal',
@@ -1290,11 +1333,20 @@ function generateAmbientEvent(
   if (roll < 0.145) {
     if (isHome) liveState.awayScore += 1;
     else liveState.homeScore += 1;
-    const text = rng.pick([
-      `${opponent.shortName}抓住本方中场失误发动反击，低射近角得手。`,
-      `对方定位球精准砸到后点，头球攻门砸入网窝！`,
-      `${opponent.shortName}边锋内切兜射世界波破门，本方防线无奈摇头。`,
-    ]);
+    const text = pickUniqueCommentary(
+      [
+        `${opponent.shortName}抓住本方中场失误发动反击，低射近角得手。`,
+        `对方定位球精准砸到后点，头球攻门砸入网窝！`,
+        `${opponent.shortName}边锋内切兜射世界波破门，本方防线无奈摇头。`,
+        `${opponent.shortName}打出快速直传配合，禁区弧顶一脚冷箭洞穿球门！`,
+        `本方解围不远，对手迎球抽射折射变线飞入网窝！`,
+        `${opponent.shortName}右路传中精确制导，中锋力压后卫俯冲头槌破门！`,
+        `对方前腰巧妙直塞打穿肋部，前锋小角度劲射得分。`,
+        `一次犀利的边路内切制造混乱，${opponent.shortName}跟进补射改写比分。`,
+      ],
+      liveState,
+      rng,
+    );
     return {
       minute,
       type: 'goal',
@@ -1306,59 +1358,143 @@ function generateAmbientEvent(
   }
 
   if (roll < 0.34) {
+    const onPitchChances = [
+      `${club.shortName}前场高位逼抢险些断球成功，射门擦着立柱飞出。`,
+      `你的积极无球跑动拉开了防线空间，队友跟上远射迫使门将飞身扑救。`,
+      `本方连续一脚出球推进至禁区弧顶，最后一传被对方中卫惊险解围。`,
+      `你与边路队友打出撞墙配合杀入肋部，传中球被门将抢先托出横梁。`,
+      `${club.shortName}利用角球制造门前险情，前点头球摆渡稍稍高出横梁。`,
+      `本方在左路连续撕扯防线，横传门前的包抄只差半步就能碰到皮球！`,
+      `你提前反抢迫使对方后卫仓促回传，险些形成单刀良机。`,
+      `${club.shortName}快发任意球发动奇袭，插上球员的劲射被立柱拒绝！`,
+      `队友大范围长传精准找到弱侧空当，小角度凌空抽射偏出门柱。`,
+      `连续的边中结合撕开缺口，本方在禁区线上的兜射被门将指尖捞出。`,
+    ];
+    const benchChances = [
+      `${club.shortName}前场高位逼抢险些断球成功，射门擦着立柱飞出，替补席一片惋惜。`,
+      `${club.shortName}边路快马突破下底传中，门前包抄差之毫厘！`,
+      `本方连续一脚出球推进至禁区弧顶，最后一传被对方中卫惊险解围。`,
+      `${club.shortName}利用角球制造门前险情，前点头球攻门稍稍高出横梁。`,
+      `本方打出犀利快速反击，只可惜禁区前的终结略微偏出远门柱。`,
+      `${club.shortName}中场远射势大力沉，对方门将飞身单掌将球扑出底线。`,
+      `本方在左路打出精妙套边配合，倒三角回传被回防后腰勉强封堵。`,
+      `前场定位球直接挂向死角，门将指尖轻蹭皮球击中横梁弹出！`,
+    ];
     return {
       minute,
       type: 'chance',
       isKey: false,
       team: 'player',
-      text: rng.pick([
-        `${club.shortName}前场高位逼抢险些断球成功，射门擦着立柱飞出。`,
-        `你的积极无球跑动拉开了防线空间，队友跟上远射迫使门将飞身扑救。`,
-        `本方连续一脚出球推进至禁区弧顶，最后一传被对方中卫惊险解围。`,
-      ]),
+      text: pickUniqueCommentary(isOnBench ? benchChances : onPitchChances, liveState, rng),
       scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
     };
   }
 
   if (roll < 0.48) {
+    const savePool = [
+      `${opponent.shortName}尝试远程发炮，球被门将稳稳抱在怀中。`,
+      `对手边路传中制造险情，本方防线奋力头球解围出底线。`,
+      `${opponent.shortName}利用任意球直接攻门，门将精准站位没收皮球。`,
+      `对方前锋在禁区内强行转身抽射，被本方中卫用身体奋勇封堵！`,
+      `对手反击打出直塞球，本方门将果断冲出禁区大脚解围化解危机。`,
+      `${opponent.shortName}连续倒脚后斜传后点，好在本方边卫及时回追铲断。`,
+      `对手一记贴地斩直窜下角，本方门将反应神速倒地将球牢牢按住！`,
+      `角球开向小禁区核心区，本方门将双拳强势击球解围出危险地带。`,
+    ];
     return {
       minute,
       type: 'save',
       isKey: false,
       team: 'opponent',
-      text: rng.pick([
-        `${opponent.shortName}尝试远程发炮，球被门将稳稳抱在怀中。`,
-        `对手边路传中制造险情，本方防线奋力头球解围出底线。`,
-      ]),
+      text: pickUniqueCommentary(savePool, liveState, rng),
       scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
     };
   }
 
   if (roll < 0.56) {
+    const cardPool = [
+      `中场争抢激烈，对方后腰拉人犯规吃到裁判口头警告。`,
+      `双方球员在边线发生短暂推搡，主裁判鸣哨控制了比赛情绪。`,
+      `一次战术反击被对手中场背后绊倒打断，裁判果断吹罚犯规。`,
+      `${opponent.shortName}边后卫滑铲慢了半拍，主裁判掏出黄牌示警。`,
+      `高空球拼抢中双方手臂碰撞倒地，队医迅速挥手示意入场查看。`,
+      `裁判对连续拖延发球时间的${opponent.shortName}门将给出严厉口头警告。`,
+      `一次火药味十足的边路拼抢引来全场嘘声，双方队长上前隔开队友。`,
+    ];
     return {
       minute,
       type: 'card',
       isKey: false,
       team: 'neutral',
-      text: rng.pick([
-        `中场争抢激烈，对方后腰拉人犯规吃到裁判口头警告。`,
-        `双方球员在边线发生短暂推搡，主裁判鸣哨控制了比赛情绪。`,
-      ]),
+      text: pickUniqueCommentary(cardPool, liveState, rng),
       scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
     };
   }
+
+  if (isOnBench) {
+    const benchCommentaryPool = [
+      `你披着替补背心坐在场边，目光紧锁${opponent.shortName}边后卫的站位习惯。`,
+      `体能教练招呼你与几名队友来到角旗区旁慢跑热身，拉伸腿部肌群。`,
+      `助理教练拿着战术平板走到替补席，低声向你点出对手防线的肋部空当。`,
+      `场内拼抢白热化，你在边线旁做着小步频高抬腿与变向冲刺热身。`,
+      `替补席前主帅频繁转身观察热身球员，似乎在盘算下半场的变招时机。`,
+      `看台死忠球迷不断高唱队歌，你在热身时感受着球场扑面而来的声浪。`,
+      `你在边线接过水壶补充水分，留意着场上队友在攻守转换中的体能消耗。`,
+      `第四官员在场边走过，替补席几名球员互相对视，气氛悄然紧张起来。`,
+      `场上节奏忽快忽慢，你默念着主帅赛前布置的跑位路线与反抢触发点。`,
+      isTrailing
+        ? `球队暂时落后，主帅朝热身区频频挥手，催促你把身体彻底活动开！`
+        : isLeading
+          ? `球队目前手握领先，助教提醒你在待命时也要做好随时稳控反击的准备。`
+          : `僵局迟迟未能打破，场边热身的你已经开始频繁扭头看向教练席。`,
+      `你观察着${club.shortName}中场的出球角度，思考登场后怎样更快接应前锋线。`,
+      `场边记者的镜头扫过热身区，似乎也在期待你何时披挂上阵改变战局。`,
+      `一次激烈的边线拼抢差点飞出底线，你侧身躲过皮球后顺手抛回场内。`,
+      `球场广播响起本场上座人数播报，你加快了折返跑节奏，双腿渐渐进入最佳温度。`,
+    ];
+    return {
+      minute,
+      type: 'commentary',
+      isKey: false,
+      team: 'neutral',
+      text: pickUniqueCommentary(benchCommentaryPool, liveState, rng),
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    };
+  }
+
+  const onPitchCommentaryPool = [
+    `比赛进入拉锯阶段，双方在中场展开高强度对抗。`,
+    `看台上主队球迷歌声嘹亮，主帅在场边不断挥手提醒阵型保持紧凑。`,
+    `两队节奏逐渐加快，攻守转换令人目不暇接。`,
+    `${club.shortName}通过耐心的后场倒脚横向拉扯，试图寻找对方防线的松动。`,
+    `${opponent.shortName}主动收缩三条线阵型，把更多球权让给本方考验破密防能力。`,
+    `一次精准的横向大转移瞬间打开了球场宽度，边路空当若隐若现。`,
+    `场上逼抢强度陡然升级，双方球员几乎没有超过两秒的从容持球时间。`,
+    `中场核心频频回撤接应，用一脚干净的转身摆脱化解了对方的合围。`,
+    `边线球快发打出小范围配合，皮球在三名球员脚下快速流转推进过半场。`,
+    `雨水/微风影响着球速，双方传球都开始更加注重脚下力量与提前量。`,
+    `防线整体前压造越位配合默契，${opponent.shortName}前锋急躁地挥手抗议。`,
+    `两队主帅几乎同时站在技术区边缘大声呼喊，重新微调各自边路防守分工。`,
+    `一次成功的第二落点保护让${club.shortName}稳住了球权，全场响起鼓励掌声。`,
+    `节奏短暂放缓，后防线上队友彼此击掌喊话，重新整理盯人站位。`,
+    `你积极回防封堵传球线路，迫使${opponent.shortName}只能无奈把球回传门将。`,
+    `本方连续在右侧发起试探性冲击，对方左后卫的体能已经开始经受考验。`,
+    `场上对抗愈发硬朗，中圈附近每次五五开争抢都能点燃看台欢呼声。`,
+    `队友利用精妙的假跑带走了对方中卫，中路短暂露出一片推进草原。`,
+    isTrailing
+      ? `时间一分一秒流逝，${club.shortName}全线压上围攻，看台响起整齐的助威呐喊！`
+      : isLeading
+        ? `${club.shortName}有意放慢控球节奏消耗对手耐心，稳扎稳打掌控比赛脉搏。`
+        : `双方僵持不下，每一次失误或闪光都可能成为左右胜负的拐点。`,
+    `比赛进入战术博弈深水区，两队边锋开始频繁换位寻找新的突破口。`,
+  ];
 
   return {
     minute,
     type: 'commentary',
     isKey: false,
     team: 'neutral',
-    text: rng.pick([
-      `比赛进入拉锯阶段，双方在中场展开高强度对抗。`,
-      `看台上主队球迷歌声嘹亮，主帅在场边不断挥手提醒阵型保持紧凑。`,
-      `两队节奏逐渐加快，攻守转换令人目不暇接。`,
-      `场边第四官员举牌提示双方替补开始热身，战术博弈正在升温。`,
-    ]),
+    text: pickUniqueCommentary(onPitchCommentaryPool, liveState, rng),
     scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
   };
 }
@@ -1598,6 +1734,42 @@ export function resolveKeyMomentChoice(
 
   const outcomeTag = `${prompt.minute}' ${choice.label} → ${success ? '成功' : '失手'}`;
   liveState.decisionOutcomes.push(outcomeTag);
+
+  // Deduplicate repeated key-moment commentary if the player chooses the same action multiple times
+  if (liveState.events.some((e) => e.text === commentary)) {
+    const altPool = success
+      ? eventType === 'goal'
+        ? [
+            `再次建功！你在关键时刻冷静处理，皮球稳稳滚入网窝！`,
+            `无与伦比的终结嗅觉！你抓住稍纵即逝的机会再次改写比分！`,
+            `看台瞬间陷入狂热！你的果断决定又一次撕开了对手防线！`,
+          ]
+        : eventType === 'save'
+          ? [
+              `又是神勇化解！你的门前专注度令人叹服，球门依然固若金汤！`,
+              `你再次抢先判断出射门线路，稳稳将这次威胁化解！`,
+            ]
+          : [
+              `你的决定再度奏效，稳稳帮助球队延续了场上主动权！`,
+              `冷静而高效的执行！你再一次在高压下做出了正确处理！`,
+            ]
+      : eventType === 'goal'
+        ? [
+            `防线没能顶住第二波冲击，对手抓住了这次致命空当完成破门。`,
+            `这次判断略有偏差，对方趁乱把球送入球门。`,
+          ]
+        : eventType === 'card'
+          ? [
+              `你的动作慢了半拍再次被裁判盯上，哨声响起出示黄牌！`,
+              `激烈的对抗中犯规稍显鲁莽，主裁判果断出牌警告。`,
+            ]
+          : [
+              `这次处理稍欠运气，皮球再次被对手防线惊险化解！`,
+              `对手这一次早有防备，成功干扰了你的出手节奏。`,
+              `差之毫厘！你的果敢尝试没能逃过对方门将与后卫的联手封堵。`,
+            ];
+    commentary = pickUniqueCommentary(altPool, liveState, rng);
+  }
 
   const event: LiveMatchEvent = {
     minute: prompt.minute,

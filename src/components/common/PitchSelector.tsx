@@ -199,6 +199,8 @@ export const PitchSelector: React.FC<PitchSelectorProps> = ({
             fontWeight="600"
             fill="var(--text-muted)"
             letterSpacing="1.2"
+            pointerEvents="none"
+            className="pointer-events-none select-none"
           >
             ▲ 进攻方向
           </text>
@@ -229,9 +231,18 @@ export const PitchSelector: React.FC<PitchSelectorProps> = ({
                   }
                 }}
               >
+                {/* Unified transparent hit target so text/rings never block clicks */}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r="22"
+                  fill="transparent"
+                  pointerEvents="all"
+                />
+
                 {/* Animated glow halo when selected */}
                 {isSelected && (
-                  <>
+                  <g pointerEvents="none" className="pointer-events-none">
                     <circle
                       cx={cx}
                       cy={cy}
@@ -261,7 +272,7 @@ export const PitchSelector: React.FC<PitchSelectorProps> = ({
                       fill={grp.accentVar}
                       opacity="0.22"
                     />
-                  </>
+                  </g>
                 )}
 
                 {/* Node body */}
@@ -272,6 +283,8 @@ export const PitchSelector: React.FC<PitchSelectorProps> = ({
                   fill={isSelected ? grp.accentVar : 'var(--bg-surface)'}
                   stroke={isSelected ? 'var(--text-primary)' : grp.accentVar}
                   strokeWidth={isSelected ? 2 : 1.5}
+                  pointerEvents="none"
+                  className="pointer-events-none"
                   style={{ transition: 'r 180ms ease, fill 180ms ease' }}
                 />
 
@@ -284,16 +297,15 @@ export const PitchSelector: React.FC<PitchSelectorProps> = ({
                   fontWeight="800"
                   letterSpacing="0.2"
                   fill={isSelected ? '#ffffff' : 'var(--text-primary)'}
-                  style={{
-                    pointerEvents: 'none',
-                  }}
+                  pointerEvents="none"
+                  className="pointer-events-none select-none"
                 >
                   {pos}
                 </text>
 
                 {/* Small Chinese label below selected node */}
                 {isSelected && (
-                  <g style={{ pointerEvents: 'none' }}>
+                  <g pointerEvents="none" className="pointer-events-none select-none">
                     <rect
                       x={cx - 24}
                       y={cy + 20}

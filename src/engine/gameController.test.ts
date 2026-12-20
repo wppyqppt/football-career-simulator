@@ -22,6 +22,13 @@ import {
   smartAdvance,
   submitNegotiationCounter,
 } from './gameController';
+import {
+  applyFactionShift,
+  updateLockerRoomStatus,
+} from './relationshipsAndLockerRoom';
+import { estimateFairWeeklyWage, startNegotiation } from './contractAndTransfer';
+import { SQUAD_STATUS_META } from './constants';
+import { SeededRNG } from './prng';
 import type { GameState, Position } from './types';
 
 function assertNoNaN(value: unknown, path = 'root'): void {
@@ -63,6 +70,9 @@ function runFastSeason(state: GameState, autoStopOnKeyMatch = false): GameState 
         cur = handlePreMatchMedicalDecision(cur, 'rest').state;
       } else {
         cur = skipRestOfLiveMatch(cur).state;
+        if (cur.activeLiveMatch) {
+          cur = finalizeCompletedLiveMatch(cur).state;
+        }
       }
       continue;
     }
@@ -338,4 +348,210 @@ describe('Monte Carlo Balance Verification (20 Full Careers)', () => {
       `[MonteCarlo 20 careers] avgPeak=${avgPeak.toFixed(1)} range=[${minPeak},${maxPeak}] | ST_paceDrop(29->32)=${avgStPaceDrop.toFixed(2)} vs GK=${avgGkPaceDrop.toFixed(2)} | ACWR_injuries extreme=${extreme.injuries} vs light=${light.injuries} | awards=${totalBallonDors} transfers=${totalTransfers}`,
     );
   }, 60_000);
+});
+
+describe('Wave 4 Engine Polish Regressions', () => {
+  it('keeps activeLiveMatch in finished stats state after skipRestOfLiveMatch until finalizeCompletedLiveMatch', () => {
+    const draft = createInitialCreationDraft('modern', 2025, 'SKIP-STATS-CHECK-01');
+    let state = createGameStateFromDraft(draft, draft.generatedProfile!.academyOffers[1].clubId);
+    state = {
+      ...state,
+      autoStop: {
+        ...state.autoStop,
+        stopOnKeyMatch: true,
+        stopOnHighAcwrOrInjury: false,
+        stopOnTransferOrContract: false,
+        stopOnStoryEvent: false,
+        stopOnTransferWindow: false,
+        stopOnMonthEnd: false,
+      },
+    };
+
+    let guard = 0;
+    while (!state.activeLiveMatch && guard < 30) {
+      guard += 1;
+      state = advanceOneWeek(state).state;
+    }
+    expect(state.activeLiveMatch).not.toBeNull();
+    const fixtureId = state.activeLiveMatch!.fixture.id;
+    const appsBefore = state.player.currentSeasonStats.appearances;
+
+    const skipped = skipRestOfLiveMatch(state);
+    expect(skipped.state.activeLiveMatch).not.toBeNull();
+    expect(skipped.state.activeLiveMatch!.finished).toBe(true);
+    expect(skipped.state.activeLiveMatch!.minute).toBe(90);
+    expect(skipped.state.activeLiveMatch!.events.some((e) => e.type === 'whistle' && e.minute === 90)).toBe(true);
+    expect(skipped.state.activeLiveMatch!.playerStats.minutes).toBeGreaterThan(0);
+    // Not settled yet — fixture still unplayed and appearances unchanged
+    expect(skipped.state.fixtures.find((f) => f.id === fixtureId)?.played).toBe(false);
+    expect(skipped.state.player.currentSeasonStats.appearances).toBe(appsBefore);
+
+    // Calling skipRestOfLiveMatch again must be idempotent
+    const skippedAgain = skipRestOfLiveMatch(skipped.state);
+    expect(skippedAgain.state.activeLiveMatch!.finished).toBe(true);
+    expect(skippedAgain.state.player.currentSeasonStats.appearances).toBe(appsBefore);
+
+    // Now finalize: settles match exactly once and clears activeLiveMatch
+    const finalized = finalizeCompletedLiveMatch(skipped.state);
+    expect(finalized.state.activeLiveMatch).toBeNull();
+    expect(finalized.state.fixtures.find((f) => f.id === fixtureId)?.played).toBe(true);
+    expect(finalized.state.player.currentSeasonStats.appearances).toBe(appsBefore + 1);
+  });
+
+  it('prevents absurd wage slash and steep status drop on renewal opening offers', () => {
+    const draft = createInitialCreationDraft('modern', 2025, 'RENEWAL-FLOOR-01');
+    const state = createGameStateFromDraft(draft, draft.generatedProfile!.academyOffers[1].clubId);
+    const club = state.world.clubs[state.player.clubId];
+    const league = state.world.leagues[club.leagueId];
+    const country = {
+      code: club.countryCode,
+      name: club.countryCode,
+      englishName: club.countryCode,
+      confederation: 'UEFA' as const,
+      isEU: true,
+      taxRate: state.player.contract.taxRate,
+      nationalTeamStrength: 75,
+      commercialMarket: 70,
+      ballonDorWeight: 0.9,
+      firstNames: ['L'],
+      lastNames: ['M'],
+    };
+
+    // Young player earning well above fairWage (€5,000/wk) with high current status
+    state.player.age = 19;
+    state.player.contract.weeklyWageGross = 5_000;
+    state.player.contract.squadStatus = 'key_player';
+    state.player.ovr = Math.max(48, Math.round((club.attack + club.midfield + club.defense) / 3) - 18);
+    state.player.medical.activeInjury = null;
+
+    const fairWage = estimateFairWeeklyWage(state.player, club, league, country);
+    const session = startNegotiation({
+      type: 'renewal',
+      player: state.player,
+      club,
+      league,
+      country,
+      season: state.season,
+      week: state.week,
+      rng: new SeededRNG('renewal-young-check'),
+    });
+
+    const expectedYoungFloor = Math.max(fairWage * 0.92, 5_000 * 0.92);
+    expect(session.clubOffer.weeklyWageGross).toBeGreaterThanOrEqual(expectedYoungFloor);
+    expect(SQUAD_STATUS_META[session.clubOffer.squadStatus].rank).toBeGreaterThanOrEqual(
+      SQUAD_STATUS_META['key_player'].rank - 1,
+    );
+
+    // Veteran aged 33+ uses 0.72 retention floor
+    state.player.age = 34;
+    const vetSession = startNegotiation({
+      type: 'renewal',
+      player: state.player,
+      club,
+      league,
+      country,
+      season: state.season,
+      week: state.week,
+      rng: new SeededRNG('renewal-vet-check'),
+    });
+    const expectedVetFloor = Math.max(fairWage * 0.92, 5_000 * 0.72);
+    expect(vetSession.clubOffer.weeklyWageGross).toBeGreaterThanOrEqual(expectedVetFloor);
+  });
+
+  it('initializes and normalizes locker room faction influences to positive integers summing to 100', () => {
+    const draft = createInitialCreationDraft('modern', 2025, 'FACTIONS-CHECK-01');
+    const state = createGameStateFromDraft(draft, draft.generatedProfile!.academyOffers[0].clubId);
+    const factions = state.player.lockerRoom.factions;
+    const sum = factions.academy.influence + factions.foreign.influence + factions.veterans.influence;
+
+    expect(factions.academy.influence).toBeGreaterThan(0);
+    expect(factions.foreign.influence).toBeGreaterThan(0);
+    expect(factions.veterans.influence).toBeGreaterThan(0);
+    expect(sum).toBe(100);
+    expect(factions.academy.influence).toBeGreaterThanOrEqual(25);
+    expect(factions.veterans.influence).toBeGreaterThanOrEqual(25);
+
+    // Legacy decimal weights auto-normalize to percentage integers summing to 100
+    const legacy = {
+      ...state.player.lockerRoom,
+      factions: {
+        academy: { ...factions.academy, influence: 0.35, relation: 50 },
+        foreign: { ...factions.foreign, influence: 0.35, relation: 50 },
+        veterans: { ...factions.veterans, influence: 0.3, relation: 50 },
+      },
+    };
+    const shifted = applyFactionShift(legacy, 'academy', 10);
+    expect(shifted.factions.academy.influence).toBe(35);
+    expect(shifted.factions.foreign.influence).toBe(35);
+    expect(shifted.factions.veterans.influence).toBe(30);
+    expect(
+      shifted.factions.academy.influence +
+        shifted.factions.foreign.influence +
+        shifted.factions.veterans.influence,
+    ).toBe(100);
+
+    // Zero weights recover safely and updateLockerRoomStatus keeps influences normalized
+    state.player.lockerRoom.factions.academy.influence = 0;
+    state.player.lockerRoom.factions.foreign.influence = 0;
+    state.player.lockerRoom.factions.veterans.influence = 0;
+    updateLockerRoomStatus(state.player, state.world.clubs[state.player.clubId], 1);
+    const healed = state.player.lockerRoom.factions;
+    expect(healed.academy.influence + healed.foreign.influence + healed.veterans.influence).toBe(100);
+    expect(healed.academy.influence).toBeGreaterThan(0);
+    expect(healed.foreign.influence).toBeGreaterThan(0);
+    expect(healed.veterans.influence).toBeGreaterThan(0);
+  });
+
+  it('produces zero duplicate commentary lines during live match stepping (including bench warm-up)', () => {
+    let checkedMatches = 0;
+    for (let i = 0; i < 6; i++) {
+      const draft = createInitialCreationDraft('modern', 2025, `COMMENTARY-DEDUP-${i}`);
+      let state = createGameStateFromDraft(draft, draft.generatedProfile!.academyOffers[i % 3].clubId);
+      state = {
+        ...state,
+        autoStop: {
+          ...state.autoStop,
+          stopOnKeyMatch: true,
+          stopOnHighAcwrOrInjury: false,
+          stopOnTransferOrContract: false,
+          stopOnStoryEvent: false,
+          stopOnTransferWindow: false,
+          stopOnMonthEnd: false,
+        },
+      };
+
+      let weekGuard = 0;
+      while (!state.activeLiveMatch && weekGuard < 30) {
+        weekGuard += 1;
+        state = advanceOneWeek(state).state;
+      }
+      if (!state.activeLiveMatch) continue;
+
+      if (state.activeLiveMatch.pendingPreMatchDilemma) {
+        state = handlePreMatchMedicalDecision(state, 'bench').state;
+      }
+
+      let tickGuard = 0;
+      while (state.activeLiveMatch && !state.activeLiveMatch.finished && tickGuard < 60) {
+        tickGuard += 1;
+        if (state.activeLiveMatch.pendingMoment) {
+          const cid = state.activeLiveMatch.pendingMoment.choices[0].id;
+          state = chooseLiveMatchDecision(state, cid).state;
+        } else {
+          state = advanceLiveMatchTick(state);
+        }
+      }
+
+      const events = state.activeLiveMatch!.events;
+      const commentaryTexts = events
+        .filter((e) => e.type === 'commentary' || e.type === 'chance' || e.type === 'save' || e.type === 'card')
+        .map((e) => e.text);
+      const uniqueCount = new Set(commentaryTexts).size;
+      expect(uniqueCount, `Duplicate commentary found in match seed ${i}: ${commentaryTexts.join(' | ')}`).toBe(
+        commentaryTexts.length,
+      );
+      checkedMatches += 1;
+    }
+    expect(checkedMatches).toBeGreaterThanOrEqual(4);
+  });
 });

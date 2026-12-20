@@ -484,6 +484,49 @@ const LOCKER_TIER_ORDER: LockerRoomTier[] = [
   'captain',
 ];
 
+export function normalizeFactionInfluences(
+  factions: LockerRoomState['factions'],
+): LockerRoomState['factions'] {
+  const keys: FactionId[] = ['academy', 'foreign', 'veterans'];
+  const defaults: Record<FactionId, number> = { academy: 35, foreign: 35, veterans: 30 };
+  const next: LockerRoomState['factions'] = {
+    academy: { ...factions.academy },
+    foreign: { ...factions.foreign },
+    veterans: { ...factions.veterans },
+  };
+
+  const raw = keys.map((k) => {
+    const v = next[k].influence;
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  });
+  const rawSum = raw.reduce((a, b) => a + b, 0);
+  if (rawSum <= 0) {
+    for (const k of keys) next[k].influence = defaults[k];
+    return next;
+  }
+
+  // Scale to 100 and enforce a floor of 10 per faction so no faction ever shows 0%
+  const scaled = raw.map((v) => (v / rawSum) * 100);
+  const clamped = scaled.map((v) => Math.max(10, v));
+  const clampedSum = clamped.reduce((a, b) => a + b, 0);
+  const exact = clamped.map((v) => (v / clampedSum) * 100);
+
+  // Largest-remainder rounding guarantees exact sum === 100
+  const floored = exact.map((v) => Math.floor(v));
+  const remainder = 100 - floored.reduce((a, b) => a + b, 0);
+  const order = exact
+    .map((v, i) => ({ i, frac: v - floored[i] }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let r = 0; r < remainder; r++) {
+    floored[order[r % order.length].i] += 1;
+  }
+
+  keys.forEach((k, i) => {
+    next[k].influence = Math.max(1, floored[i]);
+  });
+  return next;
+}
+
 export function updateLockerRoomStatus(
   player: PlayerState,
   club: ClubData,
@@ -494,6 +537,7 @@ export function updateLockerRoomStatus(
   promoted: boolean;
   demoted: boolean;
 } {
+  player.lockerRoom.factions = normalizeFactionInfluences(player.lockerRoom.factions);
   const previousTier = player.lockerRoom.tier;
   const clubAvg = club.attack * 0.35 + club.midfield * 0.35 + club.defense * 0.3;
   const support = player.lockerRoom.dressingRoomSupport;
@@ -541,11 +585,7 @@ export function applyFactionShift(
   factionId: FactionId,
   delta: number,
 ): LockerRoomState {
-  const nextFactions: LockerRoomState['factions'] = {
-    academy: { ...lockerRoom.factions.academy },
-    foreign: { ...lockerRoom.factions.foreign },
-    veterans: { ...lockerRoom.factions.veterans },
-  };
+  const nextFactions = normalizeFactionInfluences(lockerRoom.factions);
 
   nextFactions[factionId].relation = clamp(
     Math.round(nextFactions[factionId].relation + delta),
@@ -553,17 +593,20 @@ export function applyFactionShift(
     100,
   );
 
-  // Recalculate dressing room support weighted by faction influence
+  // Recalculate dressing room support weighted by normalized faction influence (sum === 100)
   let totalInfluence = 0;
   let weightedRelation = 0;
   for (const key of ['academy', 'foreign', 'veterans'] as FactionId[]) {
     const f = nextFactions[key];
-    const inf = Math.max(0.05, f.influence);
-    totalInfluence += inf;
-    weightedRelation += inf * f.relation;
+    totalInfluence += f.influence;
+    weightedRelation += f.influence * f.relation;
   }
 
-  const nextSupport = clamp(Math.round(weightedRelation / totalInfluence), 0, 100);
+  const nextSupport = clamp(
+    Math.round(weightedRelation / Math.max(1, totalInfluence)),
+    0,
+    100,
+  );
 
   return {
     ...lockerRoom,

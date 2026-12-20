@@ -803,7 +803,7 @@ export const ScheduleMatchTab: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <div className="text-right">
                     <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                       赛后评分
@@ -821,7 +821,7 @@ export const ScheduleMatchTab: React.FC = () => {
                       setIsAutoPlaying(false);
                       finishLiveMatch();
                     }}
-                    className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-90"
+                    className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-opacity hover:opacity-90"
                     style={{
                       backgroundColor: 'var(--accent-emerald)',
                       color: '#09110c',
@@ -1206,55 +1206,57 @@ export const ScheduleMatchTab: React.FC = () => {
           </div>
 
           {/* Primary & Secondary Advance Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full lg:w-auto shrink-0">
             <button
               type="button"
               disabled={isBlockedForAdvance}
               onClick={() => smartAdvanceWeeks()}
-              className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:opacity-92 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm"
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-all hover:opacity-92 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm"
               style={{
                 backgroundColor: 'var(--accent-emerald)',
                 color: '#09110c',
               }}
             >
-              <FastForward className="w-4 h-4" />
+              <FastForward className="w-4 h-4 shrink-0" />
               智能推进至下一决策点
             </button>
 
-            <button
-              type="button"
-              disabled={isBlockedForAdvance}
-              onClick={() => advanceWeek()}
-              className="px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1 border cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <Play className="w-3.5 h-3.5" />
-              推进 1 周
-            </button>
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                disabled={isBlockedForAdvance}
+                onClick={() => advanceWeek()}
+                className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap border cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Play className="w-3.5 h-3.5 shrink-0" />
+                推进 1 周
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setAutoStopOpen((v) => !v)}
-              aria-expanded={autoStopOpen}
-              className="px-3 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-colors"
-              style={{
-                backgroundColor: autoStopOpen ? 'var(--bg-hover)' : 'var(--bg-elevated)',
-                borderColor: autoStopOpen ? 'var(--border-strong)' : 'var(--border-subtle)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>暂停规则</span>
-              {autoStopOpen ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => setAutoStopOpen((v) => !v)}
+                aria-expanded={autoStopOpen}
+                className="w-full sm:w-auto px-3 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap border cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: autoStopOpen ? 'var(--bg-hover)' : 'var(--bg-elevated)',
+                  borderColor: autoStopOpen ? 'var(--border-strong)' : 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>暂停规则</span>
+                {autoStopOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
 

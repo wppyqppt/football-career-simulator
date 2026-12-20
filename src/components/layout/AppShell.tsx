@@ -144,50 +144,54 @@ export const AppShell: React.FC = () => {
     }
   };
 
-  const renderToastStack = () => (
-    <div
-      className="fixed bottom-20 lg:bottom-5 right-4 z-[60] flex flex-col gap-2 w-[min(340px,calc(100vw-2rem))] pointer-events-none"
-      aria-live="polite"
-    >
-      {toasts.map((t) => {
-        const accent =
-          t.tone === 'success'
-            ? 'var(--accent-emerald)'
-            : t.tone === 'warning'
-              ? 'var(--accent-amber)'
-              : t.tone === 'danger'
-                ? 'var(--accent-crimson)'
-                : 'var(--accent-sky)';
-        return (
-          <div
-            key={t.id}
-            className="pointer-events-auto rounded-xl border px-3.5 py-2.5 shadow-lg backdrop-blur-sm flex items-start justify-between gap-2 text-xs leading-snug"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: `color-mix(in srgb, ${accent} 45%, var(--border-strong))`,
-              color: 'var(--text-primary)',
-            }}
-          >
-            <div className="flex items-start gap-2 min-w-0">
-              <span
-                className="w-2 h-2 rounded-full shrink-0 mt-1"
-                style={{ backgroundColor: accent }}
-              />
-              <span>{t.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => dismissToast(t.id)}
-              aria-label="关闭通知"
-              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+  const renderToastStack = () => {
+    const visibleToasts = toasts.slice(-3);
+    if (visibleToasts.length === 0) return null;
+    return (
+      <div
+        className="fixed top-16 right-4 z-[60] flex flex-col gap-1.5 w-[min(320px,calc(100vw-2rem))] pointer-events-none"
+        aria-live="polite"
+      >
+        {visibleToasts.map((t) => {
+          const accent =
+            t.tone === 'success'
+              ? 'var(--accent-emerald)'
+              : t.tone === 'warning'
+                ? 'var(--accent-amber)'
+                : t.tone === 'danger'
+                  ? 'var(--accent-crimson)'
+                  : 'var(--accent-sky)';
+          return (
+            <div
+              key={t.id}
+              className="pointer-events-auto rounded-xl border px-3 py-2 shadow-lg backdrop-blur-sm flex items-start justify-between gap-2 text-xs leading-snug"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: `color-mix(in srgb, ${accent} 45%, var(--border-strong))`,
+                color: 'var(--text-primary)',
+              }}
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        );
-      })}
-    </div>
-  );
+              <div className="flex items-start gap-2 min-w-0">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0 mt-1.5"
+                  style={{ backgroundColor: accent }}
+                />
+                <span className="break-words">{t.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissToast(t.id)}
+                aria-label="关闭通知"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 p-0.5 -mr-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const renderGlobalModals = () => (
     <>

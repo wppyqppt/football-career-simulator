@@ -921,9 +921,24 @@ export function createGameStateFromDraft(
     tier: initialTerms.squadStatus === 'rotation' || initialTerms.squadStatus === 'first_team' ? 'fringe' : 'youth_rookie',
     dressingRoomSupport: initialSupport,
     factions: {
-      academy: { id: 'academy', name: '青训本土派', influence: 0.35, relation: profile.origin === 'elite_academy' ? 62 : 48 },
-      foreign: { id: 'foreign', name: '外援国际派', influence: 0.35, relation: 46 },
-      veterans: { id: 'veterans', name: '更衣室老将派', influence: 0.3, relation: 44 },
+      academy: {
+        id: 'academy',
+        name: '青训本土派',
+        influence: 35,
+        relation: profile.origin === 'elite_academy' ? 54 : profile.origin === 'football_dynasty' ? 46 : 38,
+      },
+      foreign: {
+        id: 'foreign',
+        name: '外援国际派',
+        influence: 35,
+        relation: profile.origin === 'football_dynasty' ? 44 : 34,
+      },
+      veterans: {
+        id: 'veterans',
+        name: '更衣室老将派',
+        influence: 30,
+        relation: profile.origin === 'football_dynasty' ? 45 : profile.origin === 'elite_academy' ? 37 : 30,
+      },
     },
     promiseTracker: {
       promisedStatus: initialTerms.squadStatus,

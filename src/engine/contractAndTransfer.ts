@@ -321,11 +321,52 @@ export function startNegotiation(params: StartNegotiationParams): NegotiationSes
             : player.age <= 31
               ? 2
               : 1;
+    let openingWage = fairWage * openingDiscount * rng.range(0.96, 1.04);
+    let openingStatus: SquadStatus = expectedStatus;
+    let renewalWageFloor = 0;
+
+    if (type === 'renewal') {
+      const currentWage = player.contract.weeklyWageGross;
+      const retentionFloor = currentWage * (player.age >= 33 ? 0.72 : 0.92);
+      const fairFloor = fairWage * 0.92;
+      renewalWageFloor = Math.max(fairFloor, retentionFloor);
+      openingWage = Math.max(openingWage, renewalWageFloor);
+
+      // Avoid dropping promised squad status by more than 1 tier unless long-term severe injury or serious decline
+      const hasSevereLongInjury =
+        Boolean(player.medical.activeInjury) &&
+        (player.medical.activeInjury!.weeksRemaining >= 12 ||
+          player.medical.activeInjury!.totalWeeks >= 16);
+      const hasSevereDecline =
+        player.age >= 32 && player.ovr < getClubAverageRating(club) - 8;
+
+      if (!hasSevereLongInjury && !hasSevereDecline) {
+        const currentIdx = STATUS_LIST.indexOf(player.contract.squadStatus);
+        const expectedIdx = STATUS_LIST.indexOf(expectedStatus);
+        if (currentIdx >= 0 && expectedIdx >= 0 && expectedIdx < currentIdx - 1) {
+          openingStatus = STATUS_LIST[currentIdx - 1];
+        }
+      }
+    }
+
+    let wageGross = roundWage(openingWage);
+    if (type === 'renewal' && wageGross < renewalWageFloor) {
+      const step =
+        wageGross < 2_000
+          ? 50
+          : wageGross < 20_000
+            ? 100
+            : wageGross < 100_000
+              ? 500
+              : 1_000;
+      wageGross = Math.ceil(renewalWageFloor / step) * step;
+    }
+
     clubOffer = buildBaselineContractTerms(player, club, league, country, season, {
       type,
-      wageGross: roundWage(fairWage * openingDiscount * rng.range(0.96, 1.04)),
+      wageGross,
       years,
-      squadStatus: expectedStatus,
+      squadStatus: openingStatus,
       loanOptionType: params.loanOptionType,
       loanBuyFee: params.loanBuyFee,
     });
@@ -346,9 +387,10 @@ export function startNegotiation(params: StartNegotiationParams): NegotiationSes
       fairWage * clamp(1.0 + leverageScore * 0.004 + (agentGreed - 50) * 0.001, 0.95, 1.28),
     ),
   );
+  const baseStatusForRec = type === 'renewal' ? clubOffer.squadStatus : expectedStatus;
   const recommendedStatusIndex = Math.min(
     STATUS_LIST.length - 1,
-    STATUS_LIST.indexOf(expectedStatus) + (leverageScore >= 28 ? 1 : 0),
+    STATUS_LIST.indexOf(baseStatusForRec) + (leverageScore >= 28 ? 1 : 0),
   );
   const recommendedStatus = STATUS_LIST[Math.max(0, recommendedStatusIndex)];
 

@@ -69,6 +69,7 @@ import {
 import {
   adjustManagerTrust,
   deriveManagerRelationTag,
+  normalizeFactionInfluences,
   recordRivalHeadToHead,
   switchAgent,
   syncClubRelationships,
@@ -483,6 +484,7 @@ function executeSignedContract(
   );
   player.lockerRoom = {
     ...player.lockerRoom,
+    factions: normalizeFactionInfluences(player.lockerRoom.factions),
     tier: normalizedTerms.squadStatus === 'key_player' || normalizedTerms.squadStatus === 'first_team' ? 'regular' : 'fringe',
     dressingRoomSupport: 46,
     promiseTracker: {
@@ -1102,11 +1104,17 @@ export function skipRestOfLiveMatch(inputState: GameState): {
     rolePreferredStyles: role?.preferredStyles,
   });
 
-  const messages: string[] = [];
-  recordCompletedMatchResult(state, live.fixture, result, rng, messages);
-  state.activeLiveMatch = null;
+  // Keep activeLiveMatch in finished state so player can review post-match stats
+  // before clicking "finishLiveMatch" (finalizeCompletedLiveMatch) to settle & return.
+  live.finished = true;
   state.prngState = rng.getState();
-  return { state, messages };
+  return {
+    state,
+    messages: [
+      `比赛已快进至终场，请查看技术统计后结束比赛。`,
+      result.summaryLine,
+    ],
+  };
 }
 
 export function finalizeCompletedLiveMatch(inputState: GameState): {
@@ -1118,7 +1126,8 @@ export function finalizeCompletedLiveMatch(inputState: GameState): {
   if (!live) return { state, messages: [] };
 
   if (!live.finished) {
-    return skipRestOfLiveMatch(state);
+    const skipped = skipRestOfLiveMatch(state);
+    return finalizeCompletedLiveMatch(skipped.state);
   }
 
   const rng = new SeededRNG(state.prngState);

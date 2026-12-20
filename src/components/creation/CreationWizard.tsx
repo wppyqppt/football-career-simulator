@@ -1275,7 +1275,11 @@ export const CreationWizard: React.FC = () => {
               }}
             >
               <UserCheck className="w-4 h-4" />
-              {submitting ? '正在签约...' : `签约启程${selectedOffer ? ` · ${selectedOffer.clubName}` : ''}`}
+              {!dossierRevealed
+                ? '请先拆封球探档案'
+                : submitting
+                  ? '正在签约...'
+                  : `签约启程${selectedOffer ? ` · ${selectedOffer.clubName}` : ''}`}
             </button>
           )}
         </div>
