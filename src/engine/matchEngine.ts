@@ -1,0 +1,1678 @@
+// Pure TypeScript Dual-Track Match Engine
+// Fast Simulation + Key Match Live Text Commentary & Tactical Decisions
+// Zero React/DOM dependencies — 100% deterministic via SeededRNG
+
+import type {
+  ClubData,
+  KeyMomentChoice,
+  KeyMomentPrompt,
+  LiveMatchEvent,
+  LiveMatchState,
+  ManagerEntity,
+  MatchFixture,
+  MatchResult,
+  PlayerMatchStats,
+  PlayerState,
+  Position,
+  TacticalStyle,
+} from './types';
+import {
+  POSITION_META,
+  SQUAD_STATUS_META,
+  clamp,
+  probabilityToQualitativeOdds,
+} from './constants';
+import { SeededRNG } from './prng';
+import {
+  awardTraitXp,
+  checkPreMatchMedicalDilemma,
+  getTraitStageMultiplier,
+  type TraitEvolutionResult,
+} from './trainingAndMedical';
+
+// ============================================================================
+// Types
+// ============================================================================
+
+export interface MatchTraitBonus {
+  goalMod?: number;
+  assistMod?: number;
+  ratingMod?: number;
+  cardRiskMod?: number;
+  fatigueMod?: number;
+  injuryMod?: number;
+  bigMatchMod?: number;
+}
+
+export type MatchTraitBonusMap = Record<string, MatchTraitBonus>;
+
+export interface PlayerSelectionDecision {
+  status: 'starter' | 'sub' | 'unused' | 'injured_out';
+  expectedMinutes: number;
+  startChance: number;
+  reason: string;
+}
+
+export interface FastMatchParams {
+  player: PlayerState;
+  club: ClubData;
+  opponent: ClubData;
+  manager: ManagerEntity;
+  fixture: MatchFixture;
+  rng: SeededRNG;
+  traitBonuses?: MatchTraitBonusMap;
+  rolePreferredStyles?: TacticalStyle[];
+  playedWithInjection?: boolean;
+  forcedMinutes?: number;
+  forcedStarted?: boolean;
+}
+
+export interface LiveMatchParams {
+  player: PlayerState;
+  club: ClubData;
+  opponent: ClubData;
+  manager: ManagerEntity;
+  fixture: MatchFixture;
+  rng: SeededRNG;
+  traitBonuses?: MatchTraitBonusMap;
+  rolePreferredStyles?: TacticalStyle[];
+}
+
+export interface KeyMomentResolution {
+  success: boolean;
+  choice: KeyMomentChoice;
+  event: LiveMatchEvent;
+  ratingDelta: number;
+  trustDelta: number;
+  moraleDelta: number;
+  injuryRiskTriggered: boolean;
+  traitEvolution: TraitEvolutionResult | null;
+}
+
+// ============================================================================
+// Built-in Fallback Trait Modifiers (decoupled from src/data/*)
+// ============================================================================
+
+const BUILTIN_TRAIT_BONUSES: MatchTraitBonusMap = {
+  poacher: { goalMod: 0.14, ratingMod: 0.1 },
+  long_shot_specialist: { goalMod: 0.1 },
+  curled_finesse: { goalMod: 0.12 },
+  clinical_finisher: { goalMod: 0.15, bigMatchMod: 0.08 },
+  speed_dribbler: { assistMod: 0.08, goalMod: 0.05 },
+  playmaker_vision: { assistMod: 0.16, ratingMod: 0.12 },
+  dead_ball_master: { goalMod: 0.08, assistMod: 0.1 },
+  big_game_player: { bigMatchMod: 0.18, ratingMod: 0.12 },
+  iron_lungs: { fatigueMod: -0.22 },
+  aggressive_presser: { ratingMod: 0.08, cardRiskMod: 0.28 },
+  reckless_tackler: { ratingMod: 0.04, cardRiskMod: 0.45 },
+  cat_reflexes: { ratingMod: 0.16 },
+  aerial_dominance: { goalMod: 0.07, ratingMod: 0.1 },
+  fragile_hamstring: { injuryMod: 0.28 },
+  fragile_knee: { injuryMod: 0.3 },
+  fragile_ankle: { injuryMod: 0.24 },
+  glass_body: { injuryMod: 0.32 },
+};
+
+function aggregateTraitBonuses(
+  player: PlayerState,
+  customMap?: MatchTraitBonusMap,
+): Required<MatchTraitBonus> {
+  const sum: Required<MatchTraitBonus> = {
+    goalMod: 0,
+    assistMod: 0,
+    ratingMod: 0,
+    cardRiskMod: 0,
+    fatigueMod: 0,
+    injuryMod: 0,
+    bigMatchMod: 0,
+  };
+  for (const t of player.traits) {
+    const def = customMap?.[t.id] ?? BUILTIN_TRAIT_BONUSES[t.id];
+    if (!def) continue;
+    const mult = getTraitStageMultiplier(t.stage);
+    sum.goalMod += (def.goalMod ?? 0) * mult;
+    sum.assistMod += (def.assistMod ?? 0) * mult;
+    sum.ratingMod += (def.ratingMod ?? 0) * mult;
+    sum.cardRiskMod += (def.cardRiskMod ?? 0) * mult;
+    sum.fatigueMod += (def.fatigueMod ?? 0) * mult;
+    sum.injuryMod += (def.injuryMod ?? 0) * mult;
+    sum.bigMatchMod += (def.bigMatchMod ?? 0) * mult;
+  }
+  return sum;
+}
+
+// ============================================================================
+// Helpers: Math & Poisson
+// ============================================================================
+
+function samplePoisson(lambda: number, rng: SeededRNG): number {
+  const safeLambda = clamp(lambda, 0.05, 6.5);
+  const L = Math.exp(-safeLambda);
+  let k = 0;
+  let p = 1;
+  do {
+    k += 1;
+    p *= rng.next();
+  } while (p > L && k < 12);
+  return Math.max(0, k - 1);
+}
+
+function round1(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.round(val * 10) / 10;
+}
+
+function round2(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.round(val * 100) / 100;
+}
+
+function emptyStats(): PlayerMatchStats {
+  return {
+    minutes: 0,
+    started: false,
+    rating: 6.0,
+    goals: 0,
+    assists: 0,
+    xg: 0,
+    xa: 0,
+    keyPasses: 0,
+    dribbles: 0,
+    tackles: 0,
+    saves: 0,
+    yellowCards: 0,
+    redCard: false,
+    fatigueCost: 0,
+    playedWithInjection: false,
+  };
+}
+
+function getStyleCompatibility(a: TacticalStyle, b: TacticalStyle): number {
+  if (a === b) return 90;
+  if (a === 'balanced' || b === 'balanced') return 76;
+  const pairKey = [a, b].sort().join('|');
+  const table: Record<string, number> = {
+    'counter_attack|gegenpress': 72,
+    'gegenpress|wing_play': 74,
+    'gegenpress|tiki_taka': 78,
+    'counter_attack|wing_play': 73,
+    'catenaccio|counter_attack': 80,
+    'tiki_taka|wing_play': 70,
+    'catenaccio|wing_play': 58,
+    'catenaccio|gegenpress': 56,
+    'catenaccio|tiki_taka': 50,
+  };
+  return table[pairKey] ?? 64;
+}
+
+function getPositionStyleSynergy(pos: Position, style: TacticalStyle): number {
+  if (style === 'wing_play' && (pos === 'LW' || pos === 'RW' || pos === 'LM' || pos === 'RM' || pos === 'LB' || pos === 'RB')) {
+    return 5;
+  }
+  if (style === 'tiki_taka' && (pos === 'CAM' || pos === 'CM' || pos === 'CDM')) {
+    return 5;
+  }
+  if (style === 'catenaccio' && (pos === 'CB' || pos === 'CDM' || pos === 'GK')) {
+    return 5;
+  }
+  if (style === 'counter_attack' && (pos === 'ST' || pos === 'LW' || pos === 'RW')) {
+    return 4;
+  }
+  if (style === 'gegenpress' && (pos === 'CM' || pos === 'CDM' || pos === 'ST' || pos === 'LW' || pos === 'RW')) {
+    return 4;
+  }
+  return 0;
+}
+
+function clubOverall(club: ClubData): number {
+  return (club.attack + club.midfield + club.defense) / 3;
+}
+
+function getWeakFootFactor(player: PlayerState, usesWeakFoot: boolean): number {
+  if (!usesWeakFoot) return 0;
+  // 1-star weak foot hurts heavily, 5-star is nearly neutral
+  const table: Record<number, number> = {
+    1: -0.22,
+    2: -0.14,
+    3: -0.06,
+    4: -0.01,
+    5: 0.03,
+  };
+  return table[player.weakFoot] ?? -0.08;
+}
+
+function formatScoreSnapshot(homeScore: number, awayScore: number): string {
+  return `${homeScore}-${awayScore}`;
+}
+
+// ============================================================================
+// 1. Tactical Fit & Selection Decision
+// ============================================================================
+
+export function computeTacticalFit(
+  playerRolePreferredStyles: TacticalStyle[],
+  managerStyle: TacticalStyle,
+  playerPosition?: Position,
+): number {
+  const styles = playerRolePreferredStyles.length > 0 ? playerRolePreferredStyles : ['balanced' as TacticalStyle];
+  let best = 0;
+  for (const s of styles) {
+    const score = getStyleCompatibility(s, managerStyle);
+    if (score > best) best = score;
+  }
+  const synergy = playerPosition ? getPositionStyleSynergy(playerPosition, managerStyle) : 0;
+  return Math.round(clamp(best + synergy, 35, 98));
+}
+
+export function decidePlayerSelection(
+  player: PlayerState,
+  manager: ManagerEntity,
+  club: ClubData,
+  fixture: MatchFixture,
+  rng: SeededRNG,
+  tacticalFit?: number,
+): PlayerSelectionDecision {
+  if (player.medical.activeInjury) {
+    return {
+      status: 'injured_out',
+      expectedMinutes: 0,
+      startChance: 0,
+      reason: `伤缺：${player.medical.activeInjury.name}`,
+    };
+  }
+
+  const fit = tacticalFit ?? computeTacticalFit(['balanced'], manager.tacticalStyle, player.position);
+  const statusRatio = SQUAD_STATUS_META[player.contract.squadStatus].expectedStartRatio;
+  const avgClub = clubOverall(club);
+  const ovrGap = player.ovr - avgClub;
+  const youthBoost = player.age <= 20 ? ((manager.youthTrust - 50) / 100) * 0.22 : 0;
+  const fitBoost = ((fit - 70) / 100) * 0.24;
+  const trustBoost = ((manager.trustInPlayer - 50) / 100) * 0.38;
+  const ovrBoost = clamp(ovrGap / 28, -0.35, 0.35);
+  const fatiguePenalty =
+    player.medical.condition < 50
+      ? -0.45
+      : player.medical.condition < 65
+        ? -0.2
+        : 0;
+  const rehabPenalty = player.medical.rehabObservationWeeks > 0 ? -0.32 : 0;
+  const cupRotation =
+    fixture.competitionType === 'domestic_cup' && fixture.importance <= 2 && player.contract.squadStatus === 'key_player'
+      ? -0.22
+      : fixture.competitionType === 'domestic_cup' && player.age <= 21
+        ? 0.16
+        : 0;
+
+  const startChance = clamp(
+    statusRatio + trustBoost + ovrBoost + fitBoost + youthBoost + fatiguePenalty + rehabPenalty + cupRotation,
+    0.04,
+    0.97,
+  );
+
+  const roll = rng.next();
+  if (roll < startChance) {
+    const minutes =
+      player.position === 'GK'
+        ? 90
+        : player.medical.condition < 65
+          ? rng.int(60, 74)
+          : rng.chance(0.58)
+            ? 90
+            : rng.int(68, 88);
+    return {
+      status: 'starter',
+      expectedMinutes: minutes,
+      startChance: round2(startChance),
+      reason: player.ovr >= avgClub + 3 ? '实力出众，锁定首发' : '获得主帅信任，进入首发十一人',
+    };
+  }
+
+  const subChance = clamp(startChance + 0.36, 0.22, 0.88);
+  if (roll < subChance && player.position !== 'GK') {
+    const minutes = rng.int(12, 36);
+    return {
+      status: 'sub',
+      expectedMinutes: minutes,
+      startChance: round2(startChance),
+      reason:
+        player.medical.rehabObservationWeeks > 0
+          ? '复出观察期控制时间，替补待命'
+          : '进入替补名单，随时准备上场改变战局',
+    };
+  }
+
+  if (player.position === 'GK' && rng.chance(0.06)) {
+    return {
+      status: 'sub',
+      expectedMinutes: rng.int(10, 45),
+      startChance: round2(startChance),
+      reason: '主力门将意外不适，你临危受命替补登场',
+    };
+  }
+
+  return {
+    status: 'unused',
+    expectedMinutes: 0,
+    startChance: round2(startChance),
+    reason: player.medical.condition < 55 ? '体能偏低，主帅安排轮休' : '留在替补席未获登场机会',
+  };
+}
+
+// ============================================================================
+// 2. Fast Match Simulation (Regular Matches)
+// ============================================================================
+
+function computeSummaryLine(
+  fixture: MatchFixture,
+  homeGoals: number,
+  awayGoals: number,
+  stats: PlayerMatchStats,
+  player: PlayerState,
+  manOfTheMatch: boolean,
+): string {
+  const playerGoals = fixture.isHome ? homeGoals : awayGoals;
+  const oppGoals = fixture.isHome ? awayGoals : homeGoals;
+  const resultWord = playerGoals > oppGoals ? '取胜' : playerGoals === oppGoals ? '战平' : '落败';
+  const scoreStr = `${homeGoals}-${awayGoals}`;
+
+  if (stats.minutes <= 0) {
+    return `球队 ${scoreStr} ${resultWord} ${fixture.opponentName}，你本场未获得出场机会。`;
+  }
+
+  const highlights: string[] = [];
+  if (stats.goals >= 3) highlights.push(`上演帽子戏法(${stats.goals}球)`);
+  else if (stats.goals === 2) highlights.push(`梅开二度`);
+  else if (stats.goals === 1) highlights.push(`斩获1粒进球`);
+
+  if (stats.assists >= 2) highlights.push(`送出${stats.assists}次助攻`);
+  else if (stats.assists === 1) highlights.push(`贡献1次助攻`);
+
+  if (player.position === 'GK') {
+    if (oppGoals === 0) highlights.push(`完成零封(${stats.saves}次扑救)`);
+    else highlights.push(`完成${stats.saves}次扑救`);
+  } else if (highlights.length === 0 && stats.tackles >= 4) {
+    highlights.push(`奉献${stats.tackles}次成功抢断`);
+  } else if (highlights.length === 0 && stats.keyPasses >= 3) {
+    highlights.push(`送出${stats.keyPasses}次关键传球`);
+  }
+
+  if (stats.redCard) highlights.push('染红离场');
+  if (manOfTheMatch) highlights.push('荣膺全场最佳');
+
+  const perfStr = highlights.length > 0 ? highlights.join('，') : `出场${stats.minutes}分钟，表现中规中矩`;
+  return `vs ${fixture.opponentName}（${scoreStr} ${resultWord}）：${perfStr}，赛后评分 ${stats.rating.toFixed(1)}。`;
+}
+
+export function simulateFastMatch(params: FastMatchParams): MatchResult {
+  const {
+    player,
+    club,
+    opponent,
+    manager,
+    fixture,
+    rng,
+    traitBonuses,
+    rolePreferredStyles,
+    playedWithInjection = false,
+    forcedMinutes,
+    forcedStarted,
+  } = params;
+
+  const fit = computeTacticalFit(
+    rolePreferredStyles ?? ['balanced'],
+    manager.tacticalStyle,
+    player.position,
+  );
+  const bonuses = aggregateTraitBonuses(player, traitBonuses);
+  const isBigMatch = fixture.isKeyMatch || fixture.isDerby || fixture.importance >= 4;
+
+  // Determine participation
+  let started: boolean;
+  let minutes: number;
+  if (typeof forcedMinutes === 'number') {
+    minutes = clamp(Math.round(forcedMinutes), 0, 90);
+    started = forcedStarted ?? minutes >= 55;
+  } else if (playedWithInjection) {
+    started = true;
+    minutes = rng.int(65, 90);
+  } else {
+    const sel = decidePlayerSelection(player, manager, club, fixture, rng, fit);
+    started = sel.status === 'starter';
+    minutes = sel.expectedMinutes;
+  }
+
+  // Team expected goals
+  const playerInfluence =
+    minutes > 0 ? ((player.ovr - clubOverall(club)) * 0.14 + (fit - 70) * 0.04) * (minutes / 90) : 0;
+  const moraleShift = minutes > 0 ? (player.morale - 55) * 0.025 : 0;
+  const homeBonus = fixture.isHome ? 3.2 : -2.6;
+  const styleTempo =
+    manager.tacticalStyle === 'gegenpress'
+      ? 1.1
+      : manager.tacticalStyle === 'catenaccio'
+        ? 0.84
+        : 1.0;
+
+  const teamAttackPower = club.attack + club.midfield * 0.4 + playerInfluence + moraleShift + homeBonus;
+  const oppDefPower = opponent.defense + opponent.midfield * 0.35;
+  const oppAttackPower = opponent.attack + opponent.midfield * 0.4 - homeBonus * 0.7;
+  const teamDefPower = club.defense + club.midfield * 0.35 + (player.position === 'GK' || player.position === 'CB' ? playerInfluence * 0.8 : 0);
+
+  const playerTeamLambda = clamp(1.38 * styleTempo + (teamAttackPower - oppDefPower) * 0.036, 0.32, 3.6);
+  const oppTeamLambda = clamp(1.22 * styleTempo + (oppAttackPower - teamDefPower) * 0.034, 0.25, 3.4);
+
+  const playerTeamGoals = clamp(samplePoisson(playerTeamLambda, rng), 0, 7);
+  const oppTeamGoals = clamp(samplePoisson(oppTeamLambda, rng), 0, 7);
+
+  const homeGoals = fixture.isHome ? playerTeamGoals : oppTeamGoals;
+  const awayGoals = fixture.isHome ? oppTeamGoals : playerTeamGoals;
+
+  if (minutes <= 0) {
+    const unusedStats = emptyStats();
+    return {
+      homeGoals,
+      awayGoals,
+      playerStats: unusedStats,
+      manOfTheMatch: false,
+      summaryLine: computeSummaryLine(fixture, homeGoals, awayGoals, unusedStats, player, false),
+    };
+  }
+
+  // Player stat generation tailored by position
+  const pos = player.position;
+  const group = POSITION_META[pos].group;
+  const minRatio = clamp(minutes / 90, 0.12, 1.0);
+  const condFactor = clamp(0.75 + (player.medical.condition / 100) * 0.32, 0.72, 1.08);
+  const bigMatchBoost = isBigMatch
+    ? (player.hidden.bigMatchTendency - 10) * 0.02 + bonuses.bigMatchMod
+    : 0;
+  const attr = player.attributes;
+
+  // Base xG / xA profiles per 90
+  const xgBaseByPos: Record<Position, number> = {
+    ST: 0.48,
+    LW: 0.3,
+    RW: 0.3,
+    CAM: 0.24,
+    LM: 0.16,
+    RM: 0.16,
+    CM: 0.1,
+    CDM: 0.04,
+    LB: 0.04,
+    RB: 0.04,
+    CB: 0.05,
+    GK: 0.0,
+  };
+  const xaBaseByPos: Record<Position, number> = {
+    ST: 0.14,
+    LW: 0.24,
+    RW: 0.24,
+    CAM: 0.3,
+    LM: 0.21,
+    RM: 0.21,
+    CM: 0.18,
+    CDM: 0.08,
+    LB: 0.15,
+    RB: 0.15,
+    CB: 0.03,
+    GK: 0.01,
+  };
+
+  const shootScale = clamp(attr.shooting / 72, 0.6, 1.45);
+  const passScale = clamp(attr.passing / 72, 0.6, 1.45);
+  const dribbleScale = clamp(attr.dribbling / 72, 0.6, 1.45);
+  const defScale = clamp(attr.defending / 72, 0.6, 1.45);
+  const teamAttackScale = clamp(playerTeamLambda / 1.4, 0.6, 1.5);
+
+  const xg =
+    pos === 'GK'
+      ? 0
+      : round2(
+          clamp(
+            xgBaseByPos[pos] * shootScale * teamAttackScale * minRatio * condFactor * (1 + bonuses.goalMod + bigMatchBoost) * rng.range(0.55, 1.55),
+            0,
+            2.4,
+          ),
+        );
+
+  const xa =
+    pos === 'GK'
+      ? round2(rng.chance(0.05) ? rng.range(0.02, 0.08) : 0)
+      : round2(
+          clamp(
+            xaBaseByPos[pos] * passScale * teamAttackScale * minRatio * condFactor * (1 + bonuses.assistMod + bigMatchBoost * 0.6) * rng.range(0.5, 1.6),
+            0,
+            1.8,
+          ),
+        );
+
+  // Sample personal goals capped realistically by playerTeamGoals
+  let goals = 0;
+  if (pos !== 'GK' && playerTeamGoals > 0) {
+    const goalShareProb = clamp((xg / Math.max(0.65, playerTeamLambda)) * 1.15, 0.01, 0.85);
+    for (let i = 0; i < playerTeamGoals; i++) {
+      if (rng.chance(goalShareProb)) goals += 1;
+    }
+    goals = Math.min(goals, playerTeamGoals);
+  }
+
+  // Sample assists capped by remaining team goals (you cannot assist your own goal)
+  let assists = 0;
+  const assistEligibleGoals = Math.max(0, playerTeamGoals - goals);
+  if (assistEligibleGoals > 0) {
+    const assistShareProb = clamp((xa / Math.max(0.7, playerTeamLambda)) * 1.05, 0.01, 0.72);
+    for (let i = 0; i < assistEligibleGoals; i++) {
+      if (rng.chance(assistShareProb)) assists += 1;
+    }
+    assists = Math.min(assists, assistEligibleGoals);
+  }
+
+  const keyPasses =
+    pos === 'GK'
+      ? rng.chance(0.18 * minRatio)
+        ? 1
+        : 0
+      : Math.max(assists, samplePoisson((xa * 4.2 + (group === 'MID' ? 1.1 : 0.45)) * minRatio, rng));
+
+  const dribbles =
+    pos === 'GK'
+      ? 0
+      : samplePoisson(
+          (pos === 'LW' || pos === 'RW' || pos === 'CAM'
+            ? 2.8
+            : pos === 'LM' || pos === 'RM' || pos === 'ST'
+              ? 1.7
+              : pos === 'CM' || pos === 'LB' || pos === 'RB'
+                ? 1.15
+                : 0.45) *
+            dribbleScale *
+            minRatio,
+          rng,
+        );
+
+  const tackles =
+    pos === 'GK'
+      ? 0
+      : samplePoisson(
+          (pos === 'CB' || pos === 'CDM'
+            ? 3.1
+            : pos === 'LB' || pos === 'RB'
+              ? 2.7
+              : pos === 'CM'
+                ? 1.9
+                : pos === 'LM' || pos === 'RM'
+                  ? 1.2
+                  : 0.55) *
+            defScale *
+            minRatio,
+          rng,
+        );
+
+  let saves = 0;
+  if (pos === 'GK') {
+    const expectedShotsOnTarget = oppTeamLambda * 2.85 + 0.6;
+    const saveAbility = clamp((attr.pace * 0.45 + attr.dribbling * 0.55) / 72, 0.72, 1.32);
+    saves = Math.max(0, samplePoisson(expectedShotsOnTarget * saveAbility * minRatio, rng) - Math.floor(oppTeamGoals * 0.35));
+    saves = clamp(saves, 0, 12);
+  }
+
+  // Cards
+  const baseYellow =
+    pos === 'CDM' || pos === 'CB'
+      ? 0.24
+      : pos === 'LB' || pos === 'RB' || pos === 'CM'
+        ? 0.17
+        : pos === 'GK'
+          ? 0.03
+          : 0.11;
+  const temperMult = clamp(1.38 - (player.mental.temperament / 100) * 0.72, 0.55, 1.45);
+  const yellowProb = clamp(baseYellow * minRatio * temperMult * (1 + bonuses.cardRiskMod), 0.01, 0.55);
+  let yellowCards = rng.chance(yellowProb) ? 1 : 0;
+  let redCard = false;
+  if (yellowCards === 1 && rng.chance(0.035 * temperMult * (1 + bonuses.cardRiskMod * 0.8))) {
+    redCard = true;
+    minutes = Math.max(15, Math.round(minutes * rng.range(0.45, 0.88)));
+  } else if (yellowCards === 0 && rng.chance(0.008 * temperMult * (1 + bonuses.cardRiskMod))) {
+    redCard = true;
+    minutes = Math.max(12, Math.round(minutes * rng.range(0.35, 0.85)));
+  }
+
+  // Rating calculation (4.5 - 10.0)
+  const consistencyStd = clamp(0.62 - (player.hidden.consistency / 20) * 0.28, 0.26, 0.6);
+  let rating = 6.55 + rng.normal(0, consistencyStd);
+  rating += (playerTeamGoals - oppTeamGoals) * 0.22;
+  rating += goals * (group === 'DEF' ? 1.15 : 0.92);
+  rating += assists * 0.62;
+  rating += (keyPasses - 1.2) * 0.08;
+  rating += (dribbles - 1.0) * 0.04;
+  rating += group === 'DEF' || pos === 'CDM' ? (tackles - 1.8) * 0.14 : tackles * 0.03;
+  if (pos === 'GK') {
+    rating += oppTeamGoals === 0 ? 0.68 : -oppTeamGoals * 0.26;
+    rating += saves * 0.18;
+  } else if (group === 'DEF' && oppTeamGoals === 0) {
+    rating += 0.42;
+  }
+  rating += bonuses.ratingMod + bigMatchBoost * 0.65;
+  rating -= yellowCards * 0.22;
+  if (redCard) rating -= 1.35;
+  if (playedWithInjection) rating += rng.range(-0.15, 0.35);
+
+  // Subtle floor/ceiling adjustment for short sub appearances
+  if (minutes < 25 && goals === 0 && assists === 0 && !redCard) {
+    rating = rating * 0.55 + 6.4 * 0.45;
+  }
+
+  rating = round1(clamp(rating, 4.5, 10.0));
+
+  // Fatigue cost
+  const styleFatigue = manager.tacticalStyle === 'gegenpress' ? 1.18 : manager.tacticalStyle === 'catenaccio' ? 0.92 : 1.0;
+  const posFatigue = pos === 'GK' ? 0.42 : group === 'ATT' ? 1.02 : 1.08;
+  const physMitigation = clamp(1.18 - (player.attributes.physical / 100) * 0.36, 0.78, 1.12);
+  const fatigueCost = round1(
+    clamp(
+      (minutes / 90) * 18 * styleFatigue * posFatigue * physMitigation * (1 + bonuses.fatigueMod),
+      2,
+      28,
+    ),
+  );
+
+  const stats: PlayerMatchStats = {
+    minutes,
+    started,
+    rating,
+    goals,
+    assists,
+    xg,
+    xa,
+    keyPasses,
+    dribbles,
+    tackles,
+    saves,
+    yellowCards,
+    redCard,
+    fatigueCost,
+    playedWithInjection,
+  };
+
+  const manOfTheMatch =
+    !redCard &&
+    rating >= 7.7 &&
+    playerTeamGoals >= oppTeamGoals &&
+    rng.chance(clamp((rating - 7.3) * 0.45, 0.12, 0.92));
+
+  return {
+    homeGoals,
+    awayGoals,
+    playerStats: stats,
+    manOfTheMatch,
+    summaryLine: computeSummaryLine(fixture, homeGoals, awayGoals, stats, player, manOfTheMatch),
+  };
+}
+
+// ============================================================================
+// 3. Key Match Live Commentary & Interactive Tactical Decisions
+// ============================================================================
+
+function planDecisionMinutes(startedAsSub: boolean, fixture: MatchFixture, rng: SeededRNG): number[] {
+  const count = startedAsSub ? 2 : fixture.importance >= 5 || fixture.isDerby ? 4 : 3;
+  const windows: [number, number][] = startedAsSub
+    ? [
+        [63, 74],
+        [79, 88],
+      ]
+    : count === 4
+      ? [
+          [14, 26],
+          [34, 44],
+          [56, 70],
+          [77, 88],
+        ]
+      : [
+          [18, 32],
+          [52, 66],
+          [76, 87],
+        ];
+  return windows.map(([min, max]) => rng.int(min, max)).sort((a, b) => a - b);
+}
+
+function buildKeyMomentPrompt(
+  minute: number,
+  liveState: LiveMatchState,
+  params: LiveMatchParams,
+): KeyMomentPrompt {
+  const { player, opponent, fixture, rng, traitBonuses } = params;
+  const pos = player.position;
+  const group = POSITION_META[pos].group;
+  const attr = player.attributes;
+  const bonuses = aggregateTraitBonuses(player, traitBonuses);
+  const playerGoalsNow = fixture.isHome ? liveState.homeScore : liveState.awayScore;
+  const oppGoalsNow = fixture.isHome ? liveState.awayScore : liveState.homeScore;
+  const latePressure = minute >= 75 && playerGoalsNow <= oppGoalsNow ? -0.03 : 0;
+  const condMod = (player.medical.condition - 72) * 0.0028;
+  const moraleMod = (player.morale - 60) * 0.0022;
+  const composureMod = (player.mental.composure - 60) * 0.0025;
+  const bigMatchMod =
+    (fixture.isKeyMatch || fixture.isDerby ? (player.hidden.bigMatchTendency - 10) * 0.012 : 0) +
+    bonuses.bigMatchMod * 0.5;
+  const oppDefNorm = (opponent.defense - 72) * 0.0065;
+  const oppAttNorm = (opponent.attack - 72) * 0.0065;
+  const prefFootLabel = player.preferredFoot === 'right' ? '右脚' : '左脚';
+  const weakFootLabel = player.preferredFoot === 'right' ? '左脚' : '右脚';
+
+  const makeChoice = (
+    c: Omit<KeyMomentChoice, 'oddsLabel' | 'internalSuccessProb'>,
+    baseProb: number,
+    usesWeakFoot = false,
+  ): KeyMomentChoice => {
+    const p = clamp(
+      baseProb + latePressure + condMod + moraleMod + composureMod + bigMatchMod + getWeakFootFactor(player, usesWeakFoot),
+      0.16,
+      0.9,
+    );
+    return {
+      ...c,
+      internalSuccessProb: round2(p),
+      oddsLabel: probabilityToQualitativeOdds(p),
+    };
+  };
+
+  if (pos === 'GK') {
+    const scenarios = [
+      {
+        title: '单刀封堵生死一刻',
+        situation: `${opponent.shortName}前锋反越位杀入禁区形成单刀，看台瞬间屏住呼吸！`,
+      },
+      {
+        title: '近距离折射救险',
+        situation: `对手禁区弧顶重炮折射变线飞向球门，留给你的反应时间不足半秒！`,
+      },
+      {
+        title: '角球混战出击',
+        situation: `对方高球精准砸向小禁区核心区，三名高大中卫正朝你挤压过来。`,
+      },
+    ];
+    const picked = rng.pick(scenarios);
+    return {
+      id: `km_${fixture.id}_${minute}`,
+      minute,
+      title: picked.title,
+      situation: picked.situation,
+      choices: [
+        makeChoice(
+          {
+            id: 'rush_out',
+            label: '果断出击张开双臂',
+            description: '用极限封堵压缩对手射门角度，以勇气抢占先机。',
+            styleTag: '激进出击',
+            statHint: '考验扑救鱼跃与反应速度',
+            riskWarning: '若被对手轻巧挑射过顶将直接失球',
+            onSuccess: {
+              save: true,
+              ratingDelta: 0.75,
+              trustDelta: 4,
+              moraleDelta: 5,
+              traitXpId: 'cat_reflexes',
+              commentary: `神级出击！你死死封住角度将必进球挡出底线，全场球迷高呼你的名字！`,
+            },
+            onFailure: {
+              concede: true,
+              ratingDelta: -0.55,
+              trustDelta: -2,
+              moraleDelta: -4,
+              commentary: `你扑出太深，对手冷静推射空门得手，比分被改写！`,
+            },
+          },
+          0.5 + (attr.pace * 0.5 + attr.dribbling * 0.5 - 70) * 0.008 - oppAttNorm,
+        ),
+        makeChoice(
+          {
+            id: 'hold_line',
+            label: '死守门线预判扑救',
+            description: '稳住重心等待对手出脚瞬间，凭顶级反应侧扑化解。',
+            styleTag: '沉着稳健',
+            statHint: '考验站位预判与手型控球',
+            onSuccess: {
+              save: true,
+              ratingDelta: 0.55,
+              trustDelta: 3,
+              moraleDelta: 3,
+              traitXpId: 'cat_reflexes',
+              commentary: `稳如磐石！你精准判断来球方向，单掌将球托出横梁！`,
+            },
+            onFailure: {
+              concede: true,
+              ratingDelta: -0.35,
+              trustDelta: -1,
+              moraleDelta: -3,
+              commentary: `射门过于刁钻擦着立柱钻入死角，你飞身扑救仍鞭长莫及。`,
+            },
+          },
+          0.62 + (attr.defending * 0.55 + attr.shooting * 0.45 - 70) * 0.007 - oppAttNorm,
+        ),
+        makeChoice(
+          {
+            id: 'command_box',
+            label: '高声指挥防线造干扰',
+            description: '果断呼叫中卫卡死内线并准备第一时间抱球发动反击。',
+            styleTag: '领袖统御',
+            statHint: '考验高空控制与领袖气质',
+            onSuccess: {
+              save: true,
+              keyPass: true,
+              ratingDelta: 0.65,
+              trustDelta: 4,
+              moraleDelta: 4,
+              commentary: `在你的怒吼指挥下对手匆忙起脚偏出，你随即快发长传制造反击威胁！`,
+            },
+            onFailure: {
+              concede: true,
+              ratingDelta: -0.45,
+              trustDelta: -2,
+              moraleDelta: -3,
+              commentary: `禁区内沟通瞬间出现漏人，对手轻松抢点破门！`,
+            },
+          },
+          0.56 + (attr.physical * 0.5 + player.mental.leadership * 0.5 - 70) * 0.007 - oppAttNorm,
+        ),
+      ],
+    };
+  }
+
+  if (group === 'DEF' || pos === 'CDM') {
+    const scenarios = [
+      {
+        title: '防线最后一道铁闸',
+        situation: `${opponent.shortName}发动闪电反击，对方爆点边锋全速带球直扑你的防区！`,
+      },
+      {
+        title: '禁区边缘一对一',
+        situation: `对手核心在禁区线前连续踩单车试图晃开射门空间，身后再无协防队友！`,
+      },
+      {
+        title: '高空球肉搏争顶',
+        situation: `对方边路起脚传中砸向后点，对面中锋正发力卡位准备头球攻门！`,
+      },
+    ];
+    const picked = rng.pick(scenarios);
+    return {
+      id: `km_${fixture.id}_${minute}`,
+      minute,
+      title: picked.title,
+      situation: picked.situation,
+      choices: [
+        makeChoice(
+          {
+            id: 'sliding_tackle',
+            label: '极限飞身铲断',
+            description: '精准卡准触球时机倒地放铲，直接终结对方进攻。',
+            styleTag: '铁血硬汉',
+            statHint: '考验防守选位与身体爆发',
+            riskWarning: '失手可能送出危险定位球甚至染黄',
+            onSuccess: {
+              tackle: true,
+              ratingDelta: 0.68,
+              trustDelta: 4,
+              moraleDelta: 5,
+              traitXpId: 'aggressive_presser',
+              commentary: `干净利落的滑铲！连球带势化解危机，死忠看台爆发震天欢呼！`,
+            },
+            onFailure: {
+              yellowCard: true,
+              concede: rng.chance(0.28),
+              ratingDelta: -0.58,
+              trustDelta: -3,
+              moraleDelta: -4,
+              commentary: `铲球慢了半拍放倒对手，裁判毫不犹豫掏出黄牌警告！`,
+            },
+          },
+          0.5 + (attr.defending * 0.65 + attr.pace * 0.35 - 70) * 0.0085 - oppAttNorm,
+        ),
+        makeChoice(
+          {
+            id: 'jockey_contain',
+            label: '稳健延阻卡位',
+            description: '不轻易下脚，降重心把对手逼向边路弱侧等待队友回防。',
+            styleTag: '冷静老道',
+            statHint: '考验防守选位与冷静心态',
+            onSuccess: {
+              tackle: true,
+              ratingDelta: 0.45,
+              trustDelta: 3,
+              moraleDelta: 2,
+              commentary: `教科书般的延迟防守！对手被你逼入死角无奈回传，危机轻松化解。`,
+            },
+            onFailure: {
+              concede: rng.chance(0.35),
+              ratingDelta: -0.35,
+              trustDelta: -1,
+              moraleDelta: -2,
+              commentary: `对手强行变向挤出半个身位起脚劲射，防线惊出一身冷汗！`,
+            },
+          },
+          0.69 + (attr.defending * 0.6 + player.mental.composure * 0.4 - 70) * 0.006 - oppAttNorm,
+        ),
+        makeChoice(
+          {
+            id: 'long_switch_counter',
+            label: '强抢后直塞发动反击',
+            description: '提前预判断球并立刻用一脚长传刺穿对手空虚身后。',
+            styleTag: '攻守转换',
+            statHint: '考验组织传球与防守预判',
+            onSuccess: {
+              tackle: true,
+              assist: rng.chance(0.45),
+              keyPass: true,
+              ratingDelta: 0.78,
+              trustDelta: 5,
+              moraleDelta: 6,
+              traitXpId: 'playmaker_vision',
+              commentary: `精彩绝伦的预判抢断！你不停球一脚 40 米斜长传瞬间打穿整条防线！`,
+            },
+            onFailure: {
+              concede: rng.chance(0.3),
+              ratingDelta: -0.45,
+              trustDelta: -2,
+              moraleDelta: -3,
+              commentary: `出球瞬间被对手反抢断下，本方禁区门户大开！`,
+            },
+          },
+          0.46 + (attr.passing * 0.55 + attr.defending * 0.45 - 70) * 0.0085 - oppAttNorm,
+        ),
+        makeChoice(
+          {
+            id: 'tactical_foul',
+            label: '果断战术犯规断节奏',
+            description: '在中圈前果断拉拽打断反击，避免球队陷入少防多险境。',
+            styleTag: '老辣务实',
+            statHint: '几乎必然吃牌风险，但极大降低丢球概率',
+            onSuccess: {
+              tackle: true,
+              ratingDelta: 0.12,
+              trustDelta: 2,
+              moraleDelta: 0,
+              commentary: `你干净地在中场战术犯规扼杀了这次致命反击，主帅在场边点头致意。`,
+            },
+            onFailure: {
+              yellowCard: true,
+              ratingDelta: -0.35,
+              trustDelta: -1,
+              moraleDelta: -2,
+              commentary: `战术犯规动作略大吃到黄牌，好在防线及时落位完成布防。`,
+            },
+          },
+          0.74 + (player.mental.composure - 65) * 0.004,
+        ),
+      ],
+    };
+  }
+
+  if (group === 'MID') {
+    const scenarios = [
+      {
+        title: '肋部黄金一秒钟',
+        situation: `你接球转身抬头，${opponent.shortName}后腰防线瞬间露出一道细微缝隙！`,
+      },
+      {
+        title: '弧顶绝佳远射机会',
+        situation: `队友倒三角回敲到你脚下，禁区前沿两米内无人贴身紧逼！`,
+      },
+      {
+        title: '逆境中场控局',
+        situation: `对手两人合围逼抢而来，球队需要有人稳住节奏或送出致命一击。`,
+      },
+    ];
+    const picked = rng.pick(scenarios);
+    return {
+      id: `km_${fixture.id}_${minute}`,
+      minute,
+      title: picked.title,
+      situation: picked.situation,
+      choices: [
+        makeChoice(
+          {
+            id: 'killer_through',
+            label: `送出${prefFootLabel}手术刀直塞`,
+            description: '瞄准对方中卫与边卫之间的空当，一脚穿透防线喂饼前锋。',
+            styleTag: '大师视野',
+            statHint: '考验组织传球与比赛阅读',
+            onSuccess: {
+              assist: true,
+              keyPass: true,
+              ratingDelta: 0.85,
+              trustDelta: 5,
+              moraleDelta: 6,
+              traitXpId: 'playmaker_vision',
+              commentary: `窒息级的传球！皮球宛如精确制导绕过三名后卫，队友顺势推射破门！`,
+            },
+            onFailure: {
+              ratingDelta: -0.25,
+              trustDelta: -1,
+              moraleDelta: -2,
+              commentary: `直塞力量稍大了一点，被对方门将抢先出击没收。`,
+            },
+          },
+          0.49 + (attr.passing - 70) * 0.009 + bonuses.assistMod * 0.5 - oppDefNorm,
+        ),
+        makeChoice(
+          {
+            id: 'edge_shot',
+            label: `用${weakFootLabel}迎球贴地斩`,
+            description: '抢在后卫封堵前突然起脚冷射，直取球门左下死角。',
+            styleTag: '冷箭穿心',
+            statHint: '考验射门终结与逆足稳定性',
+            riskWarning: '若逆足等级偏低容易打高或打偏',
+            onSuccess: {
+              goal: true,
+              ratingDelta: 1.05,
+              trustDelta: 6,
+              moraleDelta: 8,
+              traitXpId: 'long_shot_specialist',
+              commentary: `世界波！皮球如出膛炮弹紧贴草皮窜入网窝，全场沸腾了！`,
+            },
+            onFailure: {
+              ratingDelta: -0.32,
+              trustDelta: -2,
+              moraleDelta: -3,
+              commentary: `逆足发力略有偏差，皮球滑门而出擦着立柱飞出底线。`,
+            },
+          },
+          0.43 + (attr.shooting - 70) * 0.009 + bonuses.goalMod * 0.5 - oppDefNorm,
+          true,
+        ),
+        makeChoice(
+          {
+            id: 'beat_press',
+            label: '连续油炸丸子突破',
+            description: '凭脚下节奏晃过上抢后腰，强行杀入对手腹地搅乱阵型。',
+            styleTag: '灵动核心',
+            statHint: '考验盘带技术与身体对抗',
+            onSuccess: {
+              keyPass: true,
+              assist: rng.chance(0.35),
+              ratingDelta: 0.62,
+              trustDelta: 4,
+              moraleDelta: 5,
+              traitXpId: 'speed_dribbler',
+              commentary: `你轻盈转身连续过掉两名逼抢者，彻底点燃了球队的进攻气势！`,
+            },
+            onFailure: {
+              injuryRisk: rng.chance(0.25),
+              ratingDelta: -0.38,
+              trustDelta: -2,
+              moraleDelta: -3,
+              commentary: `强行突破时被对方协防包夹断下，好在队友及时回追补位。`,
+            },
+          },
+          0.54 + (attr.dribbling * 0.7 + attr.physical * 0.3 - 70) * 0.0085 - oppDefNorm,
+        ),
+        makeChoice(
+          {
+            id: 'safe_recycle',
+            label: '稳妥横敲转移弱侧',
+            description: '避免冒险丢球，迅速分边拉开场地宽度寻找下一波机会。',
+            styleTag: '稳控节奏',
+            statHint: '考验传球精度与大局观',
+            onSuccess: {
+              keyPass: true,
+              ratingDelta: 0.28,
+              trustDelta: 2,
+              moraleDelta: 1,
+              commentary: `一脚极富耐心的调度将球转移到空当，球队牢牢掌握主动权。`,
+            },
+            onFailure: {
+              ratingDelta: -0.18,
+              trustDelta: -1,
+              moraleDelta: -1,
+              commentary: `转移球节奏偏慢，对手很快完成了横向阵型移动。`,
+            },
+          },
+          0.81 + (attr.passing - 68) * 0.004,
+        ),
+      ],
+    };
+  }
+
+  // ATT (ST, LW, RW)
+  const scenarios = [
+    {
+      title: '单刀直面门将',
+      situation: `队友一脚反击长传打穿防线，你反越位成功杀入禁区直面${opponent.shortName}门将！`,
+    },
+    {
+      title: '禁区闪开一线空当',
+      situation: `你背身倚住中卫转身抹进小禁区角，门将封近角、后卫正滑铲补防！`,
+    },
+    {
+      title: '绝佳补射与分球抉择',
+      situation: `门前一片混乱，皮球弹到你的脚前，中路包抄队友也在高声呼喊要球！`,
+    },
+  ];
+  const picked = rng.pick(scenarios);
+  return {
+    id: `km_${fixture.id}_${minute}`,
+    minute,
+    title: picked.title,
+    situation: picked.situation,
+    choices: [
+      makeChoice(
+        {
+          id: 'curled_finesse',
+          label: `${prefFootLabel}兜弧线球搓远角`,
+          description: '压低重心推射远端上角，用优雅弧线绕开门将指尖。',
+          styleTag: '优雅杀手',
+          statHint: '考验射门终结与冷静心态',
+          onSuccess: {
+            goal: true,
+            ratingDelta: 0.98,
+            trustDelta: 6,
+            moraleDelta: 8,
+            traitXpId: 'curled_finesse',
+            commentary: `球进了！一记美妙绝伦的弧线球绕过门将十指关砸入远角，球场瞬间炸裂！`,
+          },
+          onFailure: {
+            ratingDelta: -0.35,
+            trustDelta: -2,
+            moraleDelta: -3,
+            commentary: `弧线稍欠火候，门将舒展身体指尖一托将球挡出底线！`,
+          },
+        },
+        0.5 + (attr.shooting * 0.72 + player.mental.composure * 0.28 - 70) * 0.009 + bonuses.goalMod * 0.55 - oppDefNorm,
+      ),
+      makeChoice(
+        {
+          id: 'power_near_post',
+          label: `${weakFootLabel}暴力抽射近角`,
+          description: '趁门将还未站稳发力爆射上角，用绝对力量摧毁防线。',
+          styleTag: '重炮终结',
+          statHint: '考验力量爆发与逆足功底',
+          riskWarning: '逆足把握度较低，偏出概率不小',
+          onSuccess: {
+            goal: true,
+            ratingDelta: 1.02,
+            trustDelta: 6,
+            moraleDelta: 8,
+            traitXpId: 'clinical_finisher',
+            commentary: `爆射破门！皮球狠狠砸在横梁下沿弹入球网，门将连反应都来不及！`,
+          },
+          onFailure: {
+            ratingDelta: -0.4,
+            trustDelta: -2,
+            moraleDelta: -4,
+            commentary: `球打高了！皮球重重飞向看台，你懊恼地双手抱头。`,
+          },
+        },
+        0.44 + (attr.shooting * 0.55 + attr.physical * 0.45 - 70) * 0.009 + bonuses.goalMod * 0.5 - oppDefNorm,
+        true,
+      ),
+      makeChoice(
+        {
+          id: 'square_assist',
+          label: '无私横敲喂饼队友',
+          description: '余光扫见插上的队友面对空门，冷静低平球横扫门前。',
+          styleTag: '团队至上',
+          statHint: '考验传球精度与球场视野',
+          onSuccess: {
+            assist: true,
+            keyPass: true,
+            ratingDelta: 0.72,
+            trustDelta: 5,
+            moraleDelta: 5,
+            traitXpId: 'playmaker_vision',
+            commentary: `无比无私的选择！你的横敲精准绕开门将，队友轻松推射空门得分！`,
+          },
+          onFailure: {
+            ratingDelta: -0.22,
+            trustDelta: -1,
+            moraleDelta: -2,
+            commentary: `对方回防中卫伸脚抢先一步解围，错失了这次绝佳团队配合。`,
+          },
+        },
+        0.65 + (attr.passing * 0.75 + player.mental.composure * 0.25 - 70) * 0.0075 + bonuses.assistMod * 0.45 - oppDefNorm,
+      ),
+      makeChoice(
+        {
+          id: 'round_keeper',
+          label: '假动作扣过门将推空门',
+          description: '用极限步频欺骗门将重心，闪出空门后再从容破门。',
+          styleTag: '个人英雄',
+          statHint: '考验盘带技术与爆发速度',
+          riskWarning: '失误极易错失良机并引来球迷嘘声',
+          onSuccess: {
+            goal: true,
+            ratingDelta: 1.18,
+            trustDelta: 7,
+            moraleDelta: 10,
+            traitXpId: 'speed_dribbler',
+            commentary: `过掉门将！你用鬼魅般的假动作把门将晃倒在地，轻松推射空门完成绝美个人秀！`,
+          },
+          onFailure: {
+            injuryRisk: rng.chance(0.22),
+            ratingDelta: -0.5,
+            trustDelta: -3,
+            moraleDelta: -5,
+            commentary: `趟球略大被门将飞身扑个正着，看台响起一片遗憾的叹息！`,
+          },
+        },
+        0.38 + (attr.dribbling * 0.6 + attr.pace * 0.4 - 70) * 0.0095 - oppDefNorm,
+      ),
+    ],
+  };
+}
+
+function generateAmbientEvent(
+  minute: number,
+  liveState: LiveMatchState,
+  params: LiveMatchParams,
+): LiveMatchEvent {
+  const { club, opponent, fixture, rng } = params;
+  const roll = rng.next();
+  const isHome = fixture.isHome;
+
+  // Ambient goal rate tuned so average match ends ~2.3-3.0 goals including player key moments
+  if (roll < 0.075) {
+    if (isHome) liveState.homeScore += 1;
+    else liveState.awayScore += 1;
+    const text = rng.pick([
+      `${club.shortName}在边路打出流畅二过一配合，禁区内推射远角破门！`,
+      `角球开到前点形成混乱，本方队友抢点捅射得分！`,
+      `本方快速反击三箭齐发，队长弧顶贴地斩直窜死角！`,
+    ]);
+    return {
+      minute,
+      type: 'goal',
+      isKey: true,
+      team: 'player',
+      text,
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    };
+  }
+
+  if (roll < 0.145) {
+    if (isHome) liveState.awayScore += 1;
+    else liveState.homeScore += 1;
+    const text = rng.pick([
+      `${opponent.shortName}抓住本方中场失误发动反击，低射近角得手。`,
+      `对方定位球精准砸到后点，头球攻门砸入网窝！`,
+      `${opponent.shortName}边锋内切兜射世界波破门，本方防线无奈摇头。`,
+    ]);
+    return {
+      minute,
+      type: 'goal',
+      isKey: true,
+      team: 'opponent',
+      text,
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    };
+  }
+
+  if (roll < 0.34) {
+    return {
+      minute,
+      type: 'chance',
+      isKey: false,
+      team: 'player',
+      text: rng.pick([
+        `${club.shortName}前场高位逼抢险些断球成功，射门擦着立柱飞出。`,
+        `你的积极无球跑动拉开了防线空间，队友跟上远射迫使门将飞身扑救。`,
+        `本方连续一脚出球推进至禁区弧顶，最后一传被对方中卫惊险解围。`,
+      ]),
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    };
+  }
+
+  if (roll < 0.48) {
+    return {
+      minute,
+      type: 'save',
+      isKey: false,
+      team: 'opponent',
+      text: rng.pick([
+        `${opponent.shortName}尝试远程发炮，球被门将稳稳抱在怀中。`,
+        `对手边路传中制造险情，本方防线奋力头球解围出底线。`,
+      ]),
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    };
+  }
+
+  if (roll < 0.56) {
+    return {
+      minute,
+      type: 'card',
+      isKey: false,
+      team: 'neutral',
+      text: rng.pick([
+        `中场争抢激烈，对方后腰拉人犯规吃到裁判口头警告。`,
+        `双方球员在边线发生短暂推搡，主裁判鸣哨控制了比赛情绪。`,
+      ]),
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    };
+  }
+
+  return {
+    minute,
+    type: 'commentary',
+    isKey: false,
+    team: 'neutral',
+    text: rng.pick([
+      `比赛进入拉锯阶段，双方在中场展开高强度对抗。`,
+      `看台上主队球迷歌声嘹亮，主帅在场边不断挥手提醒阵型保持紧凑。`,
+      `两队节奏逐渐加快，攻守转换令人目不暇接。`,
+      `场边第四官员举牌提示双方替补开始热身，战术博弈正在升温。`,
+    ]),
+    scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+  };
+}
+
+export function initLiveMatch(params: LiveMatchParams): LiveMatchState {
+  const { player, club, manager, fixture, rng, rolePreferredStyles } = params;
+  const dilemma = checkPreMatchMedicalDilemma(player, fixture);
+  const fit = computeTacticalFit(
+    rolePreferredStyles ?? ['balanced'],
+    manager.tacticalStyle,
+    player.position,
+  );
+  const sel = decidePlayerSelection(player, manager, club, fixture, rng, fit);
+  const startedAsSub = dilemma ? false : sel.status !== 'starter';
+  const momentsRemaining = planDecisionMinutes(startedAsSub, fixture, rng);
+
+  const stats = emptyStats();
+  stats.started = !startedAsSub;
+  stats.rating = 6.5;
+
+  const events: LiveMatchEvent[] = [
+    {
+      minute: 0,
+      type: 'kickoff',
+      isKey: true,
+      team: 'neutral',
+      text: `主裁判吹响开场哨！${fixture.competitionName}${fixture.isDerby ? '【德比焦点战】' : ''}：${club.name} ${fixture.isHome ? '主场迎战' : '客场挑战'} ${fixture.opponentName}！`,
+      scoreSnapshot: '0-0',
+    },
+  ];
+
+  return {
+    fixture,
+    minute: 0,
+    homeScore: 0,
+    awayScore: 0,
+    events,
+    pendingPreMatchDilemma: dilemma,
+    pendingMoment: null,
+    momentsRemaining,
+    playedWithInjection: false,
+    startedAsSub,
+    playerStats: stats,
+    finished: false,
+    decisionOutcomes: [],
+  };
+}
+
+export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams): LiveMatchState {
+  if (liveState.finished || liveState.pendingPreMatchDilemma || liveState.pendingMoment) {
+    return liveState;
+  }
+
+  const { rng, player, manager, traitBonuses } = params;
+
+  // Determine target minute for this tick
+  const nextMomentMin = liveState.momentsRemaining.length > 0 ? liveState.momentsRemaining[0] : null;
+  let targetMin = Math.min(90, liveState.minute + rng.int(4, 8));
+
+  // Always pause briefly at halftime milestone
+  if (liveState.minute < 45 && targetMin > 45) {
+    targetMin = 45;
+  }
+  // Sub appearance notice around 60'
+  if (liveState.startedAsSub && liveState.minute < 60 && targetMin >= 60) {
+    targetMin = 60;
+    liveState.minute = 60;
+    liveState.events.push({
+      minute: 60,
+      type: 'sub',
+      isKey: true,
+      team: 'player',
+      text: `场边换人牌亮起！你脱下替补背心迎着掌声登场，主帅嘱咐你用活力改写战局！`,
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    });
+    return liveState;
+  }
+  // Stop right on the key moment minute
+  if (nextMomentMin !== null && targetMin >= nextMomentMin) {
+    targetMin = nextMomentMin;
+    liveState.minute = targetMin;
+    liveState.momentsRemaining.shift();
+    const prompt = buildKeyMomentPrompt(targetMin, liveState, params);
+    liveState.pendingMoment = prompt;
+    liveState.events.push({
+      minute: targetMin,
+      type: 'decision',
+      isKey: true,
+      team: 'player',
+      text: `【关键瞬间】${prompt.title} — ${prompt.situation}`,
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    });
+    return liveState;
+  }
+
+  liveState.minute = targetMin;
+
+  if (targetMin === 45) {
+    liveState.events.push({
+      minute: 45,
+      type: 'whistle',
+      isKey: true,
+      team: 'neutral',
+      text: `半场哨响！双方暂时战成 ${liveState.homeScore}-${liveState.awayScore}，球员步入更衣室聆听战术部署。`,
+      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+    });
+    return liveState;
+  }
+
+  if (targetMin < 90) {
+    liveState.events.push(generateAmbientEvent(targetMin, liveState, params));
+    return liveState;
+  }
+
+  // Full time (90')
+  const bonuses = aggregateTraitBonuses(player, traitBonuses);
+  const actualMinutes = liveState.startedAsSub ? 30 : 90;
+  liveState.playerStats.minutes = actualMinutes;
+  liveState.playerStats.started = !liveState.startedAsSub;
+  liveState.playerStats.playedWithInjection = liveState.playedWithInjection;
+
+  // Apply team result modifier to final rating
+  const playerGoals = liveState.fixture.isHome ? liveState.homeScore : liveState.awayScore;
+  const oppGoals = liveState.fixture.isHome ? liveState.awayScore : liveState.homeScore;
+  const resultAdj = playerGoals > oppGoals ? 0.35 : playerGoals === oppGoals ? 0.05 : -0.25;
+  const cleanSheetBonus =
+    oppGoals === 0 && (player.position === 'GK' || POSITION_META[player.position].group === 'DEF')
+      ? 0.45
+      : 0;
+  liveState.playerStats.rating = round1(
+    clamp(liveState.playerStats.rating + resultAdj + cleanSheetBonus + bonuses.ratingMod * 0.5, 4.5, 10.0),
+  );
+
+  // Fatigue cost
+  const styleFatigue = manager.tacticalStyle === 'gegenpress' ? 1.18 : 1.0;
+  liveState.playerStats.fatigueCost = round1(
+    clamp((actualMinutes / 90) * 19 * styleFatigue * (1 + bonuses.fatigueMod), 4, 28),
+  );
+
+  liveState.finished = true;
+  liveState.events.push({
+    minute: 90,
+    type: 'whistle',
+    isKey: true,
+    team: 'neutral',
+    text: `全场比赛结束！最终比分 ${liveState.homeScore}-${liveState.awayScore}，你的赛后评分为 ${liveState.playerStats.rating.toFixed(1)}。`,
+    scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+  });
+
+  return liveState;
+}
+
+export function resolveKeyMomentChoice(
+  liveState: LiveMatchState,
+  choiceId: string,
+  player: PlayerState,
+  rng: SeededRNG,
+): KeyMomentResolution {
+  const prompt = liveState.pendingMoment;
+  if (!prompt) {
+    throw new Error('resolveKeyMomentChoice called when no pendingMoment exists');
+  }
+  const choice = prompt.choices.find((c) => c.id === choiceId) ?? prompt.choices[0];
+  const success = rng.chance(choice.internalSuccessProb);
+  const stats = liveState.playerStats;
+  const isHome = liveState.fixture.isHome;
+
+  let ratingDelta = 0;
+  let trustDelta = 0;
+  let moraleDelta = 0;
+  let injuryRiskTriggered = false;
+  let traitEvolution: TraitEvolutionResult | null = null;
+  let eventType: LiveMatchEvent['type'] = 'chance';
+  let team: LiveMatchEvent['team'] = 'player';
+  let commentary = '';
+
+  if (success) {
+    const o = choice.onSuccess;
+    ratingDelta = o.ratingDelta;
+    trustDelta = o.trustDelta;
+    moraleDelta = o.moraleDelta;
+    commentary = o.commentary;
+
+    if (o.goal) {
+      stats.goals += 1;
+      stats.xg = round2(stats.xg + rng.range(0.28, 0.55));
+      if (isHome) liveState.homeScore += 1;
+      else liveState.awayScore += 1;
+      eventType = 'goal';
+    } else if (o.assist) {
+      stats.assists += 1;
+      stats.xa = round2(stats.xa + rng.range(0.22, 0.45));
+      stats.keyPasses += 1;
+      if (isHome) liveState.homeScore += 1;
+      else liveState.awayScore += 1;
+      eventType = 'goal';
+    } else if (o.save) {
+      stats.saves += 1;
+      eventType = 'save';
+    } else if (o.tackle) {
+      stats.tackles += 1;
+      eventType = 'commentary';
+    } else if (o.keyPass) {
+      stats.keyPasses += 1;
+      stats.xa = round2(stats.xa + 0.14);
+      eventType = 'chance';
+    }
+
+    if (o.traitXpId) {
+      const evo = awardTraitXp(player, o.traitXpId, rng.int(16, 28));
+      if (evo.found) traitEvolution = evo;
+    }
+  } else {
+    const o = choice.onFailure;
+    ratingDelta = o.ratingDelta;
+    trustDelta = o.trustDelta;
+    moraleDelta = o.moraleDelta;
+    commentary = o.commentary;
+    team = o.concede ? 'opponent' : 'player';
+
+    if (o.concede) {
+      if (isHome) liveState.awayScore += 1;
+      else liveState.homeScore += 1;
+      eventType = 'goal';
+    }
+    if (o.yellowCard) {
+      stats.yellowCards += 1;
+      eventType = 'card';
+    }
+    if (o.injuryRisk) {
+      injuryRiskTriggered = true;
+    }
+  }
+
+  stats.rating = round1(clamp(stats.rating + ratingDelta, 4.5, 10.0));
+  player.morale = clamp(player.morale + moraleDelta, 0, 100);
+
+  const outcomeTag = `${prompt.minute}' ${choice.label} → ${success ? '成功' : '失手'}`;
+  liveState.decisionOutcomes.push(outcomeTag);
+
+  const event: LiveMatchEvent = {
+    minute: prompt.minute,
+    type: eventType,
+    isKey: true,
+    team,
+    text: commentary,
+    scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+  };
+  liveState.events.push(event);
+  liveState.pendingMoment = null;
+
+  return {
+    success,
+    choice,
+    event,
+    ratingDelta,
+    trustDelta,
+    moraleDelta,
+    injuryRiskTriggered,
+    traitEvolution,
+  };
+}
+
+export function buildMatchResultFromLiveState(
+  liveState: LiveMatchState,
+  player: PlayerState,
+  rng: SeededRNG,
+): MatchResult {
+  const playerGoals = liveState.fixture.isHome ? liveState.homeScore : liveState.awayScore;
+  const oppGoals = liveState.fixture.isHome ? liveState.awayScore : liveState.homeScore;
+  const manOfTheMatch =
+    !liveState.playerStats.redCard &&
+    liveState.playerStats.rating >= 7.6 &&
+    playerGoals >= oppGoals &&
+    rng.chance(clamp((liveState.playerStats.rating - 7.1) * 0.45, 0.2, 0.94));
+
+  return {
+    homeGoals: liveState.homeScore,
+    awayGoals: liveState.awayScore,
+    playerStats: { ...liveState.playerStats },
+    manOfTheMatch,
+    summaryLine: computeSummaryLine(
+      liveState.fixture,
+      liveState.homeScore,
+      liveState.awayScore,
+      liveState.playerStats,
+      player,
+      manOfTheMatch,
+    ),
+  };
+}
+
+export function finishLiveMatchImmediately(
+  liveState: LiveMatchState,
+  params: LiveMatchParams,
+): MatchResult {
+  // If user skips past pre-match dilemma, handle safely
+  if (liveState.pendingPreMatchDilemma) {
+    liveState.pendingPreMatchDilemma = null;
+  }
+
+  let guard = 0;
+  while (!liveState.finished && guard < 120) {
+    guard += 1;
+    if (liveState.pendingMoment) {
+      // Pick the choice with highest internalSuccessProb for conservative auto-finish
+      const safest = [...liveState.pendingMoment.choices].sort(
+        (a, b) => b.internalSuccessProb - a.internalSuccessProb,
+      )[0];
+      resolveKeyMomentChoice(liveState, safest.id, params.player, params.rng);
+    } else {
+      stepLiveMatch(liveState, params);
+    }
+  }
+
+  return buildMatchResultFromLiveState(liveState, params.player, params.rng);
+}

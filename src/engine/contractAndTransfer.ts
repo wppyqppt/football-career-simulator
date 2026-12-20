@@ -1,0 +1,1551 @@
+// ============================================================================
+// Pure TypeScript Engine: Contracts, Negotiations, Transfers, Bosman & Finances
+// Zero React/DOM/Data imports — strictly decoupled simulation core
+// ============================================================================
+
+import type {
+  AgentEntity,
+  ClubData,
+  CompetitorSnapshot,
+  ContractTerms,
+  CoreAttributes,
+  CountryData,
+  GameState,
+  LeagueData,
+  LifestyleTier,
+  LoanOptionType,
+  NegotiationLogItem,
+  NegotiationSession,
+  PlayerState,
+  ReleaseClauseType,
+  SquadStatus,
+  TacticalStyle,
+  TransferOffer,
+} from './types';
+import {
+  LIFESTYLE_META,
+  SQUAD_STATUS_META,
+  clamp,
+  isSummerWindow,
+  isWinterWindow,
+} from './constants';
+import { SeededRNG } from './prng';
+
+// ============================================================================
+// Constants & Helpers
+// ============================================================================
+
+export type PrivateStaffType = 'physio' | 'fitnessCoach' | 'prTeam';
+
+export const PRIVATE_STAFF_UPGRADE_COSTS: Record<PrivateStaffType, [number, number, number]> = {
+  physio: [35_000, 120_000, 380_000],
+  fitnessCoach: [30_000, 105_000, 340_000],
+  prTeam: [40_000, 140_000, 420_000],
+};
+
+export const PRIVATE_STAFF_WEEKLY_FEES: Record<PrivateStaffType, [number, number, number, number]> = {
+  physio: [0, 800, 2_200, 5_500],
+  fitnessCoach: [0, 700, 2_000, 5_000],
+  prTeam: [0, 900, 2_600, 6_500],
+};
+
+const PRIVATE_STAFF_LABELS: Record<PrivateStaffType, string> = {
+  physio: '私人理疗师',
+  fitnessCoach: '私人体能教练',
+  prTeam: '私人公关团队',
+};
+
+const BUDGET_WAGE_MULTIPLIERS: Record<1 | 2 | 3 | 4 | 5, number> = {
+  1: 0.36,
+  2: 0.58,
+  3: 0.9,
+  4: 1.32,
+  5: 1.85,
+};
+
+const STATUS_LIST: SquadStatus[] = ['youth', 'impact_sub', 'rotation', 'first_team', 'key_player'];
+
+function roundWage(amount: number): number {
+  if (amount <= 300) return 300;
+  if (amount < 2_000) return Math.round(amount / 50) * 50;
+  if (amount < 20_000) return Math.round(amount / 100) * 100;
+  if (amount < 100_000) return Math.round(amount / 500) * 500;
+  return Math.round(amount / 1_000) * 1_000;
+}
+
+function roundTransferMoney(amount: number): number {
+  if (amount <= 0) return 0;
+  if (amount < 1_000_000) return Math.round(amount / 50_000) * 50_000;
+  if (amount < 10_000_000) return Math.round(amount / 250_000) * 250_000;
+  if (amount < 100_000_000) return Math.round(amount / 1_000_000) * 1_000_000;
+  return Math.round(amount / 5_000_000) * 5_000_000;
+}
+
+export function getClubAverageRating(club: ClubData): number {
+  return club.attack * 0.35 + club.midfield * 0.35 + club.defense * 0.3;
+}
+
+export function inferExpectedSquadStatus(player: PlayerState, club: ClubData): SquadStatus {
+  const clubAvg = getClubAverageRating(club);
+  const diff = player.ovr - clubAvg;
+  if (diff >= 5) return 'key_player';
+  if (diff >= -1) return 'first_team';
+  if (diff >= -7) return 'rotation';
+  if (diff >= -13 || player.age >= 21) return 'impact_sub';
+  return 'youth';
+}
+
+function cloneContractTerms(terms: ContractTerms): ContractTerms {
+  return { ...terms };
+}
+
+function syncNetWage(terms: ContractTerms, taxRate: number): ContractTerms {
+  const safeTax = clamp(taxRate, 0, 0.75);
+  return {
+    ...terms,
+    taxRate: safeTax,
+    weeklyWageNet: computeNetWage(terms.weeklyWageGross, safeTax),
+  };
+}
+
+// ============================================================================
+// Tax, Valuation & Release Clause Calculations
+// ============================================================================
+
+export function computeNetWage(gross: number, taxRate: number): number {
+  const safeGross = Math.max(0, gross);
+  const safeTax = clamp(taxRate, 0, 0.75);
+  return Math.max(0, Math.round(safeGross * (1 - safeTax)));
+}
+
+export function estimatePlayerMarketValue(player: PlayerState, league?: LeagueData): number {
+  const ovr = clamp(player.ovr, 40, 99);
+  const baseValue = Math.pow(Math.max(1, ovr - 42), 3.25) * 42;
+  let ageFactor = 1.0;
+  if (player.age <= 20) ageFactor = 1.38;
+  else if (player.age <= 24) ageFactor = 1.25;
+  else if (player.age <= 27) ageFactor = 1.1;
+  else if (player.age <= 29) ageFactor = 0.92;
+  else if (player.age <= 31) ageFactor = 0.68;
+  else if (player.age <= 34) ageFactor = 0.42;
+  else ageFactor = 0.22;
+
+  const repFactor = 0.8 + player.reputation / 200;
+  const leagueFactor = league ? 0.65 + league.reputation / 180 : 1.0;
+  const raw = Math.max(150_000, baseValue * ageFactor * repFactor * leagueFactor);
+  return roundTransferMoney(raw);
+}
+
+export function estimateFairWeeklyWage(
+  player: PlayerState,
+  club: ClubData,
+  league: LeagueData,
+  country?: CountryData,
+): number {
+  const ovr = clamp(player.ovr, 40, 99);
+  // Realistic exponential curve across tiers:
+  // OVR 55 -> ~€1.2k, 65 -> ~€6.5k, 75 -> ~€32k, 82 -> ~€90k, 88 -> ~€200k, 92 -> ~€320k
+  const normalized = Math.max(0, ovr - 45);
+  const baseByOvr = 350 + Math.pow(normalized, 2.72) * 5.6;
+
+  const budgetMult = BUDGET_WAGE_MULTIPLIERS[club.budgetTier] ?? 1.0;
+  const leaguePremium = league.rules.wagePremiumMultiplier ?? 1.0;
+  const leagueRepMult = 0.58 + league.reputation / 145;
+  const playerRepMult = 0.78 + player.reputation / 230;
+  const statusWeight = SQUAD_STATUS_META[inferExpectedSquadStatus(player, club)].wageWeight;
+
+  let ageMult = 1.0;
+  if (player.age <= 18) ageMult = 0.58;
+  else if (player.age <= 20) ageMult = 0.78;
+  else if (player.age <= 23) ageMult = 0.96;
+  else if (player.age <= 29) ageMult = 1.08;
+  else if (player.age <= 32) ageMult = 0.95;
+  else ageMult = 0.78;
+
+  const commercialMult = country ? 0.9 + country.commercialMarket / 500 : 1.0;
+  // Slightly higher gross in heavy-tax jurisdictions to remain competitive
+  const taxGrossUp = country ? 1 + clamp(country.taxRate, 0, 0.6) * 0.2 : 1.0;
+
+  const estimate =
+    baseByOvr *
+    budgetMult *
+    leaguePremium *
+    leagueRepMult *
+    playerRepMult *
+    (0.75 + statusWeight * 0.25) *
+    ageMult *
+    commercialMult *
+    taxGrossUp;
+
+  return roundWage(clamp(estimate, 300, 1_500_000));
+}
+
+export function calculateReleaseClauseDefault(
+  player: PlayerState,
+  club: ClubData,
+  league: LeagueData,
+): { type: ReleaseClauseType; amount: number } {
+  const mandate = league.rules.releaseClauseMandate;
+  const marketVal = Math.max(player.marketValue || 0, estimatePlayerMarketValue(player, league));
+
+  if (mandate === 'mandatory') {
+    // LaLiga / LaLiga2 etc.: mandatory release clause — clubs protect stars aggressively
+    const protectionMult =
+      club.budgetTier === 5 ? 6.5 : club.budgetTier === 4 ? 3.8 : club.budgetTier === 3 ? 2.6 : 2.1;
+    const youngPremium = player.age <= 21 ? 1.35 : player.age <= 24 ? 1.15 : 1.0;
+    const raw = marketVal * protectionMult * youngPremium;
+    const minClause = club.budgetTier >= 4 ? 20_000_000 : club.budgetTier === 3 ? 8_000_000 : 2_000_000;
+    return {
+      type: 'standard',
+      amount: Math.min(1_000_000_000, Math.max(minClause, roundTransferMoney(raw))),
+    };
+  }
+
+  if (mandate === 'common') {
+    // Liga Portugal etc.: common high release clauses
+    const protectionMult = club.budgetTier >= 4 ? 3.2 : 2.3;
+    const youngPremium = player.age <= 22 ? 1.25 : 1.0;
+    const raw = marketVal * protectionMult * youngPremium;
+    const minClause = club.budgetTier >= 4 ? 15_000_000 : 5_000_000;
+    return {
+      type: 'standard',
+      amount: Math.min(300_000_000, Math.max(minClause, roundTransferMoney(raw))),
+    };
+  }
+
+  // Premier League, Bundesliga, Serie A, etc.: rarely used by default
+  return { type: 'none', amount: 0 };
+}
+
+function buildBaselineContractTerms(
+  player: PlayerState,
+  club: ClubData,
+  league: LeagueData,
+  country: CountryData,
+  season: number,
+  options: {
+    type: 'renewal' | 'transfer' | 'loan' | 'bosman';
+    wageGross: number;
+    years: number;
+    squadStatus: SquadStatus;
+    loanOptionType?: LoanOptionType;
+    loanBuyFee?: number;
+  },
+): ContractTerms {
+  const { type, wageGross, years, squadStatus } = options;
+  const taxRate = clamp(country.taxRate, 0, 0.75);
+  const clause =
+    type === 'loan'
+      ? { type: 'none' as ReleaseClauseType, amount: 0 }
+      : calculateReleaseClauseDefault(player, club, league);
+  const startSeason = type === 'bosman' ? season + 1 : season;
+
+  const signingBonusMult = type === 'bosman' ? 18 : type === 'transfer' ? 6 : type === 'renewal' ? 4 : 0;
+  const signingBonus = roundTransferMoney(wageGross * signingBonusMult * (0.6 + club.budgetTier * 0.1));
+  const goalBonus = roundWage(wageGross * (player.position === 'GK' || player.position === 'CB' ? 0.08 : 0.11));
+  const appearanceFee = roundWage(wageGross * 0.07);
+  const trophyBonus = roundTransferMoney(wageGross * (club.budgetTier >= 4 ? 16 : 9));
+
+  return {
+    clubId: club.id,
+    years: clamp(Math.round(years), 1, 5),
+    weeklyWageGross: roundWage(wageGross),
+    taxRate,
+    weeklyWageNet: computeNetWage(wageGross, taxRate),
+    signingBonus,
+    agentFeePercent: clamp(Math.round(player.agent.commissionPercent), 2, 20),
+    squadStatus,
+    releaseClauseType: clause.type,
+    releaseClauseAmount: clause.amount,
+    goalBonus,
+    appearanceFee,
+    trophyBonus,
+    annualWageRisePercent: type === 'loan' ? 0 : clamp(club.budgetTier >= 4 ? 5 : 3, 0, 15),
+    imageRightsPercent: clamp(player.reputation >= 80 ? 60 : player.reputation >= 60 ? 45 : 30, 0, 100),
+    extensionOption: type === 'loan' ? 'none' : player.age <= 21 ? 'club_1yr' : 'none',
+    startSeason,
+    endSeason: startSeason + clamp(Math.round(years), 1, 5) - 1,
+    ...(type === 'loan'
+      ? {
+          isLoan: true,
+          parentClubId: player.clubId,
+          loanOptionType: options.loanOptionType ?? 'pure',
+          loanBuyFee: options.loanBuyFee ?? 0,
+        }
+      : {}),
+  };
+}
+
+// ============================================================================
+// Multi-Round Contract Negotiation Table
+// ============================================================================
+
+export interface StartNegotiationParams {
+  id?: string;
+  type: 'renewal' | 'transfer' | 'loan' | 'bosman';
+  player: PlayerState;
+  club: ClubData;
+  league: LeagueData;
+  country: CountryData;
+  season: number;
+  week?: number;
+  rng?: SeededRNG;
+  offer?: TransferOffer;
+  transferFee?: number;
+  loanOptionType?: LoanOptionType;
+  loanBuyFee?: number;
+}
+
+export function startNegotiation(params: StartNegotiationParams): NegotiationSession {
+  const { player, club, league, country, season, type, offer } = params;
+  const rng = params.rng ?? new SeededRNG(`${player.name}-${club.id}-${season}-${params.week ?? 1}`);
+
+  const fairWage = estimateFairWeeklyWage(player, club, league, country);
+  const expectedStatus = inferExpectedSquadStatus(player, club);
+  const agentSkill = clamp(player.agent.negotiation, 1, 100);
+  const agentGreed = clamp(player.agent.greed, 1, 100);
+
+  let clubOffer: ContractTerms;
+  if (offer) {
+    clubOffer = syncNetWage(cloneContractTerms(offer.initialTerms), country.taxRate);
+  } else {
+    const openingDiscount =
+      type === 'bosman' ? 0.9 : type === 'transfer' ? 0.86 : type === 'loan' ? 0.82 : 0.84;
+    const years =
+      type === 'loan'
+        ? 1
+        : player.age <= 22
+          ? 4
+          : player.age <= 28
+            ? 3
+            : player.age <= 31
+              ? 2
+              : 1;
+    clubOffer = buildBaselineContractTerms(player, club, league, country, season, {
+      type,
+      wageGross: roundWage(fairWage * openingDiscount * rng.range(0.96, 1.04)),
+      years,
+      squadStatus: expectedStatus,
+      loanOptionType: params.loanOptionType,
+      loanBuyFee: params.loanBuyFee,
+    });
+  }
+
+  // Leverage assessment
+  const seasonsLeft = Math.max(0, player.contract.endSeason - season);
+  const leverageScore =
+    (type === 'bosman' ? 28 : seasonsLeft <= 0 ? 22 : seasonsLeft === 1 ? 10 : 0) +
+    (player.ovr > getClubAverageRating(club) ? 14 : 0) +
+    (player.lockerRoom.promiseTracker.justifiedTransferUnlocked ? 12 : 0) +
+    (player.reputation >= 75 ? 10 : 0) +
+    Math.round((agentSkill - 50) * 0.25);
+
+  const recommendedWageGross = roundWage(
+    Math.max(
+      clubOffer.weeklyWageGross * 1.06,
+      fairWage * clamp(1.0 + leverageScore * 0.004 + (agentGreed - 50) * 0.001, 0.95, 1.28),
+    ),
+  );
+  const recommendedStatusIndex = Math.min(
+    STATUS_LIST.length - 1,
+    STATUS_LIST.indexOf(expectedStatus) + (leverageScore >= 28 ? 1 : 0),
+  );
+  const recommendedStatus = STATUS_LIST[Math.max(0, recommendedStatusIndex)];
+
+  const leverageNote =
+    type === 'bosman'
+      ? '免签身份为你带来极强议价筹码，建议重点争取高额签字费与核心地位承诺。'
+      : seasonsLeft <= 0
+        ? '合同即将到期，俱乐部担心人财两空，你的续约议价权极高。'
+        : player.lockerRoom.promiseTracker.justifiedTransferUnlocked
+          ? '俱乐部违背过出场承诺，舆论和规则都站在你这一边。'
+          : player.ovr >= getClubAverageRating(club) + 4
+            ? '你的实力已是队内顶尖水准，在核心条款上无需过度妥协。'
+            : '目前谈判筹码相对均衡，建议围绕周薪、奖金与解约金稳步拉锯。';
+
+  const clauseNote =
+    league.rules.releaseClauseMandate === 'mandatory'
+      ? `${league.shortName}规定必须设置解约金条款，请注意金额合理性。`
+      : league.rules.releaseClauseMandate === 'common'
+        ? `${league.shortName}惯例设置较高解约金，你可尝试争取欧冠专属条款降低门槛。`
+        : `${league.shortName}较少设解约金，强行要求较低解约金将明显消耗对方耐心。`;
+
+  const agentAssessment = `经纪人${player.agent.name}估值：合理周薪约 €${recommendedWageGross.toLocaleString()}/周（税前）。${clauseNote}`;
+
+  const playerDemand: ContractTerms = syncNetWage(
+    {
+      ...cloneContractTerms(clubOffer),
+      weeklyWageGross: recommendedWageGross,
+      squadStatus: recommendedStatus,
+      signingBonus: roundTransferMoney(
+        clubOffer.signingBonus * (type === 'bosman' ? 1.25 : 1.15),
+      ),
+      agentFeePercent: clamp(
+        Math.max(clubOffer.agentFeePercent, Math.round(player.agent.commissionPercent + (agentGreed > 70 ? 2 : 0))),
+        2,
+        20,
+      ),
+    },
+    country.taxRate,
+  );
+
+  const basePatience = clamp(
+    Math.round(74 + leverageScore * 0.25 + (agentSkill - 50) * 0.18 + rng.int(-4, 6)),
+    55,
+    100,
+  );
+
+  const sessionId =
+    params.id ?? `neg_${club.id}_${season}_${params.week ?? 1}_${rng.int(1000, 9999)}`;
+
+  const history: NegotiationLogItem[] = [
+    {
+      round: 1,
+      actor: 'club',
+      summary: `${club.name}提交首轮报价：${clubOffer.years}年合同，税前 €${clubOffer.weeklyWageGross.toLocaleString()}/周，承诺地位「${SQUAD_STATUS_META[clubOffer.squadStatus].label}」。`,
+      patienceDelta: 0,
+    },
+    {
+      round: 1,
+      actor: 'agent',
+      summary: agentAssessment,
+      patienceDelta: 0,
+    },
+  ];
+
+  return {
+    id: sessionId,
+    type,
+    clubId: club.id,
+    clubName: club.name,
+    patience: basePatience,
+    round: 1,
+    status: 'active',
+    clubOffer,
+    playerDemand,
+    agentAdvice: {
+      recommendedWageGross,
+      recommendedStatus,
+      assessment: agentAssessment,
+      leverageNote,
+    },
+    history,
+    transferFee: params.transferFee ?? offer?.transferFee,
+    loanOptionType: params.loanOptionType ?? offer?.loanOptionType,
+    loanBuyFee: params.loanBuyFee ?? offer?.loanBuyFee,
+    offerId: offer?.id,
+  };
+}
+
+export interface NegotiationEvalResult {
+  session: NegotiationSession;
+  outcome: 'accepted' | 'counter' | 'rejected_patience_hit' | 'collapsed';
+  message: string;
+  cooldownWeeks?: number;
+  trustPenalty?: number;
+  agentRelationshipDelta?: number;
+}
+
+export function evaluateCounterOffer(
+  session: NegotiationSession,
+  playerDemand: ContractTerms,
+  player: PlayerState,
+  club: ClubData,
+  league: LeagueData,
+  country: CountryData,
+  rng: SeededRNG,
+): NegotiationEvalResult {
+  const nextSession: NegotiationSession = {
+    ...session,
+    clubOffer: cloneContractTerms(session.clubOffer),
+    playerDemand: syncNetWage(cloneContractTerms(playerDemand), country.taxRate),
+    agentAdvice: { ...session.agentAdvice },
+    history: [...session.history],
+  };
+
+  if (nextSession.status !== 'active') {
+    return {
+      session: nextSession,
+      outcome: nextSession.status === 'accepted' ? 'accepted' : 'collapsed',
+      message: '当前谈判已结束，无法继续提交还价。',
+    };
+  }
+
+  const offer = nextSession.clubOffer;
+  const demand = nextSession.playerDemand;
+  const fairWage = estimateFairWeeklyWage(player, club, league, country);
+  const expectedStatus = inferExpectedSquadStatus(player, club);
+  const agentNeg = clamp(player.agent.negotiation, 1, 100);
+  const agentGreed = clamp(player.agent.greed, 1, 100);
+
+  // Max ceiling the club is willing to entertain
+  const clubBudgetFlexibility = 1.0 + club.budgetTier * 0.045 + (nextSession.type === 'bosman' ? 0.08 : 0);
+  const maxWage = Math.max(offer.weeklyWageGross, fairWage * clubBudgetFlexibility);
+
+  const complaints: string[] = [];
+  let weightedGap = 0;
+
+  // 1. Weekly wage (highest weight)
+  const wageBase = Math.max(1, offer.weeklyWageGross);
+  if (demand.weeklyWageGross > wageBase) {
+    const wageOverRatio = (demand.weeklyWageGross - wageBase) / Math.max(wageBase, fairWage * 0.85);
+    const overCeiling = demand.weeklyWageGross > maxWage ? (demand.weeklyWageGross - maxWage) / maxWage : 0;
+    const wageGap = wageOverRatio * 34 + overCeiling * 52;
+    weightedGap += wageGap;
+    if (wageGap > 10) complaints.push('周薪要求偏高');
+  }
+
+  // 2. Contract years
+  const idealYears =
+    nextSession.type === 'loan' ? 1 : player.age <= 24 ? 4 : player.age <= 29 ? 3 : 2;
+  const yearsDiff = Math.abs(demand.years - idealYears);
+  if (nextSession.type !== 'loan' && yearsDiff > 0) {
+    const gap = demand.years > idealYears && player.age >= 30 ? yearsDiff * 11 : yearsDiff * 3.5;
+    weightedGap += gap;
+    if (gap > 7) complaints.push('合同年限与俱乐部规划存在分歧');
+  }
+
+  // 3. Signing bonus
+  const expectedBonus = Math.max(
+    1,
+    offer.signingBonus,
+    fairWage * (nextSession.type === 'bosman' ? 18 : 6),
+  );
+  if (demand.signingBonus > offer.signingBonus) {
+    const bonusGap = Math.max(0, (demand.signingBonus - expectedBonus) / expectedBonus) * 26;
+    const stepGap = ((demand.signingBonus - offer.signingBonus) / Math.max(expectedBonus, 10_000)) * 8;
+    weightedGap += bonusGap + stepGap;
+    if (bonusGap > 6) complaints.push('签字费要价超出预算');
+  }
+
+  // 4. Squad status
+  const statusGapRanks =
+    SQUAD_STATUS_META[demand.squadStatus].rank - SQUAD_STATUS_META[expectedStatus].rank;
+  const offerStatusGapRanks =
+    SQUAD_STATUS_META[demand.squadStatus].rank - SQUAD_STATUS_META[offer.squadStatus].rank;
+  if (statusGapRanks > 0) {
+    weightedGap += statusGapRanks * 15;
+    complaints.push(`难以直接承诺「${SQUAD_STATUS_META[demand.squadStatus].label}」`);
+  } else if (offerStatusGapRanks > 0) {
+    weightedGap += offerStatusGapRanks * 6;
+  }
+
+  // 5. Release clause type & amount
+  const marketVal = Math.max(player.marketValue || 0, estimatePlayerMarketValue(player, league));
+  if (league.rules.releaseClauseMandate === 'mandatory') {
+    if (demand.releaseClauseType === 'none' || demand.releaseClauseAmount <= 0) {
+      weightedGap += 42;
+      complaints.push('联赛强制要求设置合法解约金');
+    } else {
+      const minExpectedClause = marketVal * (club.budgetTier >= 4 ? 2.4 : 1.6);
+      if (demand.releaseClauseAmount < minExpectedClause) {
+        const clausePenalty = clamp(
+          ((minExpectedClause - demand.releaseClauseAmount) / minExpectedClause) * 32,
+          0,
+          36,
+        );
+        weightedGap += clausePenalty;
+        if (clausePenalty > 7) complaints.push('解约金金额过低，存在挖角风险');
+      }
+    }
+  } else if (demand.releaseClauseType !== 'none') {
+    const typePenalty =
+      league.rules.releaseClauseMandate === 'rare'
+        ? demand.releaseClauseType === 'standard'
+          ? 14
+          : demand.releaseClauseType === 'ucl_only'
+            ? 10
+            : 6
+        : demand.releaseClauseType === 'ucl_only'
+          ? 6
+          : 4;
+    const minExpectedClause = marketVal * (club.budgetTier >= 4 ? 2.8 : 1.8);
+    const amountPenalty =
+      demand.releaseClauseAmount > 0 && demand.releaseClauseAmount < minExpectedClause
+        ? clamp(((minExpectedClause - demand.releaseClauseAmount) / minExpectedClause) * 24, 0, 26)
+        : 0;
+    weightedGap += typePenalty + amountPenalty;
+    if (typePenalty + amountPenalty > 10) complaints.push('对低门槛解约金条款存有顾虑');
+  }
+
+  // 6. Goal / clean sheet bonus
+  if (demand.goalBonus > offer.goalBonus) {
+    const goalGap = ((demand.goalBonus - offer.goalBonus) / Math.max(offer.goalBonus, fairWage * 0.1)) * 4.5;
+    weightedGap += clamp(goalGap, 0, 14);
+  }
+
+  // 7. Appearance fee
+  if (demand.appearanceFee > offer.appearanceFee) {
+    const appGap =
+      ((demand.appearanceFee - offer.appearanceFee) / Math.max(offer.appearanceFee, fairWage * 0.08)) * 4.0;
+    weightedGap += clamp(appGap, 0, 12);
+  }
+
+  // 8. Trophy bonus
+  if (demand.trophyBonus > offer.trophyBonus) {
+    const trophyGap =
+      ((demand.trophyBonus - offer.trophyBonus) / Math.max(offer.trophyBonus, fairWage * 10)) * 3.5;
+    weightedGap += clamp(trophyGap, 0, 10);
+  }
+
+  // 9. Annual wage rise %
+  if (demand.annualWageRisePercent > offer.annualWageRisePercent) {
+    const riseDiff = demand.annualWageRisePercent - offer.annualWageRisePercent;
+    weightedGap += riseDiff * 1.4;
+    if (riseDiff >= 6) complaints.push('年度涨薪幅度过高');
+  }
+
+  // 10. Image rights %
+  if (demand.imageRightsPercent > offer.imageRightsPercent) {
+    const irDiff = demand.imageRightsPercent - offer.imageRightsPercent;
+    weightedGap += irDiff * 0.28;
+    if (irDiff >= 25) complaints.push('肖像权分成难以让步');
+  }
+
+  // 11. Extension option
+  if (demand.extensionOption !== offer.extensionOption) {
+    if (demand.extensionOption === 'player_1yr' && offer.extensionOption === 'club_1yr') {
+      weightedGap += 11;
+      complaints.push('续约优先权归属存在分歧');
+    } else if (demand.extensionOption === 'player_1yr') {
+      weightedGap += 6;
+    } else if (demand.extensionOption === 'none' && offer.extensionOption === 'club_1yr') {
+      weightedGap += 4;
+    }
+  }
+
+  // 12. Agent commission (greed increases agent's push!)
+  const effectiveAgentFee = Math.max(
+    demand.agentFeePercent,
+    agentGreed >= 75 ? demand.agentFeePercent + 1.5 : demand.agentFeePercent,
+  );
+  if (effectiveAgentFee > offer.agentFeePercent) {
+    const feeDiff = effectiveAgentFee - offer.agentFeePercent;
+    weightedGap += feeDiff * (1.1 + agentGreed / 200);
+    if (feeDiff >= 4) complaints.push('经纪人佣金比例明显偏高');
+  }
+
+  // Agent negotiation improves club tolerance
+  const toleranceBonus = (agentNeg - 50) * 0.14;
+  const acceptThreshold = clamp(10 + toleranceBonus + (nextSession.round >= 3 ? 2.5 : 0), 6, 20);
+
+  nextSession.history.push({
+    round: nextSession.round,
+    actor: 'player',
+    summary: `还价：${demand.years}年 · 税前€${demand.weeklyWageGross.toLocaleString()}/周 · 签字费€${Math.round(demand.signingBonus / 1000).toLocaleString()}K · 「${SQUAD_STATUS_META[demand.squadStatus].label}」。`,
+    patienceDelta: 0,
+  });
+
+  // ACCEPTED
+  if (weightedGap <= acceptThreshold) {
+    const finalTerms = syncNetWage(
+      {
+        ...cloneContractTerms(demand),
+        startSeason: offer.startSeason,
+        endSeason: offer.startSeason + demand.years - 1,
+        clubId: club.id,
+      },
+      country.taxRate,
+    );
+    nextSession.clubOffer = finalTerms;
+    nextSession.status = 'accepted';
+    nextSession.history.push({
+      round: nextSession.round,
+      actor: 'club',
+      summary: `${club.name}接受了你的条件，双方正式达成协议！`,
+      patienceDelta: 0,
+    });
+    return {
+      session: nextSession,
+      outcome: 'accepted',
+      message: `${club.name}管理层拍板通过！双方就新合同达成一致。`,
+      agentRelationshipDelta: +2,
+    };
+  }
+
+  // Patience penalty scales with gap and round fatigue, cushioned by agent negotiation skill
+  const skillDiscount = clamp(1 - (agentNeg - 50) * 0.0055, 0.72, 1.18);
+  const roundFatigue = 1 + Math.max(0, nextSession.round - 2) * 0.14;
+  const rawPatienceLoss = (6 + weightedGap * 0.62) * skillDiscount * roundFatigue;
+  const patienceLoss = clamp(Math.round(rawPatienceLoss + rng.int(-2, 3)), 6, 48);
+
+  nextSession.patience = clamp(nextSession.patience - patienceLoss, 0, 100);
+  nextSession.round += 1;
+
+  // COLLAPSED
+  if (nextSession.patience <= 0) {
+    nextSession.status = 'collapsed';
+    const cooldownWeeks = nextSession.type === 'renewal' ? 12 : 8;
+    const trustPenalty = nextSession.type === 'renewal' ? -12 : 0;
+    const reasonSummary = complaints.length > 0 ? complaints.slice(0, 2).join('、') : '整体要价差距过大';
+    nextSession.history.push({
+      round: nextSession.round - 1,
+      actor: 'club',
+      summary: `谈判破裂！${club.name}因${reasonSummary}失去耐心，撤回报价。`,
+      patienceDelta: -patienceLoss,
+    });
+    return {
+      session: nextSession,
+      outcome: 'collapsed',
+      message: `${club.name}的谈判代表合上了文件夹：“${reasonSummary}，我们暂时无法继续谈下去。”`,
+      cooldownWeeks,
+      trustPenalty,
+      agentRelationshipDelta: -3,
+    };
+  }
+
+  // Counter-offer vs firm rejection
+  const isStubbornReject = weightedGap >= 58;
+  const concessionRate = isStubbornReject
+    ? 0.06
+    : clamp(0.28 + (agentNeg - 50) * 0.003 + rng.range(-0.04, 0.06), 0.18, 0.48);
+
+  const nextOffer: ContractTerms = { ...offer };
+  if (!isStubbornReject) {
+    const targetWage = Math.min(maxWage, demand.weeklyWageGross);
+    if (targetWage > offer.weeklyWageGross) {
+      nextOffer.weeklyWageGross = roundWage(
+        offer.weeklyWageGross + (targetWage - offer.weeklyWageGross) * concessionRate,
+      );
+    }
+    if (demand.signingBonus > offer.signingBonus) {
+      const capBonus = Math.max(offer.signingBonus, fairWage * (nextSession.type === 'bosman' ? 24 : 9));
+      const targetBonus = Math.min(capBonus, demand.signingBonus);
+      if (targetBonus > offer.signingBonus) {
+        nextOffer.signingBonus = roundTransferMoney(
+          offer.signingBonus + (targetBonus - offer.signingBonus) * concessionRate,
+        );
+      }
+    }
+    if (demand.goalBonus > offer.goalBonus) {
+      nextOffer.goalBonus = roundWage(
+        offer.goalBonus + (Math.min(offer.goalBonus * 1.45, demand.goalBonus) - offer.goalBonus) * concessionRate,
+      );
+    }
+    if (demand.appearanceFee > offer.appearanceFee) {
+      nextOffer.appearanceFee = roundWage(
+        offer.appearanceFee +
+          (Math.min(offer.appearanceFee * 1.4, demand.appearanceFee) - offer.appearanceFee) * concessionRate,
+      );
+    }
+    if (demand.trophyBonus > offer.trophyBonus) {
+      nextOffer.trophyBonus = roundTransferMoney(
+        offer.trophyBonus +
+          (Math.min(offer.trophyBonus * 1.35, demand.trophyBonus) - offer.trophyBonus) * concessionRate,
+      );
+    }
+    if (demand.annualWageRisePercent > offer.annualWageRisePercent) {
+      nextOffer.annualWageRisePercent = clamp(
+        Math.round(
+          offer.annualWageRisePercent +
+            (Math.min(10, demand.annualWageRisePercent) - offer.annualWageRisePercent) * concessionRate,
+        ),
+        0,
+        15,
+      );
+    }
+    if (demand.imageRightsPercent > offer.imageRightsPercent) {
+      nextOffer.imageRightsPercent = clamp(
+        Math.round(
+          offer.imageRightsPercent +
+            (Math.min(75, demand.imageRightsPercent) - offer.imageRightsPercent) * concessionRate,
+        ),
+        0,
+        100,
+      );
+    }
+    if (
+      offerStatusGapRanks > 0 &&
+      SQUAD_STATUS_META[demand.squadStatus].rank <= SQUAD_STATUS_META[expectedStatus].rank &&
+      rng.chance(0.55)
+    ) {
+      const nextRankIdx = Math.min(
+        STATUS_LIST.length - 1,
+        STATUS_LIST.indexOf(offer.squadStatus) + 1,
+      );
+      nextOffer.squadStatus = STATUS_LIST[nextRankIdx];
+    }
+    if (demand.releaseClauseType !== 'none' && demand.releaseClauseAmount > 0) {
+      const floorClause = marketVal * (league.rules.releaseClauseMandate === 'mandatory' ? 2.1 : 2.3);
+      if (offer.releaseClauseType === 'none' && demand.releaseClauseAmount >= floorClause * 0.9) {
+        nextOffer.releaseClauseType = demand.releaseClauseType;
+        nextOffer.releaseClauseAmount = roundTransferMoney(Math.max(floorClause, demand.releaseClauseAmount));
+      } else if (offer.releaseClauseType !== 'none' && demand.releaseClauseAmount < offer.releaseClauseAmount) {
+        nextOffer.releaseClauseAmount = roundTransferMoney(
+          Math.max(
+            floorClause,
+            offer.releaseClauseAmount - (offer.releaseClauseAmount - demand.releaseClauseAmount) * concessionRate,
+          ),
+        );
+      }
+    }
+    if (demand.extensionOption === 'none' && offer.extensionOption === 'club_1yr' && concessionRate > 0.3) {
+      nextOffer.extensionOption = 'none';
+    }
+    if (nextSession.type !== 'loan' && demand.years !== offer.years) {
+      const deltaYears = demand.years > offer.years ? 1 : -1;
+      if (Math.abs(offer.years + deltaYears - idealYears) <= 1) {
+        nextOffer.years = clamp(offer.years + deltaYears, 1, 5);
+        nextOffer.endSeason = nextOffer.startSeason + nextOffer.years - 1;
+      }
+    }
+    if (demand.agentFeePercent > offer.agentFeePercent) {
+      nextOffer.agentFeePercent = clamp(
+        Math.round(
+          offer.agentFeePercent +
+            (Math.min(14, demand.agentFeePercent) - offer.agentFeePercent) * (concessionRate * 0.6),
+        ),
+        2,
+        20,
+      );
+    }
+  }
+
+  nextSession.clubOffer = syncNetWage(nextOffer, country.taxRate);
+  const complaintText = complaints.length > 0 ? complaints.join('、') : '部分细节条款';
+
+  const summary = isStubbornReject
+    ? `${club.name}态度强硬，拒绝大幅让步（${complaintText}），谈判耐心骤降 ${patienceLoss}。`
+    : `${club.name}作出让步反报价：税前 €${nextSession.clubOffer.weeklyWageGross.toLocaleString()}/周（对${complaintText}仍有保留）。`;
+
+  nextSession.history.push({
+    round: nextSession.round - 1,
+    actor: 'club',
+    summary,
+    patienceDelta: -patienceLoss,
+  });
+
+  return {
+    session: nextSession,
+    outcome: isStubbornReject ? 'rejected_patience_hit' : 'counter',
+    message: summary,
+  };
+}
+
+export function acceptCurrentOffer(session: NegotiationSession): {
+  session: NegotiationSession;
+  agreedTerms: ContractTerms;
+} {
+  const agreedTerms = syncNetWage(cloneContractTerms(session.clubOffer), session.clubOffer.taxRate);
+  const updated: NegotiationSession = {
+    ...session,
+    status: 'accepted',
+    clubOffer: agreedTerms,
+    history: [
+      ...session.history,
+      {
+        round: session.round,
+        actor: 'player',
+        summary: `你接受了${session.clubName}的报价，正式落笔签约。`,
+        patienceDelta: 0,
+      },
+    ],
+  };
+  return { session: updated, agreedTerms };
+}
+
+export function walkAwayNegotiation(session: NegotiationSession): {
+  session: NegotiationSession;
+  cooldownWeeks: number;
+  trustPenalty: number;
+} {
+  const cooldownWeeks = session.type === 'renewal' ? 6 : 4;
+  const trustPenalty = session.type === 'renewal' ? -5 : 0;
+  const updated: NegotiationSession = {
+    ...session,
+    status: 'walked_away',
+    history: [
+      ...session.history,
+      {
+        round: session.round,
+        actor: 'player',
+        summary: `你主动起身离开谈判桌，暂停与${session.clubName}的沟通。`,
+        patienceDelta: 0,
+      },
+    ],
+  };
+  return { session: updated, cooldownWeeks, trustPenalty };
+}
+
+// ============================================================================
+// Transfer Offers, Loans, Bosman Rule & Mentor Summons
+// ============================================================================
+
+const ROLE_STYLE_AFFINITY: Record<TacticalStyle, TacticalStyle[]> = {
+  gegenpress: ['gegenpress', 'counter_attack', 'wing_play'],
+  tiki_taka: ['tiki_taka', 'balanced'],
+  counter_attack: ['counter_attack', 'catenaccio', 'wing_play'],
+  wing_play: ['wing_play', 'gegenpress', 'counter_attack'],
+  catenaccio: ['catenaccio', 'counter_attack', 'balanced'],
+  balanced: ['balanced', 'tiki_taka', 'gegenpress', 'wing_play'],
+};
+
+const COMPETITOR_SURNAMES = [
+  '席尔瓦', '费尔南德斯', '加西亚', '马丁内斯', '米勒', '施密特', '莫雷诺', '科斯塔',
+  '迪亚斯', '罗西', '佩莱格里尼', '杜波依斯', '勒克莱尔', '范德贝克', '安德森', '威尔逊',
+  '汤普森', '克拉克', '桑切斯', '洛佩斯', '卡瓦略', '维埃拉', '奥斯曼', '特拉奥雷',
+];
+
+const COMPETITOR_FIRST_NAMES = [
+  '卢卡斯', '马特奥', '大卫', '丹尼尔', '阿德里安', '恩佐', '胡安', '费德里科',
+  '托马斯', '马库斯', '亚历山大', '塞巴斯蒂安', '雨果', '若昂', '卡洛斯', '埃里克',
+];
+
+function generateCompetitorsForOffer(
+  player: PlayerState,
+  club: ClubData,
+  rng: SeededRNG,
+): CompetitorSnapshot[] {
+  const clubAvg = getClubAverageRating(club);
+  const count = rng.int(1, 3);
+  const results: CompetitorSnapshot[] = [];
+  const usedNames = new Set<string>();
+
+  for (let i = 0; i < count; i++) {
+    let fullName = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      fullName = `${rng.pick(COMPETITOR_FIRST_NAMES)}·${rng.pick(COMPETITOR_SURNAMES)}`;
+      if (!usedNames.has(fullName)) break;
+    }
+    usedNames.add(fullName);
+
+    const spread = i === 0 ? rng.int(-2, 5) : rng.int(-9, 1);
+    const compOvr = clamp(Math.round(clubAvg + spread), 52, 93);
+    const diff = compOvr - player.ovr;
+
+    let ovrEstimate = '与你旗鼓相当';
+    if (diff >= 6) ovrEstimate = '实力明显高出一档';
+    else if (diff >= 2) ovrEstimate = '实力略高于你';
+    else if (diff <= -6) ovrEstimate = '轮换陪衬级别';
+    else if (diff <= -2) ovrEstimate = '实力略逊于你';
+
+    const makeAttr = (base: number) => clamp(Math.round(compOvr + rng.int(-8, 8) + base), 38, 97);
+    const isAtt = ['ST', 'LW', 'RW', 'CAM'].includes(player.position);
+    const isDef = ['CB', 'LB', 'RB'].includes(player.position);
+
+    const radar: CoreAttributes = {
+      pace: makeAttr(isAtt ? 3 : 0),
+      shooting: makeAttr(isAtt ? 5 : isDef ? -10 : -2),
+      passing: makeAttr(player.position === 'CM' || player.position === 'CAM' ? 5 : 0),
+      dribbling: makeAttr(isAtt ? 4 : -4),
+      defending: makeAttr(isDef ? 6 : isAtt ? -16 : -2),
+      physical: makeAttr(isDef || player.position === 'ST' ? 4 : -2),
+    };
+
+    const age = i === 0 ? rng.int(22, 29) : rng.int(18, 32);
+    const roleLabel =
+      i === 0 ? '现任主力竞争者' : age <= 21 ? '高潜青训梯队' : age >= 30 ? '资深轮换老将' : '常规轮换竞争者';
+
+    results.push({
+      name: fullName,
+      age,
+      role: roleLabel,
+      ovrEstimate,
+      ovrInternal: compOvr,
+      radar,
+    });
+  }
+
+  return results;
+}
+
+function resolveContinentalQualification(
+  club: ClubData,
+  league: LeagueData,
+  country: CountryData,
+): TransferOffer['continentalQualification'] {
+  if (country.confederation === 'CONMEBOL') {
+    return club.reputation >= 66 && league.tier === 1 ? 'LIBERTADORES' : 'NONE';
+  }
+  if (country.confederation === 'AFC') {
+    return club.reputation >= 60 && league.tier === 1 ? 'AFC' : 'NONE';
+  }
+  if (league.tier !== 1) return 'NONE';
+  if (league.rules.uclSlots > 0 && club.reputation >= 78) return 'UCL';
+  if (league.rules.uelSlots > 0 && club.reputation >= 70) return 'UEL';
+  if (league.rules.ueclSlots > 0 && club.reputation >= 64) return 'UECL';
+  return 'NONE';
+}
+
+function resolveFinancialHealth(
+  club: ClubData,
+  rng: SeededRNG,
+): TransferOffer['clubFinancialHealth'] {
+  if (club.budgetTier >= 5) return rng.chance(0.85) ? '富裕' : '稳健';
+  if (club.budgetTier === 4) return rng.chance(0.55) ? '富裕' : '稳健';
+  if (club.budgetTier === 3) return rng.chance(0.72) ? '稳健' : '紧绷';
+  if (club.budgetTier === 2) return rng.chance(0.55) ? '紧绷' : '稳健';
+  return rng.chance(0.55) ? '紧绷' : '危机';
+}
+
+function computeOfferTacticalFit(
+  player: PlayerState,
+  managerStyle: TacticalStyle | undefined,
+  rng: SeededRNG,
+): number {
+  const style = managerStyle ?? 'balanced';
+  let base = 66;
+  if (player.position === 'LW' || player.position === 'RW' || player.position === 'LB' || player.position === 'RB') {
+    if (style === 'wing_play' || style === 'gegenpress') base += 16;
+    if (player.attributes.pace >= 78) base += 6;
+  } else if (player.position === 'CAM' || player.position === 'CM') {
+    if (style === 'tiki_taka') base += 18;
+    if (player.attributes.passing >= 78) base += 6;
+  } else if (player.position === 'CB' || player.position === 'CDM' || player.position === 'GK') {
+    if (style === 'catenaccio' || style === 'counter_attack') base += 14;
+    if (player.attributes.defending >= 76) base += 6;
+  } else {
+    // ST
+    if (style === 'counter_attack' || style === 'wing_play') base += 13;
+    if (player.attributes.shooting >= 76) base += 6;
+  }
+  const compat = ROLE_STYLE_AFFINITY[style];
+  if (compat && compat.includes('balanced')) base += 2;
+  return clamp(Math.round(base + rng.int(-7, 7)), 42, 97);
+}
+
+function buildOfferForClub(params: {
+  state: GameState;
+  club: ClubData;
+  league: LeagueData;
+  country: CountryData;
+  offerType: 'transfer' | 'loan' | 'bosman';
+  rng: SeededRNG;
+  summonedByMentorId?: string;
+  summonedByMentorName?: string;
+  reasonText: string;
+}): TransferOffer {
+  const {
+    state,
+    club,
+    league,
+    country,
+    offerType,
+    rng,
+    summonedByMentorId,
+    summonedByMentorName,
+    reasonText,
+  } = params;
+  const player = state.player;
+  const fairWage = estimateFairWeeklyWage(player, club, league, country);
+  const marketVal = Math.max(player.marketValue || 0, estimatePlayerMarketValue(player, league));
+  const expectedStatus = inferExpectedSquadStatus(player, club);
+
+  let transferFee = 0;
+  let loanOptionType: LoanOptionType | undefined;
+  let loanBuyFee: number | undefined;
+
+  if (offerType === 'transfer') {
+    const mentorDiscount = summonedByMentorId ? 1.08 : 1.0;
+    transferFee = roundTransferMoney(marketVal * rng.range(0.88, 1.24) * mentorDiscount);
+  } else if (offerType === 'loan') {
+    const pick = rng.weightedPick<LoanOptionType>([
+      { item: 'pure', weight: player.age <= 20 ? 55 : 35 },
+      { item: 'buy_option', weight: 40 },
+      { item: 'mandatory_buy', weight: player.age >= 22 ? 25 : 10 },
+    ]);
+    loanOptionType = pick;
+    if (pick === 'buy_option') {
+      loanBuyFee = roundTransferMoney(marketVal * rng.range(0.95, 1.3));
+    } else if (pick === 'mandatory_buy') {
+      loanBuyFee = roundTransferMoney(marketVal * rng.range(0.85, 1.15));
+    }
+  }
+
+  const years =
+    offerType === 'loan'
+      ? 1
+      : player.age <= 23
+        ? 4
+        : player.age <= 28
+          ? 3
+          : 2;
+
+  const initialTerms = buildBaselineContractTerms(player, club, league, country, state.season, {
+    type: offerType,
+    wageGross: roundWage(fairWage * (offerType === 'bosman' ? 1.08 : rng.range(0.92, 1.06))),
+    years,
+    squadStatus: expectedStatus,
+    loanOptionType,
+    loanBuyFee,
+  });
+
+  const competitors = generateCompetitorsForOffer(player, club, rng);
+  const clubManager = Object.values(state.world.managers).find((m) => m.currentClubId === club.id);
+  const tacticalFitScore = computeOfferTacticalFit(player, clubManager?.tacticalStyle, rng);
+  const avgCompOvr =
+    competitors.reduce((sum, c) => sum + c.ovrInternal, 0) / Math.max(1, competitors.length);
+  const gap = player.ovr - avgCompOvr;
+  const expectedPlayingTimeLabel =
+    gap >= 4
+      ? '预计稳居首发核心（80%+）'
+      : gap >= 0
+        ? '主力有力竞争者（60%~75%）'
+        : gap >= -5
+          ? '重要轮换位置（35%~55%）'
+          : '需从替补席争取机会（<30%）';
+
+  const windowEnd = isSummerWindow(state.week) ? 9 : isWinterWindow(state.week) ? 30 : Math.min(52, state.week + 8);
+  const expiresWeek = Math.max(state.week + 1, Math.min(52, windowEnd));
+
+  return {
+    id: `off_${offerType}_${club.id}_${state.season}_w${state.week}_${rng.int(100, 999)}`,
+    type: offerType,
+    clubId: club.id,
+    clubName: club.name,
+    leagueName: league.name,
+    countryCode: club.countryCode,
+    transferFee,
+    loanOptionType,
+    loanBuyFee,
+    initialTerms,
+    competitors,
+    tacticalFitScore,
+    expectedPlayingTimeLabel,
+    continentalQualification: resolveContinentalQualification(club, league, country),
+    clubFinancialHealth: resolveFinancialHealth(club, rng),
+    expiresWeek,
+    summonedByMentorId,
+    summonedByMentorName,
+    reasonText,
+  };
+}
+
+export function generateTransferOffers(
+  state: GameState,
+  countryMap: Record<string, CountryData>,
+  rng: SeededRNG,
+): TransferOffer[] {
+  const { player, world, week, season } = state;
+  const currentClub = world.clubs[player.clubId];
+  if (!currentClub || player.retired) return [];
+
+  const summer = isSummerWindow(week);
+  const winter = isWinterWindow(week);
+  const bosmanEligible =
+    player.contract.endSeason <= season && week >= 27 && !player.preSignedContract;
+
+  if (!summer && !winter && !bosmanEligible) {
+    return [];
+  }
+
+  const offers: TransferOffer[] = [];
+  const usedClubIds = new Set<string>([currentClub.id]);
+
+  const isClubOnCooldown = (clubId: string) =>
+    (state.negotiationCooldowns[clubId] ?? 0) > week;
+
+  const getCountry = (code: string): CountryData =>
+    countryMap[code] ?? {
+      code,
+      name: code,
+      englishName: code,
+      confederation: 'UEFA',
+      isEU: false,
+      taxRate: 0.42,
+      nationalTeamStrength: 70,
+      commercialMarket: 60,
+      ballonDorWeight: 0.8,
+      firstNames: ['Alex'],
+      lastNames: ['Smith'],
+    };
+
+  // 1. PRIORITY: Mentor Summon Offer (恩师召唤通道)
+  const mentorManagers = Object.values(world.managers).filter(
+    (m) =>
+      m.relationshipTag === '恩师' &&
+      m.currentClubId &&
+      m.currentClubId !== currentClub.id &&
+      !isClubOnCooldown(m.currentClubId),
+  );
+
+  for (const mentor of mentorManagers) {
+    const mentorClub = world.clubs[mentor.currentClubId!];
+    if (!mentorClub) continue;
+    const mentorLeague = world.leagues[mentorClub.leagueId];
+    if (!mentorLeague) continue;
+
+    // Prioritize mentors now coaching at a higher platform (or equal+ when unhappy)
+    const isHigherPlatform =
+      mentorClub.reputation >= currentClub.reputation + 2 ||
+      mentorClub.budgetTier > currentClub.budgetTier ||
+      (player.lockerRoom.promiseTracker.justifiedTransferUnlocked &&
+        mentorClub.reputation >= currentClub.reputation - 4);
+
+    if (!isHigherPlatform) continue;
+
+    const isOverseas = mentorClub.countryCode !== currentClub.countryCode;
+    const offerType: 'transfer' | 'loan' | 'bosman' =
+      bosmanEligible && isOverseas ? 'bosman' : summer || winter ? 'transfer' : 'bosman';
+    if (offerType === 'bosman' && !(bosmanEligible && isOverseas)) continue;
+
+    offers.push(
+      buildOfferForClub({
+        state,
+        club: mentorClub,
+        league: mentorLeague,
+        country: getCountry(mentorClub.countryCode),
+        offerType,
+        rng,
+        summonedByMentorId: mentor.id,
+        summonedByMentorName: mentor.name,
+        reasonText: `恩师${mentor.name}入主${mentorClub.name}后亲自致电邀约，希望与你再度携手冲击更高荣誉。`,
+      }),
+    );
+    usedClubIds.add(mentorClub.id);
+    break;
+  }
+
+  // 2. Bosman pre-contract offers (overseas clubs when last season & W27+)
+  const candidateClubs = Object.values(world.clubs).filter(
+    (c) => !usedClubIds.has(c.id) && !isClubOnCooldown(c.id) && Boolean(world.leagues[c.leagueId]),
+  );
+
+  const playerFitScore = (c: ClubData): number => {
+    const clubAvg = getClubAverageRating(c);
+    const diff = Math.abs(player.ovr - clubAvg);
+    const repBonus = player.reputation * 0.12 - Math.abs(c.reputation - (player.ovr * 0.92 + 4));
+    return Math.max(1, 28 - diff * 2.2 + repBonus * 0.25);
+  };
+
+  if (bosmanEligible) {
+    const overseasCandidates = candidateClubs
+      .filter((c) => c.countryCode !== currentClub.countryCode)
+      .sort((a, b) => playerFitScore(b) - playerFitScore(a))
+      .slice(0, 12);
+
+    const bosmanTargets = rng.shuffle(overseasCandidates).slice(0, Math.min(2, overseasCandidates.length));
+    for (const club of bosmanTargets) {
+      if (usedClubIds.has(club.id)) continue;
+      const league = world.leagues[club.leagueId];
+      offers.push(
+        buildOfferForClub({
+          state,
+          club,
+          league,
+          country: getCountry(club.countryCode),
+          offerType: 'bosman',
+          rng,
+          reasonText: `看中你合同即将到期的自由身机会，${club.name}递出博斯曼免签预合同报价。`,
+        }),
+      );
+      usedClubIds.add(club.id);
+    }
+  }
+
+  // 3. Regular Summer / Winter transfer & loan offers
+  if (summer || winter) {
+    const desiredTotal = clamp(
+      (player.lockerRoom.promiseTracker.justifiedTransferUnlocked ? 4 : 3) +
+        (player.agent.network >= 75 ? 1 : 0) +
+        (player.ovr >= 80 ? 1 : 0),
+      2,
+      5,
+    );
+
+    const scored = candidateClubs
+      .filter((c) => !usedClubIds.has(c.id))
+      .map((club) => ({ item: club, weight: playerFitScore(club) }))
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 18);
+
+    const pool = [...scored];
+    while (offers.length < desiredTotal && pool.length > 0) {
+      const picked = rng.weightedPick(pool);
+      const idx = pool.findIndex((x) => x.item.id === picked.id);
+      if (idx >= 0) pool.splice(idx, 1);
+      if (usedClubIds.has(picked.id)) continue;
+
+      const league = world.leagues[picked.leagueId];
+      const clubAvg = getClubAverageRating(picked);
+      const wantsLoan =
+        !bosmanEligible &&
+        ((player.age <= 21 && player.ovr < getClubAverageRating(currentClub) - 2) ||
+          (player.lockerRoom.promiseTracker.actualStartRatio < 0.35 &&
+            player.lockerRoom.promiseTracker.matchesEvaluated >= 4)) &&
+        clubAvg <= getClubAverageRating(currentClub) + 2 &&
+        rng.chance(0.45);
+
+      const offerType: 'transfer' | 'loan' = wantsLoan ? 'loan' : 'transfer';
+      const reasonText =
+        offerType === 'loan'
+          ? `${picked.name}愿意提供稳定的上场锻炼机会，向你发起租借邀约。`
+          : league.rules.wagePremiumMultiplier >= 1.6
+            ? `${picked.name}开出极具吸引力的免税高薪待遇，力邀你加盟。`
+            : `${picked.name}球探部门对你长期追踪，认为你的风格非常适合球队补强计划。`;
+
+      offers.push(
+        buildOfferForClub({
+          state,
+          club: picked,
+          league,
+          country: getCountry(picked.countryCode),
+          offerType,
+          rng,
+          reasonText,
+        }),
+      );
+      usedClubIds.add(picked.id);
+    }
+  }
+
+  return offers;
+}
+
+// ============================================================================
+// Squad Status Promise Tracker
+// ============================================================================
+
+export function updateSquadPromiseTracker(
+  player: PlayerState,
+  started: boolean,
+): { unlockedJustifiedTransfer: boolean; message?: string } {
+  const tracker = player.lockerRoom.promiseTracker;
+  const promisedMeta = SQUAD_STATUS_META[tracker.promisedStatus];
+  const prevMatches = tracker.matchesEvaluated;
+  const prevStarts = Math.round(tracker.actualStartRatio * prevMatches);
+
+  const nextMatches = prevMatches + 1;
+  const nextStarts = prevStarts + (started ? 1 : 0);
+  tracker.matchesEvaluated = nextMatches;
+  tracker.actualStartRatio = clamp(nextStarts / nextMatches, 0, 1);
+
+  const expected = promisedMeta.expectedStartRatio;
+  const isPromiseBreachedThisMatch =
+    !started &&
+    promisedMeta.rank >= SQUAD_STATUS_META.rotation.rank &&
+    (tracker.actualStartRatio < expected - 0.08 || nextMatches <= 5);
+
+  if (isPromiseBreachedThisMatch) {
+    tracker.consecutiveWeeksBroken += 1;
+  } else if (started) {
+    if (tracker.actualStartRatio >= expected - 0.05) {
+      tracker.consecutiveWeeksBroken = 0;
+    } else {
+      tracker.consecutiveWeeksBroken = Math.max(0, tracker.consecutiveWeeksBroken - 1);
+    }
+  }
+
+  const alreadyUnlocked = tracker.justifiedTransferUnlocked;
+  if (
+    !alreadyUnlocked &&
+    promisedMeta.rank >= SQUAD_STATUS_META.rotation.rank &&
+    (tracker.consecutiveWeeksBroken >= 6 ||
+      (tracker.matchesEvaluated >= 8 &&
+        tracker.actualStartRatio < expected * 0.5 &&
+        tracker.consecutiveWeeksBroken >= 4))
+  ) {
+    tracker.justifiedTransferUnlocked = true;
+    return {
+      unlockedJustifiedTransfer: true,
+      message: `俱乐部连续违背「${promisedMeta.label}」出场承诺，你已解锁“正当理由申请离队”权限！`,
+    };
+  }
+
+  return { unlockedJustifiedTransfer: false };
+}
+
+// ============================================================================
+// Lifestyle Ratchet & Private Staff
+// ============================================================================
+
+export function computePrivateStaffWeeklyFee(player: PlayerState): number {
+  const ps = player.finance.privateStaff;
+  return (
+    PRIVATE_STAFF_WEEKLY_FEES.physio[ps.physioLevel] +
+    PRIVATE_STAFF_WEEKLY_FEES.fitnessCoach[ps.fitnessCoachLevel] +
+    PRIVATE_STAFF_WEEKLY_FEES.prTeam[ps.prTeamLevel]
+  );
+}
+
+export function updateWeeklyFinances(
+  player: PlayerState,
+  countryCommercialMarket: number,
+  rng: SeededRNG,
+): {
+  netWage: number;
+  sponsorIncome: number;
+  staffFee: number;
+  expense: number;
+  netCashflow: number;
+  followerDelta: number;
+  ratchetRaised: boolean;
+} {
+  const finance = player.finance;
+  const tierMeta = LIFESTYLE_META[finance.lifestyleTier];
+  const netWage = Math.max(0, player.contract.weeklyWageNet);
+
+  // Follower growth driven by reputation, lifestyle, and PR team
+  const prLevel = finance.privateStaff.prTeamLevel;
+  const repBase = Math.pow(Math.max(1, player.reputation), 2.15) * 0.6;
+  const followerGrowth = Math.round(
+    repBase * tierMeta.followerMult * (1 + prLevel * 0.28) * rng.range(0.75, 1.3),
+  );
+  finance.socialFollowers = Math.max(0, finance.socialFollowers + followerGrowth);
+
+  // Commercial sponsorship income
+  const marketFactor = 0.5 + clamp(countryCommercialMarket, 1, 100) / 100;
+  const imageShareFactor = 0.55 + clamp(player.contract.imageRightsPercent, 0, 100) / 140;
+  const followerBonus = Math.sqrt(Math.max(0, finance.socialFollowers)) * 2.2;
+  const sponsorRaw =
+    (Math.pow(Math.max(0, player.reputation - 18), 1.95) * 8 + followerBonus) *
+    marketFactor *
+    tierMeta.sponsorMult *
+    imageShareFactor *
+    (1 + prLevel * 0.22) *
+    rng.range(0.92, 1.08);
+  const sponsorIncome = player.reputation >= 25 ? Math.round(sponsorRaw) : 0;
+
+  const totalWeeklyIncome = netWage + sponsorIncome;
+  const targetLifestyleSpend = Math.max(
+    tierMeta.minWeeklyFloor,
+    Math.round(totalWeeklyIncome * tierMeta.spendRatio),
+  );
+
+  // STRICT RATCHET: rises automatically with higher income, never falls automatically when income drops
+  let ratchetRaised = false;
+  if (targetLifestyleSpend > finance.ratchetFloorWeeklyExpense) {
+    finance.ratchetFloorWeeklyExpense = targetLifestyleSpend;
+    ratchetRaised = true;
+  }
+
+  const staffFee = computePrivateStaffWeeklyFee(player);
+  const lifestyleSpend = Math.max(finance.ratchetFloorWeeklyExpense, targetLifestyleSpend);
+  const expense = lifestyleSpend + staffFee;
+  const netCashflow = totalWeeklyIncome - expense;
+
+  finance.weeklySponsorshipIncome = sponsorIncome;
+  finance.weeklyExpense = expense;
+  finance.balance += netCashflow;
+  finance.careerEarningsNet += totalWeeklyIncome;
+
+  return {
+    netWage,
+    sponsorIncome,
+    staffFee,
+    expense,
+    netCashflow,
+    followerDelta: followerGrowth,
+    ratchetRaised,
+  };
+}
+
+export function changeLifestyleTier(
+  player: PlayerState,
+  newTier: LifestyleTier,
+): {
+  previousTier: LifestyleTier;
+  newTier: LifestyleTier;
+  moraleDelta: number;
+  newFloor: number;
+  message: string;
+} {
+  const previousTier = player.finance.lifestyleTier;
+  if (previousTier === newTier) {
+    return {
+      previousTier,
+      newTier,
+      moraleDelta: 0,
+      newFloor: player.finance.ratchetFloorWeeklyExpense,
+      message: `维持当前「${LIFESTYLE_META[newTier].label}」生活方式。`,
+    };
+  }
+
+  const prevMeta = LIFESTYLE_META[previousTier];
+  const nextMeta = LIFESTYLE_META[newTier];
+  const rankDiff = nextMeta.rank - prevMeta.rank;
+  player.finance.lifestyleTier = newTier;
+
+  let moraleDelta = 0;
+  if (rankDiff < 0) {
+    // Active downgrade hurts morale significantly (-8 per tier step)
+    moraleDelta = rankDiff * 8;
+    // Sticky ratchet relief: only trims part of fixed commitments
+    const trimmed = Math.round(player.finance.ratchetFloorWeeklyExpense * Math.pow(0.75, Math.abs(rankDiff)));
+    player.finance.ratchetFloorWeeklyExpense = Math.max(nextMeta.minWeeklyFloor, trimmed);
+  } else {
+    moraleDelta = rankDiff * 2;
+    player.finance.ratchetFloorWeeklyExpense = Math.max(
+      player.finance.ratchetFloorWeeklyExpense,
+      nextMeta.minWeeklyFloor,
+    );
+  }
+
+  player.morale = clamp(player.morale + moraleDelta, 0, 100);
+  const staffFee = computePrivateStaffWeeklyFee(player);
+  player.finance.weeklyExpense = player.finance.ratchetFloorWeeklyExpense + staffFee;
+
+  const message =
+    rankDiff < 0
+      ? `主动将生活方式降档至「${nextMeta.label}」，生活开支缓慢回落，但士气受到 ${moraleDelta} 点打击。`
+      : `升级生活方式至「${nextMeta.label}」，社媒曝光与商业吸引力提升，固定开支下限同步抬高。`;
+
+  return {
+    previousTier,
+    newTier,
+    moraleDelta,
+    newFloor: player.finance.ratchetFloorWeeklyExpense,
+    message,
+  };
+}
+
+export function getPrivateStaffUpgradeCost(
+  staffType: PrivateStaffType,
+  currentLevel: 0 | 1 | 2 | 3,
+): number {
+  if (currentLevel === 3) return 0;
+  return PRIVATE_STAFF_UPGRADE_COSTS[staffType][currentLevel];
+}
+
+export function upgradePrivateStaff(
+  player: PlayerState,
+  staffType: PrivateStaffType,
+): {
+  success: boolean;
+  newLevel: 0 | 1 | 2 | 3;
+  cost: number;
+  message: string;
+} {
+  const key =
+    staffType === 'physio'
+      ? 'physioLevel'
+      : staffType === 'fitnessCoach'
+        ? 'fitnessCoachLevel'
+        : 'prTeamLevel';
+  const currentLevel = player.finance.privateStaff[key];
+  const label = PRIVATE_STAFF_LABELS[staffType];
+
+  if (currentLevel === 3) {
+    return {
+      success: false,
+      newLevel: 3,
+      cost: 0,
+      message: `${label}已达顶级 Lv.3，无法继续升级。`,
+    };
+  }
+
+  const cost = PRIVATE_STAFF_UPGRADE_COSTS[staffType][currentLevel];
+  if (player.finance.balance < cost) {
+    return {
+      success: false,
+      newLevel: currentLevel,
+      cost,
+      message: `资金不足，升级${label}至 Lv.${currentLevel + 1} 需要 €${cost.toLocaleString()}。`,
+    };
+  }
+
+  const newLevel = (currentLevel + 1) as 0 | 1 | 2 | 3;
+  player.finance.balance -= cost;
+  player.finance.privateStaff[key] = newLevel;
+  player.finance.weeklyExpense =
+    player.finance.ratchetFloorWeeklyExpense + computePrivateStaffWeeklyFee(player);
+
+  return {
+    success: true,
+    newLevel,
+    cost,
+    message: `成功将${label}升级至 Lv.${newLevel}，专业团队即刻投入运作。`,
+  };
+}
+
+export type { AgentEntity };
