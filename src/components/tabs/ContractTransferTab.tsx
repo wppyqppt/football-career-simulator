@@ -1,0 +1,1285 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Banknote,
+  Briefcase,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  FileSignature,
+  Lock,
+  PhoneCall,
+  Scale,
+  ShieldAlert,
+  Sparkles,
+  TrendingUp,
+  Users,
+  Wallet,
+  XCircle,
+} from 'lucide-react';
+import type {
+  ContractTerms,
+  LifestyleTier,
+  LoanOptionType,
+  ReleaseClauseType,
+  SquadStatus,
+  TransferOffer,
+} from '../../engine/types';
+import { COUNTRIES_MAP } from '../../data/countries';
+import {
+  LIFESTYLE_META,
+  SQUAD_STATUS_META,
+  clamp,
+  formatMoney,
+  formatSeasonLabel,
+  isSummerWindow,
+  isWinterWindow,
+} from '../../engine/constants';
+import {
+  PRIVATE_STAFF_UPGRADE_COSTS,
+  PRIVATE_STAFF_WEEKLY_FEES,
+  computeNetWage,
+  type PrivateStaffType,
+} from '../../engine/contractAndTransfer';
+import { useGameStore } from '../../store/useGameStore';
+import { RadarChart } from '../common/RadarChart';
+
+const STATUS_OPTIONS: SquadStatus[] = [
+  'key_player',
+  'first_team',
+  'rotation',
+  'impact_sub',
+  'youth',
+];
+
+const CLAUSE_LABELS: Record<ReleaseClauseType, string> = {
+  none: '无解约金',
+  standard: '普通解约金',
+  relegation: '降级解约金',
+  ucl_only: '欧冠专属解约金',
+};
+
+const EXT_LABELS: Record<ContractTerms['extensionOption'], string> = {
+  none: '无续约选项',
+  club_1yr: '俱乐部 +1 年',
+  player_1yr: '球员 +1 年',
+};
+
+const LOAN_LABELS: Record<LoanOptionType, string> = {
+  pure: '纯租借',
+  buy_option: '选择买断租借',
+  mandatory_buy: '强制买断租借',
+};
+
+const LIFESTYLE_ORDER: LifestyleTier[] = ['frugal', 'comfortable', 'luxury', 'extravagant'];
+
+const LIFESTYLE_DESC: Record<LifestyleTier, string> = {
+  frugal: '专注足球本业，极低开销但社媒商业曝光有限。',
+  comfortable: '均衡舒适的中产球员水准，维持正常商业形象。',
+  luxury: '豪宅名车加持，商业代言与粉丝增速显著跃升。',
+  extravagant: '顶级顶流排场，极致吸金倍率但高昂开销难以回调。',
+};
+
+const STAFF_META: { type: PrivateStaffType; field: 'physioLevel' | 'fitnessCoachLevel' | 'prTeamLevel'; label: string; desc: string }[] = [
+  { type: 'physio', field: 'physioLevel', label: '私人理疗师', desc: '加速伤病康复并缓解慢性旧患复发风险。' },
+  { type: 'fitnessCoach', field: 'fitnessCoachLevel', label: '私人体能教练', desc: '改善体能恢复效率并提升负荷耐受阈值。' },
+  { type: 'prTeam', field: 'prTeamLevel', label: '私人公关团队', desc: '放大社媒涨粉与商业代言收入，对冲舆论风波。' },
+];
+
+function formatFollowers(n: number): string {
+  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(2)}亿`;
+  if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`;
+  return Math.round(n).toLocaleString();
+}
+
+function getWageStep(current: number): number {
+  if (current < 5_000) return 500;
+  if (current < 25_000) return 1_000;
+  if (current < 100_000) return 2_500;
+  return 5_000;
+}
+
+export const ContractTransferTab: React.FC = () => {
+  const game = useGameStore((s) => s.game);
+  const startRenewal = useGameStore((s) => s.startRenewal);
+  const startOfferNegotiation = useGameStore((s) => s.startOfferNegotiation);
+  const submitCounterOffer = useGameStore((s) => s.submitCounterOffer);
+  const acceptDeal = useGameStore((s) => s.acceptDeal);
+  const walkAwayDeal = useGameStore((s) => s.walkAwayDeal);
+  const declineOffer = useGameStore((s) => s.declineOffer);
+  const submitTransferRequest = useGameStore((s) => s.submitTransferRequest);
+  const setLifestyle = useGameStore((s) => s.setLifestyle);
+  const upgradeStaff = useGameStore((s) => s.upgradeStaff);
+
+  const activeNeg = game?.activeNegotiation ?? null;
+  const [demand, setDemand] = useState<ContractTerms | null>(null);
+  const [expandedOfferId, setExpandedOfferId] = useState<string | null>(null);
+  const [selectedCompetitorIdx, setSelectedCompetitorIdx] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (activeNeg) {
+      setDemand({ ...activeNeg.playerDemand });
+    } else {
+      setDemand(null);
+    }
+  }, [activeNeg?.id, activeNeg?.round]);
+
+  if (!game) return null;
+
+  const { player, world, pendingOffers, season, week } = game;
+  const club = world.clubs[player.clubId];
+  const contract = player.contract;
+  const pt = player.lockerRoom.promiseTracker;
+  const fin = player.finance;
+  const taxRate = COUNTRIES_MAP[club?.countryCode ?? '']?.taxRate ?? contract.taxRate;
+
+  const expectedRatio = SQUAD_STATUS_META[pt.promisedStatus]?.expectedStartRatio ?? 0.5;
+  const actualPct = Math.round(pt.actualStartRatio * 100);
+  const expectedPct = Math.round(expectedRatio * 100);
+  const contractYearsLeft = Math.max(0, contract.endSeason - season);
+
+  const staffWeeklyTotal =
+    PRIVATE_STAFF_WEEKLY_FEES.physio[fin.privateStaff.physioLevel] +
+    PRIVATE_STAFF_WEEKLY_FEES.fitnessCoach[fin.privateStaff.fitnessCoachLevel] +
+    PRIVATE_STAFF_WEEKLY_FEES.prTeam[fin.privateStaff.prTeamLevel];
+  const weeklyNetFlow =
+    contract.weeklyWageNet + fin.weeklySponsorshipIncome - staffWeeklyTotal - fin.weeklyExpense;
+
+  const summerOpen = isSummerWindow(week);
+  const winterOpen = isWinterWindow(week);
+  const bosmanOpen = contractYearsLeft <= 1;
+
+  // Negotiation helpers
+  const negClub = activeNeg ? world.clubs[activeNeg.clubId] : undefined;
+  const negTaxRate = activeNeg
+    ? COUNTRIES_MAP[negClub?.countryCode ?? '']?.taxRate ?? activeNeg.clubOffer.taxRate
+    : taxRate;
+  const negMaxWage = activeNeg
+    ? Math.max(50_000, Math.round(activeNeg.clubOffer.weeklyWageGross * 2.5), activeNeg.agentAdvice.recommendedWageGross * 2)
+    : 100_000;
+
+  const updateDemand = <K extends keyof ContractTerms>(key: K, value: ContractTerms[K]) => {
+    setDemand((prev) => {
+      if (!prev) return prev;
+      const next: ContractTerms = { ...prev, [key]: value };
+      if (key === 'weeklyWageGross') {
+        next.taxRate = negTaxRate;
+        next.weeklyWageNet = computeNetWage(Number(value), negTaxRate);
+      }
+      if (key === 'years') {
+        next.endSeason = next.startSeason + Number(value);
+      }
+      if (key === 'releaseClauseType' && value === 'none') {
+        next.releaseClauseAmount = 0;
+      }
+      return next;
+    });
+  };
+
+  const renderOfferTypeBadge = (offer: TransferOffer) => {
+    if (offer.type === 'bosman') {
+      return { label: '博斯曼免签', color: 'var(--accent-gold)' };
+    }
+    if (offer.type === 'loan') {
+      return {
+        label: offer.loanOptionType ? LOAN_LABELS[offer.loanOptionType] : '租借报价',
+        color: 'var(--accent-sky)',
+      };
+    }
+    return { label: '永久转会', color: 'var(--accent-emerald)' };
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* =============== ACTIVE MULTI-ROUND NEGOTIATION DESK =============== */}
+      {activeNeg && demand && (
+        <div
+          className="overflow-hidden rounded-2xl border-2 shadow-2xl"
+          style={{
+            borderColor: 'color-mix(in srgb, var(--accent-gold) 55%, transparent)',
+            backgroundColor: 'var(--bg-surface)',
+          }}
+        >
+          {/* Header with Patience Bar */}
+          <div
+            className="border-b px-5 py-4 space-y-3"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              background:
+                'linear-gradient(120deg, color-mix(in srgb, var(--accent-gold) 14%, var(--bg-elevated)) 0%, var(--bg-elevated) 75%)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <FileSignature className="h-5 w-5" style={{ color: 'var(--accent-gold)' }} />
+                <h2 className="text-lg font-black" style={{ color: 'var(--text-primary)' }}>
+                  合同谈判桌 · {activeNeg.clubName}
+                </h2>
+                <span
+                  className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                  style={{
+                    color: 'var(--accent-gold)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
+                  }}
+                >
+                  {activeNeg.type === 'renewal' ? '续约谈判' : activeNeg.type === 'bosman' ? '免签预协议' : activeNeg.type === 'loan' ? '租借条款' : '转会签约'}
+                </span>
+                <span
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+                  style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                >
+                  第 {activeNeg.round} 轮
+                </span>
+              </div>
+              <div className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                适用边际税率：<strong style={{ color: 'var(--text-primary)' }}>{Math.round(negTaxRate * 100)}%</strong>
+              </div>
+            </div>
+
+            {/* Patience Meter */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span style={{ color: 'var(--text-secondary)' }}>俱乐部谈判耐心</span>
+                <span
+                  className="tabular-nums"
+                  style={{
+                    color:
+                      activeNeg.patience >= 60
+                        ? 'var(--accent-emerald)'
+                        : activeNeg.patience >= 30
+                          ? 'var(--accent-amber)'
+                          : 'var(--accent-crimson)',
+                  }}
+                >
+                  {Math.round(activeNeg.patience)} / 100
+                </span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{
+                    width: `${clamp(activeNeg.patience, 0, 100)}%`,
+                    backgroundColor:
+                      activeNeg.patience >= 60
+                        ? 'var(--accent-emerald)'
+                        : activeNeg.patience >= 30
+                          ? 'var(--accent-amber)'
+                          : 'var(--accent-crimson)',
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 space-y-5">
+            {/* Agent Advice Card */}
+            <div
+              className="rounded-xl border p-4 flex flex-wrap items-start gap-3"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-sky) 8%, var(--bg-elevated))',
+                borderColor: 'color-mix(in srgb, var(--accent-sky) 32%, transparent)',
+              }}
+            >
+              <Briefcase className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--accent-sky)' }} />
+              <div className="flex-1 min-w-0 space-y-1 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold" style={{ color: 'var(--accent-sky)' }}>
+                    经纪人 {player.agent.name} 谈判建言
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-bold tabular-nums" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                    建议周薪 {formatMoney(activeNeg.agentAdvice.recommendedWageGross)}（税前）
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)' }}>
+                    建议地位：{SQUAD_STATUS_META[activeNeg.agentAdvice.recommendedStatus].label}
+                  </span>
+                </div>
+                <p style={{ color: 'var(--text-primary)' }}>{activeNeg.agentAdvice.assessment}</p>
+                <p style={{ color: 'var(--text-secondary)' }}>筹码提示：{activeNeg.agentAdvice.leverageNote}</p>
+              </div>
+            </div>
+
+            {/* Side-by-Side: Club Offer vs Your Counter Demand */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Counter Editor */}
+              <div
+                className="lg:col-span-8 rounded-xl border p-4 space-y-4"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--accent-emerald)' }}>
+                    拟定你的反提案条款
+                  </span>
+                  <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    预期税后净周薪：<strong style={{ color: 'var(--accent-emerald)' }}>{formatMoney(computeNetWage(demand.weeklyWageGross, negTaxRate))}</strong>
+                  </span>
+                </div>
+
+                {/* Gross Weekly Wage Slider + Quick Buttons */}
+                <div className="rounded-xl border p-3.5 space-y-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold" style={{ color: 'var(--text-primary)' }}>税前周薪</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => updateDemand('weeklyWageGross', Math.max(300, demand.weeklyWageGross - getWageStep(demand.weeklyWageGross)))}
+                        className="rounded border px-2 py-0.5 font-bold cursor-pointer"
+                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                      >
+                        -
+                      </button>
+                      <span className="min-w-[84px] text-center text-sm font-black tabular-nums" style={{ color: 'var(--accent-gold)' }}>
+                        {formatMoney(demand.weeklyWageGross)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateDemand('weeklyWageGross', Math.min(negMaxWage, demand.weeklyWageGross + getWageStep(demand.weeklyWageGross)))}
+                        className="rounded border px-2 py-0.5 font-bold cursor-pointer"
+                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={300}
+                    max={negMaxWage}
+                    step={demand.weeklyWageGross >= 20_000 ? 500 : 100}
+                    value={clamp(demand.weeklyWageGross, 300, negMaxWage)}
+                    onChange={(e) => updateDemand('weeklyWageGross', Number(e.target.value))}
+                    className="w-full accent-emerald-500"
+                  />
+                  <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span>俱乐部当前报价：{formatMoney(activeNeg.clubOffer.weeklyWageGross)}</span>
+                    <span>税后实拿：{formatMoney(computeNetWage(demand.weeklyWageGross, negTaxRate))}</span>
+                  </div>
+                </div>
+
+                {/* Grid Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>合同年限 (1–5年)</span>
+                    <select
+                      value={demand.years}
+                      onChange={(e) => updateDemand('years', Number(e.target.value))}
+                      className="w-full rounded-lg border px-2.5 py-2 outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      {[1, 2, 3, 4, 5].map((y) => (
+                        <option key={y} value={y}>{y} 年（至 {demand.startSeason + y}）</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>承诺地位</span>
+                    <select
+                      value={demand.squadStatus}
+                      onChange={(e) => updateDemand('squadStatus', e.target.value as SquadStatus)}
+                      className="w-full rounded-lg border px-2.5 py-2 outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      {STATUS_OPTIONS.map((st) => (
+                        <option key={st} value={st}>{SQUAD_STATUS_META[st].label}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>签字费 (€)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50_000}
+                      value={demand.signingBonus}
+                      onChange={(e) => updateDemand('signingBonus', Math.max(0, Number(e.target.value)))}
+                      className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>解约金类型</span>
+                    <select
+                      value={demand.releaseClauseType}
+                      onChange={(e) => updateDemand('releaseClauseType', e.target.value as ReleaseClauseType)}
+                      className="w-full rounded-lg border px-2.5 py-2 outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      {(Object.keys(CLAUSE_LABELS) as ReleaseClauseType[]).map((ct) => (
+                        <option key={ct} value={ct}>{CLAUSE_LABELS[ct]}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>解约金金额 (€)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1_000_000}
+                      disabled={demand.releaseClauseType === 'none'}
+                      value={demand.releaseClauseAmount}
+                      onChange={(e) => updateDemand('releaseClauseAmount', Math.max(0, Number(e.target.value)))}
+                      className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none disabled:opacity-40"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>+1 年续约选项</span>
+                    <select
+                      value={demand.extensionOption}
+                      onChange={(e) => updateDemand('extensionOption', e.target.value as ContractTerms['extensionOption'])}
+                      className="w-full rounded-lg border px-2.5 py-2 outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      {(Object.keys(EXT_LABELS) as ContractTerms['extensionOption'][]).map((ext) => (
+                        <option key={ext} value={ext}>{EXT_LABELS[ext]}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {player.position === 'GK' || player.position === 'CB' ? '零封奖 (€/场)' : '进球奖 (€/球)'}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1_000}
+                      value={demand.goalBonus}
+                      onChange={(e) => updateDemand('goalBonus', Math.max(0, Number(e.target.value)))}
+                      className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>出场费 (€/场)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1_000}
+                      value={demand.appearanceFee}
+                      onChange={(e) => updateDemand('appearanceFee', Math.max(0, Number(e.target.value)))}
+                      className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>夺冠奖 (€)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50_000}
+                      value={demand.trophyBonus}
+                      onChange={(e) => updateDemand('trophyBonus', Math.max(0, Number(e.target.value)))}
+                      className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>年涨薪 (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={15}
+                      step={1}
+                      value={demand.annualWageRisePercent}
+                      onChange={(e) => updateDemand('annualWageRisePercent', clamp(Number(e.target.value), 0, 15))}
+                      className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="font-semibold flex justify-between" style={{ color: 'var(--text-secondary)' }}>
+                      <span>肖像权归属比例</span>
+                      <span className="tabular-nums font-bold" style={{ color: 'var(--accent-sky)' }}>{demand.imageRightsPercent}%</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={demand.imageRightsPercent}
+                      onChange={(e) => updateDemand('imageRightsPercent', Number(e.target.value))}
+                      className="w-full accent-sky-400 mt-1"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Club Offer Comparison Column */}
+              <div
+                className="lg:col-span-4 rounded-xl border p-4 space-y-2.5"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--accent-amber)' }}>
+                  俱乐部当前报价 vs 反提案
+                </div>
+                <div className="space-y-1.5 text-[11px] tabular-nums">
+                  {[
+                    ['税前周薪', formatMoney(activeNeg.clubOffer.weeklyWageGross), formatMoney(demand.weeklyWageGross)],
+                    ['税后净周薪', formatMoney(computeNetWage(activeNeg.clubOffer.weeklyWageGross, negTaxRate)), formatMoney(computeNetWage(demand.weeklyWageGross, negTaxRate))],
+                    ['年限', `${activeNeg.clubOffer.years} 年`, `${demand.years} 年`],
+                    ['承诺地位', SQUAD_STATUS_META[activeNeg.clubOffer.squadStatus].label, SQUAD_STATUS_META[demand.squadStatus].label],
+                    ['签字费', formatMoney(activeNeg.clubOffer.signingBonus), formatMoney(demand.signingBonus)],
+                    ['解约金', activeNeg.clubOffer.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[activeNeg.clubOffer.releaseClauseType]} ${formatMoney(activeNeg.clubOffer.releaseClauseAmount)}`, demand.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[demand.releaseClauseType]} ${formatMoney(demand.releaseClauseAmount)}`],
+                    ['进球/零封奖', formatMoney(activeNeg.clubOffer.goalBonus), formatMoney(demand.goalBonus)],
+                    ['出场费', formatMoney(activeNeg.clubOffer.appearanceFee), formatMoney(demand.appearanceFee)],
+                    ['夺冠奖', formatMoney(activeNeg.clubOffer.trophyBonus), formatMoney(demand.trophyBonus)],
+                    ['年涨薪', `${activeNeg.clubOffer.annualWageRisePercent}%`, `${demand.annualWageRisePercent}%`],
+                    ['肖像权', `${activeNeg.clubOffer.imageRightsPercent}%`, `${demand.imageRightsPercent}%`],
+                    ['续约选项', EXT_LABELS[activeNeg.clubOffer.extensionOption], EXT_LABELS[demand.extensionOption]],
+                  ].map(([k, clubVal, myVal]) => {
+                    const diff = clubVal !== myVal;
+                    return (
+                      <div
+                        key={k}
+                        className="grid grid-cols-[68px_1fr_1fr] items-center gap-1 rounded px-2 py-1"
+                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                      >
+                        <span style={{ color: 'var(--text-muted)' }}>{k}</span>
+                        <span className="text-right truncate" style={{ color: 'var(--text-secondary)' }}>{clubVal}</span>
+                        <span className="text-right truncate font-bold" style={{ color: diff ? 'var(--accent-gold)' : 'var(--accent-emerald)' }}>{myVal}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Negotiation History */}
+            {activeNeg.history.length > 0 && (
+              <div className="rounded-xl border p-3.5 space-y-2 max-h-[160px] overflow-y-auto" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  谈判轮次交锋记录
+                </div>
+                {activeNeg.history.map((h, i) => (
+                  <div key={i} className="flex flex-wrap items-center justify-between gap-2 text-xs border-b pb-1.5 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span style={{ color: 'var(--text-primary)' }}>
+                      <strong className="mr-1.5" style={{ color: h.actor === 'club' ? 'var(--accent-amber)' : h.actor === 'agent' ? 'var(--accent-sky)' : 'var(--accent-emerald)' }}>
+                        [R{h.round} {h.actor === 'club' ? '俱乐部' : h.actor === 'agent' ? '经纪人' : '你'}]
+                      </strong>
+                      {h.summary}
+                    </span>
+                    {h.patienceDelta !== 0 && (
+                      <span className="font-bold tabular-nums text-[11px]" style={{ color: h.patienceDelta > 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                        耐心 {h.patienceDelta > 0 ? `+${h.patienceDelta}` : h.patienceDelta}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 3 Negotiation Action Buttons */}
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => submitCounterOffer({ ...demand, taxRate: negTaxRate, weeklyWageNet: computeNetWage(demand.weeklyWageGross, negTaxRate) })}
+                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold cursor-pointer"
+                style={{ backgroundColor: 'var(--accent-sky)', color: '#04131c' }}
+              >
+                <Scale className="h-4 w-4" />
+                提交反提案
+              </button>
+              <button
+                type="button"
+                onClick={acceptDeal}
+                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold cursor-pointer"
+                style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                接受当前报价
+              </button>
+              <button
+                type="button"
+                onClick={walkAwayDeal}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold cursor-pointer"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--accent-crimson) 48%, transparent)',
+                  color: 'var(--accent-crimson)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, transparent)',
+                }}
+              >
+                <XCircle className="h-4 w-4" />
+                终止谈判离席
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =============== PRE-SIGNED BOSMAN NOTICE =============== */}
+      {player.preSignedContract && (
+        <div
+          className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-2"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--accent-gold) 10%, var(--bg-surface))',
+            borderColor: 'color-mix(in srgb, var(--accent-gold) 42%, transparent)',
+          }}
+        >
+          <div className="flex items-center gap-2.5 text-sm font-bold" style={{ color: 'var(--accent-gold)' }}>
+            <Sparkles className="h-4 w-4 shrink-0" />
+            <span>
+              已预签博斯曼协议：将于 {formatSeasonLabel(player.preSignedContract.startSeason)} 免签加盟{' '}
+              {world.clubs[player.preSignedContract.clubId]?.name ?? player.preSignedContract.clubId}
+              （税前周薪 {formatMoney(player.preSignedContract.weeklyWageGross)}）
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* =============== ROW 1: CURRENT CONTRACT + PROMISE TRACKER =============== */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Current Contract Detail */}
+        <div
+          className="xl:col-span-7 rounded-2xl border p-5 space-y-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileSignature className="h-4 w-4" style={{ color: 'var(--accent-emerald)' }} />
+              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                当前效力合同详单
+              </h3>
+            </div>
+            <span
+              className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+              style={{
+                color: contractYearsLeft <= 1 ? 'var(--accent-amber)' : 'var(--accent-emerald)',
+                backgroundColor:
+                  contractYearsLeft <= 1
+                    ? 'color-mix(in srgb, var(--accent-amber) 14%, transparent)'
+                    : 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                borderColor:
+                  contractYearsLeft <= 1
+                    ? 'color-mix(in srgb, var(--accent-amber) 38%, transparent)'
+                    : 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)',
+              }}
+            >
+              {contractYearsLeft === 0 ? '合同本季到期' : `剩余 ${contractYearsLeft} 赛季`}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属俱乐部 / 起止</div>
+              <div className="mt-1 text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
+                {club?.name ?? contract.clubId}
+              </div>
+              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                {formatSeasonLabel(contract.startSeason)} → {contract.endSeason}
+              </div>
+            </div>
+
+            <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪（税率 {Math.round(taxRate * 100)}%）</div>
+              <div className="mt-1 text-base font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                {formatMoney(contract.weeklyWageGross)}
+              </div>
+              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                经纪人抽成 {contract.agentFeePercent}%
+              </div>
+            </div>
+
+            <div
+              className="rounded-xl border p-3.5"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))',
+                borderColor: 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)',
+              }}
+            >
+              <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>税后净周薪</div>
+              <div className="mt-1 text-lg font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+                {formatMoney(contract.weeklyWageNet)}
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                承诺地位：{SQUAD_STATUS_META[contract.squadStatus].label}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            {[
+              ['签字费', formatMoney(contract.signingBonus)],
+              ['解约金', contract.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[contract.releaseClauseType]} ${formatMoney(contract.releaseClauseAmount)}`],
+              ['进球/零封奖', formatMoney(contract.goalBonus)],
+              ['出场费', formatMoney(contract.appearanceFee)],
+              ['夺冠奖金', formatMoney(contract.trophyBonus)],
+              ['年涨薪比例', `${contract.annualWageRisePercent}%`],
+              ['肖像权归属', `${contract.imageRightsPercent}%`],
+              ['续约选项', EXT_LABELS[contract.extensionOption]],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-lg border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{k}</div>
+                <div className="mt-0.5 font-bold tabular-nums truncate" style={{ color: 'var(--text-primary)' }}>{v}</div>
+              </div>
+            ))}
+          </div>
+
+          {contract.isLoan && (
+            <div
+              className="rounded-xl border px-3.5 py-2.5 text-xs"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-sky) 10%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-sky) 34%, transparent)',
+                color: 'var(--accent-sky)',
+              }}
+            >
+              租借合同说明：{contract.loanOptionType ? LOAN_LABELS[contract.loanOptionType] : '租借中'}
+              {contract.parentClubId && ` · 所有权母队：${world.clubs[contract.parentClubId]?.name ?? contract.parentClubId}`}
+              {contract.loanBuyFee && contract.loanBuyFee > 0 ? ` · 买断费用：${formatMoney(contract.loanBuyFee)}` : ''}
+            </div>
+          )}
+        </div>
+
+        {/* Squad Status Promise Tracker */}
+        <div
+          className="xl:col-span-5 rounded-2xl border p-5 flex flex-col justify-between gap-4"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: pt.justifiedTransferUnlocked
+              ? 'color-mix(in srgb, var(--accent-crimson) 48%, transparent)'
+              : 'var(--border-subtle)',
+          }}
+        >
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4" style={{ color: pt.justifiedTransferUnlocked ? 'var(--accent-crimson)' : 'var(--accent-sky)' }} />
+                <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                  承诺地位履约追踪器
+                </h3>
+              </div>
+              <span className="text-[11px] font-bold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                评估 {pt.matchesEvaluated} 场
+              </span>
+            </div>
+
+            <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between text-xs">
+                <span style={{ color: 'var(--text-secondary)' }}>合同承诺地位</span>
+                <span className="font-black" style={{ color: 'var(--accent-gold)' }}>
+                  {SQUAD_STATUS_META[pt.promisedStatus].label}（预期 ≥{expectedPct}%）
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span style={{ color: 'var(--text-secondary)' }}>实际首发率</span>
+                  <span
+                    className="font-black tabular-nums"
+                    style={{
+                      color: actualPct + 10 >= expectedPct ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
+                    }}
+                  >
+                    {actualPct}%
+                  </span>
+                </div>
+                <div className="relative h-3 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${clamp(actualPct, 0, 100)}%`,
+                      backgroundColor: actualPct + 10 >= expectedPct ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
+                    }}
+                  />
+                  {/* Expected threshold marker */}
+                  <div
+                    className="absolute top-0 bottom-0 w-0.5"
+                    style={{
+                      left: `${clamp(expectedPct, 0, 100)}%`,
+                      backgroundColor: 'var(--accent-gold)',
+                    }}
+                    title={`预期首发线 ${expectedPct}%`}
+                  />
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {pt.consecutiveWeeksBroken > 0
+                    ? `连续违约观察：已持续 ${pt.consecutiveWeeksBroken} 周低于承诺线。`
+                    : '俱乐部目前基本履行了你的上场时间承诺。'}
+                </div>
+              </div>
+            </div>
+
+            {pt.justifiedTransferUnlocked && !pt.transferRequested && (
+              <div
+                className="flex items-start gap-2 rounded-xl border p-3 text-xs"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, transparent)',
+                  borderColor: 'color-mix(in srgb, var(--accent-crimson) 40%, transparent)',
+                  color: 'var(--accent-crimson)',
+                }}
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>俱乐部严重违背承诺地位！你现已解锁「正当理由申请离队」且可大幅降低球迷舆情反噬。</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              disabled={Boolean(activeNeg)}
+              onClick={startRenewal}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+            >
+              <FileSignature className="h-4 w-4" />
+              发起续约谈判
+            </button>
+            <button
+              type="button"
+              disabled={pt.transferRequested}
+              onClick={submitTransferRequest}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              style={{
+                borderColor: pt.justifiedTransferUnlocked
+                  ? 'var(--accent-crimson)'
+                  : 'var(--border-strong)',
+                backgroundColor: pt.justifiedTransferUnlocked
+                  ? 'color-mix(in srgb, var(--accent-crimson) 16%, transparent)'
+                  : 'var(--bg-elevated)',
+                color: pt.justifiedTransferUnlocked ? 'var(--accent-crimson)' : 'var(--text-secondary)',
+              }}
+            >
+              <ArrowUpRight className="h-4 w-4" />
+              {pt.transferRequested
+                ? '已递交正式离队申请'
+                : pt.justifiedTransferUnlocked
+                  ? '正当理由申请离队（已解锁）'
+                  : '主动递交转会申请'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* =============== ROW 2: TRANSFER / LOAN / BOSMAN OFFERS =============== */}
+      <div
+        className="rounded-2xl border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="h-4 w-4" style={{ color: 'var(--accent-sky)' }} />
+            <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+              收到的转会 / 租借 / 博斯曼报价（{pendingOffers.length}）
+            </h3>
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            <span
+              className="rounded-full px-2.5 py-0.5 font-bold"
+              style={{
+                backgroundColor: summerOpen || winterOpen ? 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)' : 'var(--bg-elevated)',
+                color: summerOpen || winterOpen ? 'var(--accent-emerald)' : 'var(--text-muted)',
+              }}
+            >
+              {summerOpen ? '夏窗开启 (W1–9)' : winterOpen ? '冬窗开启 (W27–30)' : '转会窗关闭中'}
+            </span>
+            {bosmanOpen && (
+              <span
+                className="rounded-full px-2.5 py-0.5 font-bold"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--accent-gold) 18%, transparent)',
+                  color: 'var(--accent-gold)',
+                }}
+              >
+                博斯曼自由接触期
+              </span>
+            )}
+          </div>
+        </div>
+
+        {pendingOffers.length === 0 ? (
+          <div
+            className="rounded-xl border border-dashed py-10 px-4 text-center text-xs space-y-1"
+            style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+          >
+            <p className="font-bold" style={{ color: 'var(--text-secondary)' }}>当前暂无俱乐部正式报价</p>
+            <p>夏窗（W1–W9）、冬窗（W27–W30）以及合同末年博斯曼窗口期，高光表现与优质经纪人将为你吸引更多豪门橄榄枝。</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {pendingOffers.map((offer) => {
+              const badge = renderOfferTypeBadge(offer);
+              const expanded = expandedOfferId === offer.id;
+              const compIdx = selectedCompetitorIdx[offer.id] ?? 0;
+              const activeComp = offer.competitors[compIdx] ?? offer.competitors[0] ?? null;
+              const offerTax = COUNTRIES_MAP[offer.countryCode]?.taxRate ?? offer.initialTerms.taxRate;
+
+              return (
+                <div
+                  key={offer.id}
+                  className="rounded-2xl border p-4 space-y-3 flex flex-col"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: offer.summonedByMentorName
+                      ? 'color-mix(in srgb, var(--accent-gold) 52%, transparent)'
+                      : 'var(--border-subtle)',
+                  }}
+                >
+                  {/* Top Title */}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                        <span
+                          className="rounded px-2 py-0.5 text-[10px] font-bold"
+                          style={{
+                            color: badge.color,
+                            backgroundColor: `color-mix(in srgb, ${badge.color} 15%, transparent)`,
+                          }}
+                        >
+                          {badge.label}
+                        </span>
+                        <span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
+                          {offer.continentalQualification === 'NONE' ? '无欧战' : offer.continentalQualification}
+                        </span>
+                        <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          截止 W{offer.expiresWeek}
+                        </span>
+                      </div>
+                      <h4 className="text-base font-black" style={{ color: 'var(--text-primary)' }}>
+                        {offer.clubName}
+                      </h4>
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {offer.leagueName} · {COUNTRIES_MAP[offer.countryCode]?.name ?? offer.countryCode} · 财政{offer.clubFinancialHealth}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        {offer.type === 'bosman' ? '免签转会费' : offer.type === 'loan' ? '买断费参考' : '转会费'}
+                      </div>
+                      <div className="text-sm font-black tabular-nums" style={{ color: badge.color }}>
+                        {offer.type === 'bosman'
+                          ? '€0 (免签)'
+                          : offer.type === 'loan'
+                            ? offer.loanBuyFee && offer.loanBuyFee > 0
+                              ? formatMoney(offer.loanBuyFee)
+                              : '无买断'
+                            : formatMoney(offer.transferFee)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mentor Summon Golden Badge */}
+                  {offer.summonedByMentorName && (
+                    <div
+                      className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold"
+                      style={{
+                        color: 'var(--accent-gold)',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, var(--bg-surface))',
+                        borderColor: 'color-mix(in srgb, var(--accent-gold) 45%, transparent)',
+                      }}
+                    >
+                      <PhoneCall className="h-3.5 w-3.5 shrink-0" />
+                      <span>恩师「{offer.summonedByMentorName}」亲自致电召唤你重聚！</span>
+                    </div>
+                  )}
+
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {offer.reasonText}
+                  </p>
+
+                  {/* Metrics Grid */}
+                  <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+                    <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                      <div style={{ color: 'var(--text-muted)' }}>战术契合</div>
+                      <div className="font-black tabular-nums mt-0.5" style={{ color: 'var(--accent-emerald)' }}>
+                        {offer.tacticalFitScore} / 100
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                      <div style={{ color: 'var(--text-muted)' }}>预期出场</div>
+                      <div className="font-bold truncate mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                        {offer.expectedPlayingTimeLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                      <div style={{ color: 'var(--text-muted)' }}>首轮税前/税后</div>
+                      <div className="font-bold tabular-nums mt-0.5" style={{ color: 'var(--accent-gold)' }}>
+                        {formatMoney(offer.initialTerms.weeklyWageGross)} / {formatMoney(computeNetWage(offer.initialTerms.weeklyWageGross, offerTax))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Expandable Dual-Layer Competitor Radar Comparison */}
+                  {activeComp && (
+                    <div className="rounded-xl border overflow-hidden" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedOfferId(expanded ? null : offer.id)}
+                        className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold cursor-pointer"
+                        style={{ color: 'var(--accent-sky)' }}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Users className="h-3.5 w-3.5" />
+                          对比目标队同位置竞争者（{offer.competitors.length} 人）
+                        </span>
+                        {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                      </button>
+
+                      {expanded && (
+                        <div className="border-t p-3 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                          {offer.competitors.length > 1 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {offer.competitors.map((comp, ci) => (
+                                <button
+                                  key={`${comp.name}-${ci}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedCompetitorIdx((prev) => ({ ...prev, [offer.id]: ci }))
+                                  }
+                                  className="rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer"
+                                  style={{
+                                    backgroundColor: ci === compIdx ? 'color-mix(in srgb, var(--accent-amber) 18%, transparent)' : 'var(--bg-elevated)',
+                                    borderColor: ci === compIdx ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                                    color: ci === compIdx ? 'var(--accent-amber)' : 'var(--text-secondary)',
+                                  }}
+                                >
+                                  {comp.name}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+                            <div>
+                              <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                                {activeComp.name}
+                              </span>
+                              <span className="ml-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                {activeComp.age}岁 · {activeComp.role}
+                              </span>
+                            </div>
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                              style={{
+                                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 16%, transparent)',
+                                color: 'var(--accent-amber)',
+                              }}
+                            >
+                              球探迷雾评估：{activeComp.ovrEstimate}
+                            </span>
+                          </div>
+
+                          <RadarChart
+                            attributes={player.attributes}
+                            position={player.position}
+                            label={player.name}
+                            compareAttributes={activeComp.radar}
+                            compareLabel={activeComp.name}
+                            size={220}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Buttons */}
+                  <div className="mt-auto flex gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(activeNeg)}
+                      onClick={() => startOfferNegotiation(offer.id)}
+                      className="flex-1 rounded-xl px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                    >
+                      进入谈判桌
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => declineOffer(offer.id)}
+                      className="rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      婉拒
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* =============== ROW 3: PERSONAL FINANCES & LIFESTYLE RATCHET =============== */}
+      <div
+        className="rounded-2xl border p-5 space-y-5"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wallet className="h-4 w-4" style={{ color: 'var(--accent-gold)' }} />
+            <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+              个人财务、私人团队与生活方式棘轮
+            </h3>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold tabular-nums" style={{ color: 'var(--accent-sky)' }}>
+            社媒粉丝：{formatFollowers(fin.socialFollowers)}
+          </span>
+        </div>
+
+        {/* Summary KPIs */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>当前账户余额</div>
+            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: fin.balance >= 0 ? 'var(--accent-gold)' : 'var(--accent-crimson)' }}>
+              {formatMoney(fin.balance)}
+            </div>
+          </div>
+          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>生涯总净收入</div>
+            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+              {formatMoney(fin.careerEarningsNet)}
+            </div>
+          </div>
+          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--accent-amber)' }}>
+              <Lock className="h-3 w-3" />
+              棘轮锁定最低周开销
+            </div>
+            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: 'var(--accent-amber)' }}>
+              {formatMoney(fin.ratchetFloorWeeklyExpense)} / 周
+            </div>
+          </div>
+          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>本周预计净现金流</div>
+            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: weeklyNetFlow >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+              {weeklyNetFlow >= 0 ? `+${formatMoney(weeklyNetFlow)}` : formatMoney(weeklyNetFlow)}
+            </div>
+          </div>
+        </div>
+
+        {/* Weekly Breakdown Bar */}
+        <div
+          className="rounded-xl border p-3.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs tabular-nums"
+          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+        >
+          <span className="inline-flex items-center gap-1 font-bold" style={{ color: 'var(--text-secondary)' }}>
+            <Coins className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
+            本周收支明细：
+          </span>
+          <span style={{ color: 'var(--accent-emerald)' }}>+ 税后周薪 {formatMoney(contract.weeklyWageNet)}</span>
+          <span style={{ color: 'var(--accent-sky)' }}>+ 商业代言 {formatMoney(fin.weeklySponsorshipIncome)}</span>
+          <span style={{ color: 'var(--accent-amber)' }}>- 私人团队 {formatMoney(staffWeeklyTotal)}</span>
+          <span style={{ color: 'var(--accent-crimson)' }}>- 生活开销 {formatMoney(fin.weeklyExpense)}</span>
+        </div>
+
+        {/* 4 Lifestyle Cards */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold" style={{ color: 'var(--text-secondary)' }}>生活消费档位切换</span>
+            <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--accent-amber)' }}>
+              <AlertTriangle className="h-3.5 w-3.5" />
+              注意：受生活方式棘轮影响，主动降档将承受士气打击，且最低开销不会低于锁定底线
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {LIFESTYLE_ORDER.map((tier) => {
+              const meta = LIFESTYLE_META[tier];
+              const isCurrent = fin.lifestyleTier === tier;
+              const isDowngrade = meta.rank < LIFESTYLE_META[fin.lifestyleTier].rank;
+              return (
+                <button
+                  key={tier}
+                  type="button"
+                  disabled={isCurrent}
+                  onClick={() => setLifestyle(tier)}
+                  className="text-left rounded-xl border p-3.5 space-y-1.5 transition-all cursor-pointer disabled:cursor-default"
+                  style={{
+                    backgroundColor: isCurrent
+                      ? 'color-mix(in srgb, var(--accent-gold) 14%, var(--bg-elevated))'
+                      : 'var(--bg-elevated)',
+                    borderColor: isCurrent
+                      ? 'var(--accent-gold)'
+                      : 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-black" style={{ color: isCurrent ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+                      {meta.label}
+                    </span>
+                    {isCurrent ? (
+                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-gold)' }}>当前档位</span>
+                    ) : isDowngrade ? (
+                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-crimson)' }}>降档扣士气</span>
+                    ) : (
+                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-emerald)' }}>升级消费</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                    {LIFESTYLE_DESC[tier]}
+                  </p>
+                  <div className="pt-1 text-[10px] font-semibold tabular-nums flex flex-wrap gap-x-2" style={{ color: 'var(--text-muted)' }}>
+                    <span>涨粉 ×{meta.followerMult}</span>
+                    <span>代言 ×{meta.sponsorMult}</span>
+                    <span>底线 ≥{formatMoney(meta.minWeeklyFloor)}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Private Staff Quick Upgrades */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          {STAFF_META.map((st) => {
+            const lvl = fin.privateStaff[st.field];
+            const isMax = lvl >= 3;
+            const nextCost = lvl === 3 ? 0 : PRIVATE_STAFF_UPGRADE_COSTS[st.type][lvl];
+            const curFee = PRIVATE_STAFF_WEEKLY_FEES[st.type][lvl];
+            return (
+              <div
+                key={st.type}
+                className="rounded-xl border p-3.5 flex flex-col justify-between gap-2.5"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs sm:text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                      <Banknote className="h-3.5 w-3.5" style={{ color: 'var(--accent-emerald)' }} />
+                      {st.label}
+                    </span>
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-black tabular-nums" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)' }}>
+                      Lv.{lvl} / 3
+                    </span>
+                  </div>
+                  <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{st.desc}</p>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    周薪维护：{formatMoney(curFee)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isMax || fin.balance < nextCost}
+                    onClick={() => upgradeStaff(st.type)}
+                    className="rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                  >
+                    {isMax ? '已满级' : `升级 ${formatMoney(nextCost)}`}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ContractTransferTab;

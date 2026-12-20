@@ -1,0 +1,760 @@
+import React, { useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Database,
+  Download,
+  FileJson,
+  FolderOpen,
+  Globe,
+  HardDrive,
+  Save,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { formatSeasonLabel } from '../../engine/constants';
+import { useGameStore } from '../../store/useGameStore';
+
+export interface SaveLoadModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+type ModalTab = 'slots' | 'json' | 'packs';
+
+const SAMPLE_PACK_JSON = `{
+  "packName": "示例自定义数据包",
+  "packVersion": "1.0.0",
+  "author": "Player",
+  "description": "修改俱乐部声望或新增传奇主帅示例",
+  "clubs": [
+    { "id": "eng_arsenal", "reputation": 93, "stadiumName": "新酋长球场" }
+  ]
+}`;
+
+const MODE_LABELS: Record<string, string> = {
+  modern: '现代',
+  historical: '历史',
+  tutorial: '新手',
+  seed: '种子',
+};
+
+export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) => {
+  const game = useGameStore((s) => s.game);
+  const saveSlots = useGameStore((s) => s.saveSlots);
+  const customPacks = useGameStore((s) => s.customPacks);
+  const saveNow = useGameStore((s) => s.saveNow);
+  const loadSave = useGameStore((s) => s.loadSave);
+  const deleteSave = useGameStore((s) => s.deleteSave);
+  const exportCurrentSaveJson = useGameStore((s) => s.exportCurrentSaveJson);
+  const importSaveJson = useGameStore((s) => s.importSaveJson);
+  const importCustomPackJson = useGameStore((s) => s.importCustomPackJson);
+  const removeCustomPack = useGameStore((s) => s.removeCustomPack);
+  const pushToast = useGameStore((s) => s.pushToast);
+
+  const [tab, setTab] = useState<ModalTab>('slots');
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmPackDeleteId, setConfirmPackDeleteId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const [importText, setImportText] = useState('');
+  const [importStatus, setImportStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const saveFileRef = useRef<HTMLInputElement | null>(null);
+
+  const [packText, setPackText] = useState('');
+  const [packStatus, setPackStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showSample, setShowSample] = useState(false);
+  const packFileRef = useRef<HTMLInputElement | null>(null);
+
+  if (!open) return null;
+
+  const copyText = async (text: string, key: string, successMsg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      pushToast(successMsg, 'success');
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    } catch {
+      pushToast('剪贴板写入受限，请手动复制文本。', 'warning');
+    }
+  };
+
+  const handleSaveNow = async () => {
+    if (!game || saving) return;
+    setSaving(true);
+    try {
+      await saveNow();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLoad = async (saveId: string) => {
+    const ok = await loadSave(saveId);
+    if (ok) onClose();
+  };
+
+  const handleDownloadJson = () => {
+    const json = exportCurrentSaveJson();
+    if (!json || !game) {
+      pushToast('当前无进行中存档可导出。', 'warning');
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pitchside_${game.player.name}_${game.season}_W${game.week}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast('已生成 JSON 存档下载文件。', 'success');
+  };
+
+  const handleCopyJson = () => {
+    const json = exportCurrentSaveJson();
+    if (!json) {
+      pushToast('当前无进行中存档可复制。', 'warning');
+      return;
+    }
+    void copyText(json, 'json', '已复制完整存档 JSON 至剪贴板。');
+  };
+
+  const handleImportSave = async () => {
+    if (!importText.trim()) {
+      setImportStatus({ ok: false, msg: '请先粘贴存档 JSON 或选择文件。' });
+      return;
+    }
+    const res = await importSaveJson(importText);
+    setImportStatus({ ok: res.ok, msg: res.message });
+    if (res.ok) {
+      setImportText('');
+      onClose();
+    }
+  };
+
+  const handleSaveFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImportText(reader.result);
+        setImportStatus({ ok: true, msg: `已读取文件「${file.name}」，点击导入即可载入。` });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleImportPack = async () => {
+    if (!packText.trim()) {
+      setPackStatus({ ok: false, msg: '请先粘贴自定义世界数据包 JSON。' });
+      return;
+    }
+    const res = await importCustomPackJson(packText);
+    setPackStatus({ ok: res.ok, msg: res.message });
+    if (res.ok) {
+      setPackText('');
+    }
+  };
+
+  const handlePackFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPackText(reader.result);
+        setPackStatus({ ok: true, msg: `已读取补丁文件「${file.name}」，点击校验导入。` });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      style={{ backgroundColor: 'rgba(4, 10, 7, 0.78)', backdropFilter: 'blur(8px)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="存档与世界数据包管理"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="relative my-auto flex w-full max-w-2xl max-h-[88vh] flex-col overflow-hidden rounded-2xl border shadow-2xl"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-strong)',
+        }}
+      >
+        {/* Header */}
+        <div
+          className="flex items-center justify-between border-b px-5 py-4"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+        >
+          <div className="flex items-center gap-2.5">
+            <span
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border"
+              style={{
+                color: 'var(--accent-emerald)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-emerald) 32%, transparent)',
+              }}
+            >
+              <Database className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
+                存档与数据中心
+              </h2>
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                本地 IndexedDB 持久化 · JSON 跨设备迁移 · 世界数据包扩展
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 transition-colors cursor-pointer"
+            style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-surface)' }}
+            aria-label="关闭弹窗"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Tab Bar */}
+        <div
+          className="flex border-b px-3 sm:px-5 gap-1 overflow-x-auto"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+        >
+          {[
+            { id: 'slots' as const, label: '本地存档槽', icon: HardDrive, count: saveSlots.length },
+            { id: 'json' as const, label: 'JSON 导出/导入与种子码', icon: FileJson },
+            { id: 'packs' as const, label: '自定义世界数据包', icon: Globe, count: customPacks.length },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className="inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-3 text-xs font-semibold transition-colors cursor-pointer"
+                style={{
+                  borderColor: active ? 'var(--accent-emerald)' : 'transparent',
+                  color: active ? 'var(--accent-emerald)' : 'var(--text-secondary)',
+                }}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{item.label}</span>
+                {typeof item.count === 'number' && (
+                  <span
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
+                    style={{
+                      backgroundColor: active
+                        ? 'color-mix(in srgb, var(--accent-emerald) 18%, transparent)'
+                        : 'var(--bg-elevated)',
+                      color: active ? 'var(--accent-emerald)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Content */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {tab === 'slots' && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  {game ? (
+                    <span>
+                      当前进行中：
+                      <strong className="ml-1" style={{ color: 'var(--text-primary)' }}>
+                        {game.player.name}
+                      </strong>{' '}
+                      · {formatSeasonLabel(game.season)} W{game.week}
+                    </span>
+                  ) : (
+                    <span>当前位于标题页，可从下方读取历史生涯存档。</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={!game || saving}
+                  onClick={() => void handleSaveNow()}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-opacity disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  style={{
+                    backgroundColor: 'var(--accent-emerald)',
+                    color: '#06150e',
+                  }}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{saving ? '保存中...' : '立即保存当前进度'}</span>
+                </button>
+              </div>
+
+              {saveSlots.length === 0 ? (
+                <div
+                  className="rounded-xl border border-dashed py-12 text-center text-xs"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                >
+                  暂无本地存档槽位。开启新职业生涯后会自动在此持久化记录。
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {saveSlots.map((slot) => {
+                    const isCurrent = game?.saveId === slot.saveId;
+                    const confirmingDel = confirmDeleteId === slot.saveId;
+                    const updatedStr = new Date(slot.lastUpdatedAt).toLocaleString('zh-CN', {
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    return (
+                      <div
+                        key={slot.saveId}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors"
+                        style={{
+                          backgroundColor: isCurrent
+                            ? 'color-mix(in srgb, var(--accent-emerald) 7%, var(--bg-elevated))'
+                            : 'var(--bg-elevated)',
+                          borderColor: isCurrent
+                            ? 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)'
+                            : 'var(--border-subtle)',
+                        }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 mb-1">
+                            <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                              {slot.playerName}
+                            </span>
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
+                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)', border: '1px solid var(--border-subtle)' }}
+                            >
+                              {slot.position} · {slot.ovr}
+                            </span>
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                            >
+                              {MODE_LABELS[slot.mode] ?? slot.mode}
+                            </span>
+                            {slot.retired && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                style={{
+                                  backgroundColor: 'color-mix(in srgb, var(--accent-gold) 18%, transparent)',
+                                  color: 'var(--accent-gold)',
+                                }}
+                              >
+                                已退役
+                              </span>
+                            )}
+                            {isCurrent && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                style={{
+                                  backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 18%, transparent)',
+                                  color: 'var(--accent-emerald)',
+                                }}
+                              >
+                                当前载入
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                            <span>{slot.clubName}</span>
+                            <span>{slot.age} 岁</span>
+                            <span>{formatSeasonLabel(slot.season)} W{slot.week}</span>
+                            <span>Seed: {slot.seed}</span>
+                            <span>更新 {updatedStr}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleLoad(slot.saveId)}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                            style={{
+                              borderColor: 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)',
+                              color: 'var(--accent-emerald)',
+                              backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
+                            }}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            读取
+                          </button>
+
+                          {confirmingDel ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void deleteSave(slot.saveId);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="rounded-lg px-2 py-1.5 text-[11px] font-bold cursor-pointer"
+                                style={{ backgroundColor: 'var(--accent-crimson)', color: '#fff' }}
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="rounded-lg px-2 py-1.5 text-[11px] cursor-pointer"
+                                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted)' }}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(slot.saveId)}
+                              className="rounded-lg border p-1.5 transition-colors cursor-pointer"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-muted)',
+                                backgroundColor: 'var(--bg-surface)',
+                              }}
+                              aria-label={`删除 ${slot.playerName} 的存档`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'json' && (
+            <div className="space-y-4">
+              {/* Seed & Export */}
+              <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  本局种子码与存档导出
+                </div>
+                {game ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                      <div className="text-xs">
+                        <span style={{ color: 'var(--text-muted)' }}>World Seed：</span>
+                        <code className="ml-1 font-mono font-bold" style={{ color: 'var(--accent-gold)' }}>
+                          {game.seed}
+                        </code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(game.seed, 'seed', '已复制本局种子码！')}
+                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+                      >
+                        {copiedKey === 'seed' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        {copiedKey === 'seed' ? '已复制' : '复制种子'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadJson}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer"
+                        style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        一键下载 .json 存档
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyJson}
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                        style={{
+                          borderColor: 'var(--border-strong)',
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {copiedKey === 'json' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedKey === 'json' ? '已复制 JSON' : '复制 JSON 文本'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    当前无进行中存档，载入存档后可导出 JSON 或复制种子码。
+                  </p>
+                )}
+              </div>
+
+              {/* Import */}
+              <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                    导入 JSON 存档
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => saveFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <Upload className="h-3 w-3" />
+                    上传 .json 文件
+                  </button>
+                  <input
+                    ref={saveFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleSaveFileUpload}
+                    className="hidden"
+                  />
+                </div>
+                <textarea
+                  rows={5}
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder="在此粘贴导出的 pitchside-save JSON 内容..."
+                  className="w-full rounded-lg border p-3 font-mono text-xs outline-none focus:ring-1"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                {importStatus && (
+                  <p
+                    className="text-xs font-medium"
+                    style={{ color: importStatus.ok ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                  >
+                    {importStatus.msg}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleImportSave()}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-sky)', color: '#04131c' }}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  校验并导入存档
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'packs' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                      导入自定义世界数据包
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      支持覆盖俱乐部/联赛/主帅补丁，需包含 packName 与 packVersion。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowSample((v) => !v)}
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {showSample ? '隐藏格式示例' : '查看示例'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => packFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border-strong)',
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Upload className="h-3 w-3" />
+                      上传文件
+                    </button>
+                    <input
+                      ref={packFileRef}
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handlePackFileUpload}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+
+                {showSample && (
+                  <pre
+                    className="overflow-x-auto rounded-lg border p-3 text-[11px] font-mono leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {SAMPLE_PACK_JSON}
+                  </pre>
+                )}
+
+                <textarea
+                  rows={5}
+                  value={packText}
+                  onChange={(e) => setPackText(e.target.value)}
+                  placeholder='粘贴自定义数据包 JSON（包含 "packName"、"packVersion" 及 clubs/managers/leagues 补丁）...'
+                  className="w-full rounded-lg border p-3 font-mono text-xs outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                {packStatus && (
+                  <p
+                    className="text-xs font-medium"
+                    style={{ color: packStatus.ok ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                  >
+                    {packStatus.msg}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleImportPack()}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  校验并安装数据包
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                  已安装数据包 ({customPacks.length})
+                </div>
+                {customPacks.length === 0 ? (
+                  <div
+                    className="rounded-xl border border-dashed py-8 text-center text-xs"
+                    style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                  >
+                    尚未安装任何自定义数据包。
+                  </div>
+                ) : (
+                  customPacks.map((pack) => {
+                    const confirming = confirmPackDeleteId === pack.id;
+                    return (
+                      <div
+                        key={pack.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 mb-1">
+                            <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                              {pack.packName}
+                            </span>
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-mono font-bold"
+                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-sky)' }}
+                            >
+                              v{pack.packVersion}
+                            </span>
+                            {pack.author && (
+                              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                by {pack.author}
+                              </span>
+                            )}
+                          </div>
+                          {pack.description && (
+                            <p className="text-xs mb-1" style={{ color: 'var(--text-secondary)' }}>
+                              {pack.description}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap gap-3 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                            <span>俱乐部补丁：{pack.clubs?.length ?? 0}</span>
+                            <span>主帅补丁：{pack.managers?.length ?? 0}</span>
+                            <span>联赛补丁：{pack.leagues?.length ?? 0}</span>
+                          </div>
+                        </div>
+
+                        {confirming ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void removeCustomPack(pack.id);
+                                setConfirmPackDeleteId(null);
+                              }}
+                              className="rounded-lg px-2 py-1.5 text-[11px] font-bold cursor-pointer"
+                              style={{ backgroundColor: 'var(--accent-crimson)', color: '#fff' }}
+                            >
+                              确认移除
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmPackDeleteId(null)}
+                              className="rounded-lg px-2 py-1.5 text-[11px] cursor-pointer"
+                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted)' }}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmPackDeleteId(pack.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-muted)',
+                              backgroundColor: 'var(--bg-surface)',
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            删除
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default SaveLoadModal;

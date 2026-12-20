@@ -1,0 +1,596 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  Award,
+  BookOpen,
+  Briefcase,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  EyeOff,
+  Globe2,
+  Home,
+  Moon,
+  Save,
+  Sun,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  formatSeasonLabel,
+  isSummerWindow,
+  isWinterWindow,
+  weekToCalendarLabel,
+} from '../../engine/constants';
+import { COUNTRIES_MAP } from '../../data/countries';
+import { useGameStore, type ActiveTab } from '../../store/useGameStore';
+import { LeftDossier } from './LeftDossier';
+import { StealthTableView, type StealthPendingAction } from '../common/StealthTableView';
+
+import { ScheduleMatchTab } from '../tabs/ScheduleMatchTab';
+import { TrainingMedicalTab } from '../tabs/TrainingMedicalTab';
+import { ContractTransferTab } from '../tabs/ContractTransferTab';
+import { LockerRoomTab } from '../tabs/LockerRoomTab';
+import { WorldFootballTab } from '../tabs/WorldFootballTab';
+import { CareerArchiveTab } from '../tabs/CareerArchiveTab';
+import { EventDecisionModal } from '../modals/EventDecisionModal';
+import { SeasonSummaryModal } from '../modals/SeasonSummaryModal';
+import { SaveLoadModal } from '../modals/SaveLoadModal';
+
+type WorkbenchTabId = 'schedule' | 'training' | 'contract' | 'locker' | 'world' | 'archive';
+
+const TAB_ITEMS: {
+  id: WorkbenchTabId;
+  storeTab: ActiveTab;
+  label: string;
+  shortLabel: string;
+  icon: React.FC<{ className?: string }>;
+}[] = [
+  { id: 'schedule', storeTab: 'hub', label: '日程与比赛', shortLabel: '日程', icon: Calendar },
+  { id: 'training', storeTab: 'training', label: '训练与医疗', shortLabel: '训练', icon: Activity },
+  { id: 'contract', storeTab: 'contract', label: '合同与转会', shortLabel: '转会', icon: Briefcase },
+  { id: 'locker', storeTab: 'locker', label: '更衣室与人脉', shortLabel: '更衣室', icon: Users },
+  { id: 'world', storeTab: 'world', label: '世界足坛', shortLabel: '足坛', icon: Globe2 },
+  { id: 'archive', storeTab: 'archive', label: '生涯档案', shortLabel: '档案', icon: Award },
+];
+
+function mapStoreTabToWorkbench(tab: ActiveTab): WorkbenchTabId {
+  if (tab === 'hub' || tab === 'match') return 'schedule';
+  if (tab === 'training') return 'training';
+  if (tab === 'contract') return 'contract';
+  if (tab === 'locker' || tab === 'news') return 'locker';
+  if (tab === 'world') return 'world';
+  return 'archive';
+}
+
+const TUTORIAL_TIPS = [
+  '欢迎来到教学局！先在「训练与医疗」确认训练强度，留意 ACWR 维持在 0.8–1.3 科学甜区。',
+  '点击「日程与比赛」里的智能推进，遇到关键比赛或转会报价时系统会自动为你停下。',
+  '在关键战的文字解说中，根据定性把握徽章（如十拿九稳/五五开）做出战术抉择。',
+  '前往「合同与转会」可查看报价、与俱乐部讨价还价，或管理你的私教团队与生活方式。',
+  '想在工位低调游玩？点击顶栏「摸鱼模式」即可一键切换为极简电子表格界面！',
+];
+
+export const AppShell: React.FC = () => {
+  const {
+    game,
+    activeTab,
+    theme,
+    toasts,
+    lastAdvanceNotice,
+    setTheme,
+    toggleStealthMode,
+    setActiveTab,
+    returnToTitle,
+    pushToast,
+    dismissToast,
+    clearAdvanceNotice,
+    advanceWeek,
+    smartAdvanceWeeks,
+    updateTrainingPlan,
+  } = useGameStore();
+
+  const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [mobileDossierOpen, setMobileDossierOpen] = useState(false);
+  const [seedCopied, setSeedCopied] = useState(false);
+  const [tutorialDismissed, setTutorialDismissed] = useState(false);
+
+  const currentTab = mapStoreTabToWorkbench(activeTab);
+
+  const upcomingFixtures = useMemo(() => {
+    if (!game) return [];
+    return game.fixtures.filter((f) => !f.played).slice(0, 8);
+  }, [game]);
+
+  const recentNews = useMemo(() => {
+    if (!game) return [];
+    return game.news.slice(0, 8);
+  }, [game]);
+
+  if (!game) return null;
+
+  const { player, world, season, week } = game;
+  const club = world.clubs[player.clubId];
+  const league = club ? world.leagues[club.leagueId] : undefined;
+  const country = COUNTRIES_MAP[player.nationality];
+  const seasonLabel = formatSeasonLabel(season);
+  const calendarLabel = weekToCalendarLabel(season, week);
+  const summerOpen = isSummerWindow(week);
+  const winterOpen = isWinterWindow(week);
+  const windowLabel = summerOpen ? '夏窗开启' : winterOpen ? '冬窗开启' : '转会窗关闭';
+  const windowOpen = summerOpen || winterOpen;
+
+  const hasLiveMatch = game.activeLiveMatch !== null;
+  const hasInjuryOrDangerAcwr =
+    player.medical.activeInjury !== null || player.medical.acwr > 1.5;
+  const offersCount = game.pendingOffers.length;
+  const hasNegotiation = game.activeNegotiation !== null;
+  const hasPendingEvent = game.pendingEvent !== null;
+  const hasSeasonSummary = game.pendingSeasonSummary !== null;
+
+  const canAdvance =
+    !hasLiveMatch && !hasPendingEvent && !hasSeasonSummary && !player.retired;
+
+  const handleCopySeed = async () => {
+    try {
+      await navigator.clipboard.writeText(game.seed);
+      setSeedCopied(true);
+      pushToast(`种子码 ${game.seed} 已复制到剪贴板`, 'success');
+      setTimeout(() => setSeedCopied(false), 1800);
+    } catch {
+      pushToast(`当前种子码：${game.seed}`, 'info');
+    }
+  };
+
+  const renderToastStack = () => (
+    <div
+      className="fixed bottom-20 lg:bottom-5 right-4 z-[60] flex flex-col gap-2 w-[min(340px,calc(100vw-2rem))] pointer-events-none"
+      aria-live="polite"
+    >
+      {toasts.map((t) => {
+        const accent =
+          t.tone === 'success'
+            ? 'var(--accent-emerald)'
+            : t.tone === 'warning'
+              ? 'var(--accent-amber)'
+              : t.tone === 'danger'
+                ? 'var(--accent-crimson)'
+                : 'var(--accent-sky)';
+        return (
+          <div
+            key={t.id}
+            className="pointer-events-auto rounded-xl border px-3.5 py-2.5 shadow-lg backdrop-blur-sm flex items-start justify-between gap-2 text-xs leading-snug"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: `color-mix(in srgb, ${accent} 45%, var(--border-strong))`,
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <span
+                className="w-2 h-2 rounded-full shrink-0 mt-1"
+                style={{ backgroundColor: accent }}
+              />
+              <span>{t.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => dismissToast(t.id)}
+              aria-label="关闭通知"
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderGlobalModals = () => (
+    <>
+      <EventDecisionModal />
+      <SeasonSummaryModal />
+      <SaveLoadModal open={saveModalOpen} onClose={() => setSaveModalOpen(false)} />
+    </>
+  );
+
+  // ==================== STEALTH (BOSS-KEY) MODE ====================
+  if (theme === 'stealth') {
+    const pendingActions: StealthPendingAction[] = [];
+    if (hasLiveMatch) {
+      pendingActions.push({
+        id: 'live_match',
+        label: '处理关键比赛记录',
+        detail: `${game.activeLiveMatch!.fixture.opponentName}（${game.activeLiveMatch!.minute}'）`,
+        onTrigger: () => {
+          toggleStealthMode();
+          setActiveTab('match');
+        },
+      });
+    }
+    if (hasPendingEvent) {
+      pendingActions.push({
+        id: 'pending_event',
+        label: '响应待办事项',
+        detail: game.pendingEvent!.title,
+        onTrigger: () => {
+          // EventDecisionModal is mounted below and remains interactive
+        },
+      });
+    }
+    if (offersCount > 0 || hasNegotiation) {
+      pendingActions.push({
+        id: 'offers',
+        label: hasNegotiation ? '继续进行中谈判' : `查看 ${offersCount} 条新报价`,
+        detail: '需退出极简视图以进行可视化谈判',
+        onTrigger: () => {
+          toggleStealthMode();
+          setActiveTab('contract');
+        },
+      });
+    }
+
+    return (
+      <>
+        <StealthTableView
+          season={season}
+          week={week}
+          playerName={player.name}
+          nationalityLabel={country?.name ?? player.nationality}
+          position={player.position}
+          age={player.age}
+          ovr={player.ovr}
+          morale={player.morale}
+          reputation={player.reputation}
+          marketValue={player.marketValue}
+          clubName={club?.name ?? player.clubId}
+          leagueName={league?.name ?? ''}
+          potentialLabel={player.scoutReport.perceivedPotentialLabel}
+          scoutAccuracy={player.scoutReport.accuracyLevel}
+          medical={player.medical}
+          trainingFocus={player.trainingFocus}
+          trainingIntensity={player.trainingIntensity}
+          contract={player.contract}
+          financeBalance={player.finance.balance}
+          weeklyExpense={player.finance.weeklyExpense}
+          pendingOffersCount={offersCount}
+          upcomingFixtures={upcomingFixtures}
+          recentNews={recentNews}
+          seasonStatsSummary={{
+            appearances: player.currentSeasonStats.appearances,
+            starts: player.currentSeasonStats.starts,
+            goals: player.currentSeasonStats.goals,
+            assists: player.currentSeasonStats.assists,
+            avgRating: player.currentSeasonStats.avgRating,
+          }}
+          pendingActions={pendingActions}
+          canAdvance={canAdvance}
+          onAdvanceWeek={advanceWeek}
+          onSmartAdvance={() => smartAdvanceWeeks(16)}
+          onChangeTrainingFocus={(f) => updateTrainingPlan(f, player.trainingIntensity)}
+          onChangeTrainingIntensity={(i) => updateTrainingPlan(player.trainingFocus, i)}
+          onExitStealth={toggleStealthMode}
+          onSave={() => setSaveModalOpen(true)}
+        >
+          {lastAdvanceNotice && (
+            <div className="text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 flex items-center justify-between gap-2">
+              <span className="truncate">
+                最近推进 {lastAdvanceNotice.weeksAdvanced} 周：
+                {lastAdvanceNotice.messages[lastAdvanceNotice.messages.length - 1] ?? '已完成'}
+              </span>
+              <button
+                type="button"
+                onClick={clearAdvanceNotice}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                关闭
+              </button>
+            </div>
+          )}
+        </StealthTableView>
+        {renderGlobalModals()}
+        {renderToastStack()}
+      </>
+    );
+  }
+
+  // ==================== STANDARD DARK / LIGHT WORKBENCH ====================
+  const isLight = theme === 'light';
+  const tutorialTip = TUTORIAL_TIPS[Math.min(TUTORIAL_TIPS.length - 1, Math.max(0, game.tutorialStep % TUTORIAL_TIPS.length))];
+
+  return (
+    <div className="min-h-screen pitch-bg flex flex-col">
+      {/* Top Global Toolbar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-canvas)_88%,transparent)] backdrop-blur-md">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+          {/* Left: Title home + Date + Club + Transfer Window */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={returnToTitle}
+              title="返回标题页"
+              className="h-8 px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0"
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">标题页</span>
+            </button>
+
+            <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm">
+              <span className="font-bold text-[var(--text-primary)] tabular-nums whitespace-nowrap">
+                {seasonLabel}
+              </span>
+              <span className="hidden md:inline text-[var(--text-muted)]">·</span>
+              <span className="hidden md:inline text-[var(--text-secondary)] tabular-nums whitespace-nowrap">
+                {calendarLabel}
+              </span>
+              <span className="hidden lg:inline text-[var(--text-muted)]">|</span>
+              <span className="hidden sm:inline font-semibold text-[var(--text-primary)] truncate max-w-[140px]">
+                {club?.shortName ?? club?.name}
+              </span>
+              <span
+                className="px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap border"
+                style={{
+                  color: windowOpen
+                    ? summerOpen
+                      ? 'var(--accent-emerald)'
+                      : 'var(--accent-amber)'
+                    : 'var(--text-muted)',
+                  borderColor: windowOpen
+                    ? summerOpen
+                      ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
+                      : 'color-mix(in srgb, var(--accent-amber) 40%, transparent)'
+                    : 'var(--border-subtle)',
+                  backgroundColor: windowOpen
+                    ? summerOpen
+                      ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
+                      : 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'
+                    : 'var(--bg-surface)',
+                }}
+              >
+                {windowLabel}
+              </span>
+            </div>
+          </div>
+
+          {/* Right: Seed copy, Theme, Stealth, Save */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopySeed()}
+              title="点击复制种子码"
+              className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] items-center gap-1.5 cursor-pointer"
+            >
+              {seedCopied ? (
+                <Check className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              {game.seed}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTheme(isLight ? 'dark' : 'light')}
+              title={isLight ? '切换深色主题' : '切换浅色主题'}
+              className="h-8 px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1 text-xs cursor-pointer"
+            >
+              {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleStealthMode}
+              title="一键切换为纯文本表格摸鱼界面"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">摸鱼模式</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSaveModalOpen(true)}
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
+              <span className="hidden sm:inline">存档</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Tutorial Light Banner */}
+        {game.mode === 'tutorial' && !tutorialDismissed && (
+          <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-sky)_10%,var(--bg-surface))]">
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0 text-[var(--text-primary)]">
+                <BookOpen className="w-3.5 h-3.5 text-[var(--accent-sky)] shrink-0" />
+                <span className="truncate">
+                  <strong className="text-[var(--accent-sky)] mr-1">教学提示：</strong>
+                  {tutorialTip}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTutorialDismissed(true)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Mobile Collapsible Player Dossier Trigger */}
+      <div className="lg:hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setMobileDossierOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="px-2 py-0.5 rounded font-bold text-xs tabular-nums"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)',
+                color: 'var(--accent-emerald)',
+              }}
+            >
+              {player.ovr}
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                {player.name} · {player.position}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
+                {calendarLabel} · 体能 {Math.round(player.medical.condition)}% · ACWR{' '}
+                {player.medical.acwr.toFixed(2)}
+              </div>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)] shrink-0">
+            档案
+            {mobileDossierOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
+
+        {mobileDossierOpen && (
+          <div className="pt-3 pb-1 border-t border-[var(--border-subtle)] mt-2">
+            <LeftDossier compact />
+          </div>
+        )}
+      </div>
+
+      {/* Main Two-Column Desktop Layout */}
+      <div className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 py-4 pb-24 lg:pb-8 flex items-start gap-5">
+        {/* Desktop Sticky Left Dossier */}
+        <div className="hidden lg:block w-[320px] shrink-0 sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1">
+          <LeftDossier />
+        </div>
+
+        {/* Right Main Workbench */}
+        <main className="flex-1 min-w-0 space-y-4">
+          {/* Desktop 6-Tab Navigation Bar */}
+          <nav
+            aria-label="主工作台导航"
+            className="hidden lg:flex items-center gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+          >
+            {TAB_ITEMS.map((tab) => {
+              const Icon = tab.icon;
+              const active = currentTab === tab.id;
+              const badgeCount =
+                tab.id === 'contract' && offersCount > 0 ? offersCount : 0;
+              const alertDot =
+                (tab.id === 'schedule' && hasLiveMatch) ||
+                (tab.id === 'training' && hasInjuryOrDangerAcwr) ||
+                (tab.id === 'contract' && hasNegotiation && offersCount === 0) ||
+                (tab.id === 'locker' && hasPendingEvent);
+              const dotColor =
+                tab.id === 'training'
+                  ? 'var(--accent-crimson)'
+                  : tab.id === 'schedule'
+                    ? 'var(--accent-emerald)'
+                    : 'var(--accent-gold)';
+
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.storeTab)}
+                  className="relative flex-1 h-10 px-3 rounded-xl text-xs xl:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: active
+                      ? 'color-mix(in srgb, var(--accent-emerald) 16%, var(--bg-elevated))'
+                      : 'transparent',
+                    color: active ? 'var(--accent-emerald)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{tab.label}</span>
+                  {badgeCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none tabular-nums bg-[var(--accent-amber)] text-[#1b1203]">
+                      {badgeCount}
+                    </span>
+                  )}
+                  {alertDot && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: dotColor }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Active Tab Content */}
+          <div className="min-w-0">
+            {currentTab === 'schedule' && <ScheduleMatchTab />}
+            {currentTab === 'training' && <TrainingMedicalTab />}
+            {currentTab === 'contract' && <ContractTransferTab />}
+            {currentTab === 'locker' && <LockerRoomTab />}
+            {currentTab === 'world' && <WorldFootballTab />}
+            {currentTab === 'archive' && <CareerArchiveTab />}
+          </div>
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom 6-Tab Bar */}
+      <nav
+        aria-label="移动端底部导航"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-md grid grid-cols-6 h-16 px-1"
+      >
+        {TAB_ITEMS.map((tab) => {
+          const Icon = tab.icon;
+          const active = currentTab === tab.id;
+          const badgeCount =
+            tab.id === 'contract' && offersCount > 0 ? offersCount : 0;
+          const alertDot =
+            (tab.id === 'schedule' && hasLiveMatch) ||
+            (tab.id === 'training' && hasInjuryOrDangerAcwr) ||
+            (tab.id === 'contract' && hasNegotiation && offersCount === 0) ||
+            (tab.id === 'locker' && hasPendingEvent);
+
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.storeTab)}
+              className="relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer"
+              style={{
+                color: active ? 'var(--accent-emerald)' : 'var(--text-muted)',
+              }}
+            >
+              <div className="relative">
+                <Icon className="w-4 h-4" />
+                {badgeCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 px-1 rounded-full text-[9px] font-bold bg-[var(--accent-amber)] text-[#1b1203] tabular-nums">
+                    {badgeCount}
+                  </span>
+                )}
+                {alertDot && (
+                  <span
+                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full"
+                    style={{
+                      backgroundColor:
+                        tab.id === 'training' ? 'var(--accent-crimson)' : 'var(--accent-gold)',
+                    }}
+                  />
+                )}
+              </div>
+              <span className="truncate max-w-full">{tab.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {renderGlobalModals()}
+      {renderToastStack()}
+    </div>
+  );
+};
+
+export default AppShell;
