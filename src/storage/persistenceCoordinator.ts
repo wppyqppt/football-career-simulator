@@ -68,6 +68,7 @@ export interface PersistenceCoordinator {
     allowMemoryOnly?: boolean,
   ) => Promise<DurabilityVerificationResult>;
   getPersistenceSnapshot: (saveId: string) => PersistenceSnapshot;
+  markSlotRetired: (saveId: string) => void;
   clearSlot: (saveId: string) => void;
   resetAll: () => void;
 }
@@ -253,6 +254,17 @@ export function createPersistenceCoordinator(
         }
 
         const receipt = normalizeReceipt(raw, revision);
+        if (receipt.kind === 'failed' && receipt.error.includes('已永久退役')) {
+          retiredSlots.add(slot.saveId);
+          if (slot.pendingRevision === revision) {
+            slot.pendingRevision = Math.max(0, revision - 1);
+          }
+          if (slot.latestState && !slot.latestState.player.retired) {
+            slot.latestState = null;
+          }
+          slot.lastReceipt = receipt;
+          return receipt;
+        }
         applyReceipt(slot, receipt, Boolean(retirementHof));
         return receipt;
       } finally {
@@ -508,6 +520,10 @@ export function createPersistenceCoordinator(
     return toSnapshot(slot ?? createEmptySlot(saveId));
   };
 
+  const markSlotRetired = (saveId: string): void => {
+    retiredSlots.add(saveId);
+  };
+
   const clearSlot = (saveId: string): void => {
     slots.delete(saveId);
     retiredSlots.delete(saveId);
@@ -525,6 +541,7 @@ export function createPersistenceCoordinator(
     enqueueRetirement,
     flushAndVerifyDurability,
     getPersistenceSnapshot,
+    markSlotRetired,
     clearSlot,
     resetAll,
   };
@@ -563,6 +580,9 @@ export const flushAndVerifyDurability = (
 
 export const getPersistenceSnapshot = (saveId: string): PersistenceSnapshot =>
   defaultPersistenceCoordinator.getPersistenceSnapshot(saveId);
+
+export const markPersistenceSlotRetired = (saveId: string): void =>
+  defaultPersistenceCoordinator.markSlotRetired(saveId);
 
 export const clearPersistenceSlot = (saveId: string): void =>
   defaultPersistenceCoordinator.clearSlot(saveId);

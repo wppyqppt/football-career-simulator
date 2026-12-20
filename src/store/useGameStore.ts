@@ -84,6 +84,7 @@ import {
   enqueueSave,
   flushAndVerifyDurability,
   getPersistenceSnapshot,
+  markPersistenceSlotRetired,
   stagePendingSave,
 } from '../storage/persistenceCoordinator';
 
@@ -699,6 +700,10 @@ export const useGameStore = create<GameStoreState>()(
             ];
           });
           return false;
+        }
+
+        if (loaded.player.retired) {
+          markPersistenceSlotRetired(loaded.saveId);
         }
 
         set((s) => {

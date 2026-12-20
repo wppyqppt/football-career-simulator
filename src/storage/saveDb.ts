@@ -111,10 +111,37 @@ export async function saveGameSlot(state: GameState): Promise<SaveReceipt> {
       state: stampedState,
     };
 
+    const RETIRED_OVERWRITE_ERR =
+      '目标存档已永久退役，禁止用未退役旧快照覆盖原槽位（请勾选「作为新存档副本导入」）。';
+
     const db = getDb();
     if (db) {
-      await db.saves.put(record);
+      let rejected = false;
+      await db.transaction('rw', db.saves, async () => {
+        const existing = await db.saves.get(record.saveId);
+        if (
+          existing &&
+          (existing.retired === 1 || existing.state?.player?.retired) &&
+          !stampedState.player.retired
+        ) {
+          rejected = true;
+          return;
+        }
+        await db.saves.put(record);
+      });
+      if (rejected) {
+        return { kind: 'failed', error: RETIRED_OVERWRITE_ERR, revision: 0 };
+      }
       return { kind: 'persistent', savedAt, revision: 0 };
+    }
+
+    const existingMem = memorySaves.get(record.saveId);
+    if (
+      existingMem &&
+      (existingMem.retired === 1 || existingMem.state?.player?.retired) &&
+      !stampedState.player.retired
+    ) {
+      return { kind: 'failed', error: RETIRED_OVERWRITE_ERR, revision: 0 };
     }
     memorySaves.set(record.saveId, record);
     return { kind: 'memory', savedAt, revision: 0 };

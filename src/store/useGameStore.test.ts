@@ -816,4 +816,67 @@ describe('useGameStore Full E2E Integration', () => {
     await store.deleteSave(saveAId);
     await store.deleteSave(saveBId);
   });
+
+  it('#62b cross-session retirement immutability rejects same-ID old snapshot overwrite after coordinator reset while allowing asCopy: true', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-RETIRE-CROSS-62B');
+    const draft = useGameStore.getState().creationDraft!;
+    await store.confirmCreateCareer(draft.generatedProfile!.academyOffers[0].clubId);
+    expect(useGameStore.getState().game).not.toBeNull();
+
+    const activeState = useGameStore.getState().game!;
+    const origSaveId = activeState.saveId;
+    const oldActiveJson = store.exportCurrentSaveJson()!;
+    expect(oldActiveJson).toBeTruthy();
+
+    // Retire the career and wait for persistence
+    await store.retireCareer('跨会话不可逆退役测试');
+    expect(useGameStore.getState().game!.player.retired).toBe(true);
+    const hofBefore = (await saveDb.listHallOfFame()).filter(
+      (h) => h.seed === 'STORE-RETIRE-CROSS-62B',
+    );
+    expect(hofBefore.length).toBe(1);
+
+    // Return to title & simulate full page reload / fresh browser session (coordinator reset)
+    const exited = await store.returnToTitle();
+    expect(exited).toBe(true);
+    defaultPersistenceCoordinator.resetAll();
+
+    // 1. Direct persistence layer write of non-retired snapshot with same saveId MUST fail
+    const directReceipt = await saveDb.saveGameSlot(activeState);
+    expect(directReceipt.kind).toBe('failed');
+
+    // 2. Store importSaveJson with same saveId (asCopy: false) MUST be rejected
+    const overwriteRes = await store.importSaveJson(oldActiveJson, { asCopy: false });
+    expect(overwriteRes.ok).toBe(false);
+
+    // Original save in storage MUST remain retired and HoF remains exactly 1
+    const storedAfterReject = await saveDb.loadGameSlot(origSaveId);
+    expect(storedAfterReject).not.toBeNull();
+    expect(storedAfterReject!.player.retired).toBe(true);
+    const hofAfterReject = (await saveDb.listHallOfFame()).filter(
+      (h) => h.seed === 'STORE-RETIRE-CROSS-62B',
+    );
+    expect(hofAfterReject.length).toBe(1);
+
+    // 3. Loading retired save restores coordinator retired lock
+    const loaded = await store.loadSave(origSaveId);
+    expect(loaded).toBe(true);
+    expect(useGameStore.getState().game!.player.retired).toBe(true);
+    await store.returnToTitle();
+
+    // 4. Importing old snapshot as an independent copy (asCopy: true) MUST succeed
+    const copyRes = await store.importSaveJson(oldActiveJson, { asCopy: true });
+    expect(copyRes.ok).toBe(true);
+    const copySaveId = useGameStore.getState().game!.saveId;
+    expect(copySaveId).not.toBe(origSaveId);
+    expect(useGameStore.getState().game!.player.retired).toBe(false);
+
+    // Original retired slot still untouched!
+    const storedStillRetired = await saveDb.loadGameSlot(origSaveId);
+    expect(storedStillRetired!.player.retired).toBe(true);
+
+    await store.deleteSave(copySaveId);
+    await store.deleteSave(origSaveId);
+  });
 });
