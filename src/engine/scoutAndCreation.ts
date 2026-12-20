@@ -69,6 +69,7 @@ import {
   generatePlayerSeasonFixtures,
   initializeWorldSeason,
 } from './worldSim';
+import { createInitialDisciplineState } from './discipline';
 
 // ============================================================================
 // Constants & Comparison Templates
@@ -1060,6 +1061,9 @@ export function createGameStateFromDraft(
     nationalTeamCallUp: false,
     currentSeasonStats: seasonStats,
     competitionStats: {},
+    discipline: createInitialDisciplineState(),
+    paidTrophyBonusIds: [],
+    careerMemories: [],
     trainingFocus: readyDraft.position === 'GK' ? 'dribbling' : readyDraft.position === 'CB' ? 'defending' : 'shooting',
     trainingIntensity: 'standard',
     retired: false,

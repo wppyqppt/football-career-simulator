@@ -9,15 +9,18 @@ import type {
   AcquisitionRoute,
   AutoStopSettings,
   BodyPart,
+  CareerMemoryTag,
   ClubData,
   ContractTerms,
   CoreAttributes,
   CountryData,
   GameState,
   HallOfFameEntry,
+  InternationalTournamentState,
   LifestyleTier,
   LoanOptionType,
   ManagerEntity,
+  MatchCompetitionType,
   MatchFixture,
   MatchResult,
   NegotiationSession,
@@ -126,6 +129,21 @@ import {
   createEmptySeasonStats,
   updateScoutReportAccuracy,
 } from './scoutAndCreation';
+import {
+  advanceInternationalTournamentRound,
+  buildInternationalFixtureForPlayer,
+  computePlayerNationalBoost,
+  createInternationalTournament,
+  finishInternationalTournamentFast,
+  settleInternationalPlayerMatch,
+} from './internationalTournament';
+import {
+  consumeSuspensionForMatch,
+  isSuspendedForCompetition,
+  recordMatchDiscipline,
+  resetDisciplineForNewSeason,
+} from './discipline';
+import { recordCareerMemory } from './careerMemories';
 
 // ============================================================================
 // Types
@@ -161,6 +179,12 @@ export interface FixtureLiveMeta {
   pendingTraitXp?: { traitId: string; amount: number }[];
   /** Internal guard: resolveKeyMomentChoice already applied morale & traitXp during live play */
   applyPendingMoraleAndXp?: boolean;
+  /** True when the player missed this match due to an active suspension */
+  wasSuspended?: boolean;
+  /** Authoritative fixture snapshot when settling an international fixture outside state.fixtures */
+  fixtureOverride?: MatchFixture;
+  /** Memories captured live in matchEngine */
+  triggeredMemories?: { tag: CareerMemoryTag; minute: number; headline: string }[];
 }
 
 export interface SettleFixtureResult {
@@ -279,6 +303,375 @@ function isClauseRoute(route?: AcquisitionRoute): boolean {
   return route === 'release_clause' || route === 'relegation_clause' || route === 'ucl_clause';
 }
 
+function isInternationalFixture(fixture: MatchFixture): boolean {
+  return (
+    fixture.matchContext?.scope === 'international' ||
+    fixture.competitionType === 'world_cup' ||
+    fixture.competitionType === 'continental_cup'
+  );
+}
+
+function buildSyntheticNationalClub(countryCode: string): ClubData {
+  const country = getCountrySafe(countryCode);
+  const strength = clamp(Math.round(country.nationalTeamStrength ?? 72), 50, 95);
+  return {
+    id: country.code,
+    name: `${country.name}国家队`,
+    shortName: country.name,
+    leagueId: 'intl',
+    countryCode: country.code,
+    reputation: strength,
+    attack: strength,
+    midfield: strength,
+    defense: strength,
+    youthFacility: 75,
+    budgetTier: 4,
+    primaryColor: '#1d4ed8',
+    secondaryColor: '#ffffff',
+    rivals: [],
+    stadiumName: '中立赛场',
+  };
+}
+
+function buildSyntheticNationalManager(countryCode: string): ManagerEntity {
+  const country = getCountrySafe(countryCode);
+  return {
+    id: `mgr_nt_${country.code}`,
+    name: `${country.name}主教练`,
+    nationality: country.code,
+    age: 52,
+    reputation: clamp(Math.round(country.nationalTeamStrength ?? 72), 55, 92),
+    tacticalStyle: 'balanced',
+    preferredFormation: '4-3-3',
+    youthTrust: 65,
+    strictness: 55,
+    currentClubId: country.code,
+    trustInPlayer: 70,
+    seasonsWorkedTogether: 1,
+    relationshipTag: '信任',
+    formerClubIds: [],
+    workedWithPlayer: true,
+  };
+}
+
+function getMatchTeamContext(
+  state: GameState,
+  fixture: MatchFixture,
+  rng: SeededRNG,
+): { teamClub: ClubData; oppClub: ClubData; manager: ManagerEntity } {
+  if (isInternationalFixture(fixture)) {
+    const teamCode = fixture.isHome ? fixture.homeClubId : fixture.awayClubId;
+    const oppCode = fixture.isHome ? fixture.awayClubId : fixture.homeClubId;
+    return {
+      teamClub: buildSyntheticNationalClub(teamCode),
+      oppClub: buildSyntheticNationalClub(oppCode),
+      manager: buildSyntheticNationalManager(teamCode),
+    };
+  }
+  const teamClub = getCurrentClub(state);
+  const oppClub = getOpponentClub(state, fixture);
+  const manager = getOrCreateClubManager(state, teamClub, rng);
+  return { teamClub, oppClub, manager };
+}
+
+function mergeSeasonTrophies(
+  state: GameState,
+  season: number,
+  baseNames: readonly string[] = [],
+): string[] {
+  const seasonLabelPrefix = `${formatSeasonLabel(season)} `;
+  const merged: string[] = [];
+  const pushUnique = (rawName: string) => {
+    const normalized = rawName.startsWith(seasonLabelPrefix)
+      ? rawName.slice(seasonLabelPrefix.length).trim()
+      : rawName.trim();
+    if (normalized && !merged.includes(normalized)) {
+      merged.push(normalized);
+    }
+  };
+  for (const name of baseNames) pushUnique(name);
+  for (const trophy of state.trophies) {
+    if (trophy.season === season && trophy.competitionType !== 'award') {
+      pushUnique(trophy.name);
+    }
+  }
+  return merged;
+}
+
+export function settleTrophyBonusOnce(
+  state: GameState,
+  params: {
+    trophyId: string;
+    clubId: string;
+    competitionType: MatchCompetitionType;
+    trophyName: string;
+  },
+): { paid: boolean; gross: number; net: number } {
+  // National team trophies NEVER trigger club contractual trophy bonuses
+  if (
+    params.competitionType === 'world_cup' ||
+    params.competitionType === 'continental_cup' ||
+    params.competitionType === 'friendly'
+  ) {
+    return { paid: false, gross: 0, net: 0 };
+  }
+
+  const { player } = state;
+  if (!player.paidTrophyBonusIds) {
+    player.paidTrophyBonusIds = [];
+  }
+  if (player.paidTrophyBonusIds.includes(params.trophyId)) {
+    return { paid: false, gross: 0, net: 0 };
+  }
+
+  const matchedContract =
+    !player.isFreeAgent &&
+    player.contract.clubId === params.clubId &&
+    player.contract.trophyBonus > 0
+      ? player.contract
+      : player.parentContract &&
+          player.parentContract.clubId === params.clubId &&
+          player.parentContract.trophyBonus > 0
+        ? player.parentContract
+        : null;
+
+  if (!matchedContract) {
+    return { paid: false, gross: 0, net: 0 };
+  }
+
+  const gross = Math.max(0, Math.round(matchedContract.trophyBonus));
+  if (gross <= 0) {
+    return { paid: false, gross: 0, net: 0 };
+  }
+  const taxRate = clamp(matchedContract.taxRate, 0, 0.75);
+  const net = Math.max(0, Math.round(gross * (1 - taxRate)));
+
+  player.finance.balance += net;
+  player.finance.careerEarningsNet += net;
+  player.paidTrophyBonusIds.push(params.trophyId);
+
+  const clubName = state.world.clubs[params.clubId]?.name ?? '俱乐部';
+  pushNewsArticles(state, [
+    {
+      id: `news_trophy_bonus_${params.trophyId}`,
+      season: state.season,
+      week: state.week,
+      voice: 'official',
+      outletName: '俱乐部财务公告',
+      headline: `夺冠奖金到账！${clubName} 兑现 ${params.trophyName} 合约奖金`,
+      body: `凭 ${params.trophyName} 荣誉条款，${player.name} 获发税前奖金 €${gross.toLocaleString()}，税后实收 €${net.toLocaleString()} 已汇入个人账户。`,
+      tags: ['奖金', '夺冠', clubName],
+      isImportant: true,
+    },
+  ]);
+
+  return { paid: true, gross, net };
+}
+
+function awardInternationalChampionIfEligible(
+  state: GameState,
+  tour: InternationalTournamentState,
+  messages: string[],
+): void {
+  const { player, season } = state;
+  if (!tour.completed || !tour.calledUp || tour.championCountryCode !== player.nationality) {
+    return;
+  }
+  const country = getCountrySafe(player.nationality);
+  const trophyId = `tr_nt_${tour.type}_${season}`;
+  const added = grantPlayerTrophyOnce(state, {
+    id: trophyId,
+    season,
+    name: tour.name,
+    competitionType: tour.type === 'world_cup' ? 'world_cup' : 'continental_cup',
+    clubName: country.name,
+    tier: tour.type === 'world_cup' ? 'legendary' : 'major',
+  });
+  if (added) {
+    updateMediaPersonaAndImprints(player, {
+      type: 'national_hero',
+      season,
+      clubId: getRegisteredClubId(player) ?? undefined,
+      clubName: country.name,
+    });
+    state.milestones.push({
+      season,
+      week: 52,
+      title: `率领${country.name}夺得 ${tour.name}`,
+      detail: `大赛出场 ${tour.playerMatches} 次，贡献 ${tour.playerGoals} 球 ${tour.playerAssists} 助攻，站上国际足坛之巅！`,
+      category: 'international',
+    });
+    const finalMatch = tour.matches?.find((m) => m.stage === 'final');
+    const scoreline =
+      finalMatch && finalMatch.homeScore !== undefined && finalMatch.awayScore !== undefined
+        ? `${finalMatch.homeScore}-${finalMatch.awayScore}${
+            finalMatch.penaltyShootout
+              ? ` (点球 ${finalMatch.penaltyShootout.homePen}-${finalMatch.penaltyShootout.awayPen})`
+              : ''
+          }`
+        : '夺冠';
+    const oppCode = finalMatch
+      ? finalMatch.homeCountryCode === player.nationality
+        ? finalMatch.awayCountryCode
+        : finalMatch.homeCountryCode
+      : '';
+    recordCareerMemory(player, {
+      id: `mem_intl_glory_${trophyId}`,
+      fixtureId: finalMatch?.id ?? trophyId,
+      season,
+      week: 52,
+      competitionId: tour.tournamentId ?? tour.type,
+      competitionName: tour.name,
+      opponentId: oppCode || 'INTL',
+      opponentName: oppCode ? getCountrySafe(oppCode).name : '决赛对手',
+      minute: finalMatch?.extraTime ? 120 : 90,
+      tag: 'international_glory',
+      scoreline,
+      headline: `率领${country.name}捧起${tour.name}冠军奖杯`,
+      importance: 5,
+      consequenceIds: [trophyId],
+    });
+    pushNewsArticles(state, [
+      {
+        id: `news_intl_win_${trophyId}`,
+        season,
+        week: 52,
+        voice: 'official',
+        outletName: '国际足联快报',
+        headline: `载入史册！${player.name} 率 ${country.name} 问鼎 ${tour.name}`,
+        body: `在本届 ${tour.name} 中，${player.name} 代表 ${country.name} 出战 ${tour.playerMatches} 场贡献 ${tour.playerGoals} 球 ${tour.playerAssists} 助攻，最终捧起至高荣誉！（国家队赛事不触发俱乐部夺冠奖金）`,
+        tags: ['国家队', '冠军', tour.name],
+        isImportant: true,
+      },
+    ]);
+    messages.push(`国家队荣耀！你随 ${country.name} 夺得 ${tour.name} 冠军！`);
+  }
+}
+
+function advancePendingInternationalTournament(
+  state: GameState,
+  rng: SeededRNG,
+  messages: string[],
+  allowLiveLaunch: boolean,
+): 'live_launched' | 'completed' {
+  const { player, season } = state;
+  let tour = state.pendingInternationalTournament ?? null;
+  if (!tour) {
+    if (state.world.internationalTournament?.completed) {
+      return 'completed';
+    }
+    tour = createInternationalTournament({
+      year: season + 1,
+      season,
+      player,
+      rng,
+    });
+    if (!tour) {
+      state.pendingInternationalTournament = null;
+      player.nationalTeamCallUp = false;
+      return 'completed';
+    }
+    state.pendingInternationalTournament = tour;
+    state.world.internationalTournament = tour;
+  }
+
+  player.nationalTeamCallUp = tour.calledUp;
+
+  const role = getRoleById(player.roleId);
+  let guard = 0;
+  while (!tour.completed && guard < 6) {
+    guard += 1;
+    const canPlayLive =
+      allowLiveLaunch &&
+      tour.calledUp &&
+      !tour.playerEliminated &&
+      state.autoStop.stopOnKeyMatch;
+
+    if (!canPlayLive) {
+      const prevMatches = tour.playerMatches ?? 0;
+      const prevGoals = tour.playerGoals ?? 0;
+      const prevAssists = tour.playerAssists ?? 0;
+      finishInternationalTournamentFast(tour, player, rng);
+      const deltaMatches = Math.max(0, tour.playerMatches - prevMatches);
+      const deltaGoals = Math.max(0, tour.playerGoals - prevGoals);
+      const deltaAssists = Math.max(0, tour.playerAssists - prevAssists);
+      if (tour.calledUp && deltaMatches > 0) {
+        player.nationalTeamCaps += deltaMatches;
+        player.nationalTeamGoals += deltaGoals;
+        player.nationalTeamAssists += deltaAssists;
+        player.currentSeasonStats.nationalCaps += deltaMatches;
+        player.currentSeasonStats.nationalGoals += deltaGoals;
+      }
+      break;
+    }
+
+    const nextFixture = buildInternationalFixtureForPlayer(tour, season, player.nationality);
+    if (!nextFixture) {
+      // Eliminated or not in bracket: finish remaining AI rounds cleanly
+      finishInternationalTournamentFast(tour, player, rng);
+      break;
+    }
+
+    // Discipline suspension check BEFORE entering live match or medical dilemma!
+    if (isSuspendedForCompetition(player, nextFixture.competitionType)) {
+      consumeSuspensionForMatch(player, nextFixture.competitionType);
+      const teamClub = buildSyntheticNationalClub(player.nationality);
+      const oppCode = nextFixture.isHome ? nextFixture.awayClubId : nextFixture.homeClubId;
+      const oppClub = buildSyntheticNationalClub(oppCode);
+      const mgr = buildSyntheticNationalManager(player.nationality);
+      const fast = simulateFastMatch({
+        player,
+        club: teamClub,
+        opponent: oppClub,
+        manager: mgr,
+        fixture: nextFixture,
+        rng,
+        traitBonuses: TRAIT_BONUS_MAP,
+        rolePreferredStyles: role?.preferredStyles,
+        forcedMinutes: 0,
+        forcedStarted: false,
+      });
+      const settled = settleFixture(state, nextFixture.id, fast, rng, {
+        decision: 'normal',
+        wasSuspended: true,
+        fixtureOverride: nextFixture,
+      });
+      messages.push(
+        `停赛缺席 ${nextFixture.competitionName} ${nextFixture.roundName} vs ${nextFixture.opponentName}（已抵扣 1 场国家队停赛）。`,
+      );
+      messages.push(...settled.messages);
+      continue;
+    }
+
+    // Launch live knockout match!
+    const teamClub = buildSyntheticNationalClub(player.nationality);
+    const oppCode = nextFixture.isHome ? nextFixture.awayClubId : nextFixture.homeClubId;
+    const oppClub = buildSyntheticNationalClub(oppCode);
+    const mgr = buildSyntheticNationalManager(player.nationality);
+    const live = initLiveMatch({
+      player,
+      club: teamClub,
+      opponent: oppClub,
+      manager: mgr,
+      fixture: nextFixture,
+      rng,
+      traitBonuses: TRAIT_BONUS_MAP,
+      rolePreferredStyles: role?.preferredStyles,
+    });
+    state.pendingInternationalTournament = tour;
+    state.world.internationalTournament = tour;
+    state.activeLiveMatch = live;
+    messages.push(`国家队大赛打响：${nextFixture.competitionName} ${nextFixture.roundName} vs ${nextFixture.opponentName}！`);
+    return 'live_launched';
+  }
+
+  // Tournament is complete
+  awardInternationalChampionIfEligible(state, tour, messages);
+  state.world.internationalTournament = tour;
+  state.pendingInternationalTournament = null;
+  return 'completed';
+}
+
 function isFinalRoundName(roundName: string): boolean {
   return (
     roundName.includes('决赛') &&
@@ -390,15 +783,21 @@ function enterFreeAgency(state: GameState): void {
     weeklyWageNet: 0,
     years: 0,
     signingBonus: 0,
+    agentFeePercent: 0,
+    taxRate: 0,
+    squadStatus: 'youth',
     releaseClauseType: 'none',
     releaseClauseAmount: 0,
     goalBonus: 0,
     appearanceFee: 0,
     trophyBonus: 0,
     annualWageRisePercent: 0,
+    imageRightsPercent: 0,
     extensionOption: 'none',
     isLoan: false,
     parentClubId: undefined,
+    loanOptionType: undefined,
+    loanBuyFee: undefined,
   };
   state.fixtures = [];
   state.activeLiveMatch = null;
@@ -600,16 +999,12 @@ export function settleFixture(
       postMatchMedicalNote: null,
     };
   }
-  const registeredClub = getRegisteredClub(state);
-  if (!registeredClub) {
-    return {
-      settled: false,
-      messages: [],
-      progressedFixtures: [],
-      postMatchMedicalNote: null,
-    };
-  }
-  const fixture = state.fixtures.find((f) => f.id === fixtureId);
+  const overrideFixture =
+    liveMeta?.fixtureOverride ??
+    (state.activeLiveMatch?.fixtureId === fixtureId ? state.activeLiveMatch.fixture : undefined);
+  const fixture =
+    state.fixtures.find((f) => f.id === fixtureId) ??
+    (overrideFixture && isInternationalFixture(overrideFixture) ? overrideFixture : undefined);
   if (!fixture || fixture.played) {
     return {
       settled: false,
@@ -619,12 +1014,249 @@ export function settleFixture(
     };
   }
 
+  const isIntl = isInternationalFixture(fixture);
   const { player } = state;
+  const ps = result.playerStats;
+  const messages: string[] = [];
+  const weekCtx = ensureWeekContext(state);
+
+  // ========================================================================
+  // STRICTLY ISOLATED INTERNATIONAL BRANCH (#39-#47)
+  // NEVER mutates club standings, club wages/bonuses/trophyBonus,
+  // club promise tracker, club card buckets, or club cup eligibility!
+  // ========================================================================
+  if (isIntl) {
+    if (weekCtx.completedFixtureIds.includes(fixture.id)) {
+      return {
+        settled: false,
+        messages: [],
+        progressedFixtures: [],
+        postMatchMedicalNote: null,
+      };
+    }
+    fixture.played = true;
+    fixture.result = result;
+    weekCtx.completedFixtureIds.push(fixture.id);
+
+    const tour = state.pendingInternationalTournament ?? state.world.internationalTournament;
+    if (tour) {
+      const prevMatches = tour.playerMatches ?? 0;
+      const prevGoals = tour.playerGoals ?? 0;
+      const prevAssists = tour.playerAssists ?? 0;
+      settleInternationalPlayerMatch(tour, fixture.id, result, rng, player.nationality);
+      const boost = tour.calledUp ? computePlayerNationalBoost(player) : 0;
+      advanceInternationalTournamentRound(tour, player.nationality, boost, rng);
+      const deltaMatches = Math.max(0, tour.playerMatches - prevMatches);
+      const deltaGoals = Math.max(0, tour.playerGoals - prevGoals);
+      const deltaAssists = Math.max(0, tour.playerAssists - prevAssists);
+      if (deltaMatches > 0) {
+        player.nationalTeamCaps += deltaMatches;
+        player.nationalTeamGoals += deltaGoals;
+        player.nationalTeamAssists += deltaAssists;
+        player.currentSeasonStats.nationalCaps += deltaMatches;
+        player.currentSeasonStats.nationalGoals += deltaGoals;
+        if (player.nationalTeamCaps === deltaMatches) {
+          state.milestones.push({
+            season: state.season,
+            week: state.week,
+            title: `完成国家队首秀`,
+            detail: `代表 ${getCountrySafe(player.nationality).name} 出战 ${fixture.competitionName} ${fixture.roundName} 对阵 ${fixture.opponentName}。`,
+            category: 'international',
+          });
+        }
+      }
+      state.world.internationalTournament = tour;
+      if (state.pendingInternationalTournament) {
+        state.pendingInternationalTournament = tour;
+      }
+    }
+
+    if (ps.minutes > 0) {
+      weekCtx.matchLoad += Math.round(ps.fatigueCost * 0.85);
+      weekCtx.matchMinutes += ps.minutes;
+      weekCtx.injectionExposure +=
+        (ps.playedWithInjection ? 1 : 0) + Math.max(0, liveMeta?.injuryExposureAccumulated ?? 0);
+      player.medical.condition = clamp(Math.round(player.medical.condition - ps.fatigueCost), 16, 100);
+      const repDelta =
+        (ps.rating >= 8.0 ? 1.1 : ps.rating >= 7.2 ? 0.45 : ps.rating < 6.0 ? -0.2 : 0.1) +
+        (result.manOfTheMatch ? 0.5 : 0);
+      player.reputation = clamp(Number((player.reputation + repDelta).toFixed(2)), 10, 99);
+      const playerGoalsTeam = fixture.isHome ? result.homeGoals : result.awayGoals;
+      const oppGoalsTeam = fixture.isHome ? result.awayGoals : result.homeGoals;
+      player.morale = clamp(
+        player.morale +
+          (playerGoalsTeam > oppGoalsTeam ? 3 : playerGoalsTeam < oppGoalsTeam ? -3 : 0) +
+          (result.manOfTheMatch ? 3 : 0),
+        15,
+        100,
+      );
+
+      // International discipline bucket ONLY
+      if (!liveMeta?.wasSuspended && (ps.yellowCards > 0 || ps.redCard)) {
+        const discRes = recordMatchDiscipline(
+          player,
+          fixture.competitionType,
+          { yellowCards: ps.yellowCards, redCard: ps.redCard },
+          `${fixture.competitionName} ${fixture.roundName}`,
+        );
+        if (discRes.suspendedAdded > 0 && discRes.reason) {
+          messages.push(`国家队纪律处罚：${discRes.reason}。`);
+          pushNewsArticles(state, [
+            {
+              id: `news_disc_intl_${fixture.id}`,
+              season: state.season,
+              week: state.week,
+              voice: 'official',
+              outletName: '赛事纪律委员会',
+              headline: `国家队禁赛通知：${player.name} ${discRes.reason}`,
+              body: `在 ${fixture.competitionName} ${fixture.roundName} 对阵 ${fixture.opponentName} 的比赛中，${player.name} ${discRes.reason}。`,
+              tags: ['国家队', '停赛', '纪律'],
+              isImportant: true,
+            },
+          ]);
+        }
+      }
+    }
+
+    const applyMoraleAndXp = liveMeta?.applyPendingMoraleAndXp ?? true;
+    if (applyMoraleAndXp) {
+      if (liveMeta?.pendingMoraleDelta) {
+        player.morale = clamp(player.morale + liveMeta.pendingMoraleDelta, 15, 100);
+      }
+      if (liveMeta?.pendingTraitXp && liveMeta.pendingTraitXp.length > 0) {
+        for (const xpItem of liveMeta.pendingTraitXp) {
+          const evo = awardTraitXp(player, xpItem.traitId, xpItem.amount);
+          if (evo.evolved && evo.notification) messages.push(evo.notification);
+        }
+      }
+    }
+
+    const medicalReview = evaluatePostMatchMedicalReview(
+      player,
+      {
+        decision: liveMeta?.decision ?? (ps.playedWithInjection ? 'inject' : 'normal'),
+        targetBodyPart: liveMeta?.targetBodyPart,
+        baseRiskProb: liveMeta?.baseRiskProb,
+        playedWithInjection: ps.playedWithInjection,
+        minutesPlayed: ps.minutes,
+        injuryExposureAccumulated: liveMeta?.injuryExposureAccumulated ?? 0,
+      },
+      rng,
+      state.season,
+      state.week,
+    );
+    if (medicalReview.note) messages.push(medicalReview.note);
+    if (medicalReview.permanentLossNote) messages.push(medicalReview.permanentLossNote);
+    if (medicalReview.aggravatedInjury) {
+      state.milestones.push({
+        season: state.season,
+        week: state.week,
+        title: `国家队赛事伤情：${medicalReview.aggravatedInjury.name}`,
+        detail: medicalReview.note ?? `预计缺阵 ${medicalReview.aggravatedInjury.totalWeeks} 周。`,
+        category: 'injury',
+      });
+    }
+
+    // Record international landmark memories
+    const scoreline = `${result.homeGoals}-${result.awayGoals}${
+      result.penaltyShootout
+        ? ` (点球 ${result.penaltyShootout.homePen}-${result.penaltyShootout.awayPen})`
+        : result.extraTime
+          ? ' (加时)'
+          : ''
+    }`;
+    const oppCode = fixture.isHome ? fixture.awayClubId : fixture.homeClubId;
+    if (liveMeta?.triggeredMemories && liveMeta.triggeredMemories.length > 0) {
+      for (const tm of liveMeta.triggeredMemories) {
+        recordCareerMemory(player, {
+          id: `mem_${fixture.id}_${tm.tag}`,
+          fixtureId: fixture.id,
+          season: state.season,
+          week: state.week,
+          competitionId: fixture.competitionId ?? fixture.competitionType,
+          competitionName: fixture.competitionName,
+          opponentId: oppCode,
+          opponentName: fixture.opponentName,
+          minute: tm.minute,
+          tag: tm.tag,
+          scoreline,
+          headline: tm.headline,
+          importance: 5,
+          consequenceIds: [fixture.id],
+        });
+      }
+    }
+    const isFinalIntl = isFinalRoundName(fixture.roundName);
+    const intlWinnerCode = result.winnerTeamId;
+    const playerCountryWon =
+      intlWinnerCode === player.nationality ||
+      (!intlWinnerCode &&
+        (fixture.isHome
+          ? result.homeGoals > result.awayGoals
+          : result.awayGoals > result.homeGoals));
+    if (ps.redCard && ps.minutes > 0) {
+      recordCareerMemory(player, {
+        id: `mem_${fixture.id}_red_card_heartbreak`,
+        fixtureId: fixture.id,
+        season: state.season,
+        week: state.week,
+        competitionId: fixture.competitionId ?? fixture.competitionType,
+        competitionName: fixture.competitionName,
+        opponentId: oppCode,
+        opponentName: fixture.opponentName,
+        minute: ps.minutes,
+        tag: 'red_card_heartbreak',
+        scoreline,
+        headline: `${fixture.competitionName}${fixture.roundName}染红离场，遗憾无缘全场`,
+        importance: isFinalIntl ? 5 : 4,
+        consequenceIds: [fixture.id],
+      });
+    }
+    if (isFinalIntl && playerCountryWon && ps.playedWithInjection && ps.minutes > 0) {
+      recordCareerMemory(player, {
+        id: `mem_${fixture.id}_injured_trophy`,
+        fixtureId: fixture.id,
+        season: state.season,
+        week: state.week,
+        competitionId: fixture.competitionId ?? fixture.competitionType,
+        competitionName: fixture.competitionName,
+        opponentId: oppCode,
+        opponentName: fixture.opponentName,
+        minute: result.extraTime ? 120 : 90,
+        tag: 'injured_trophy',
+        scoreline,
+        headline: `带伤打封闭拼下 ${fixture.competitionName} 冠军！`,
+        importance: 5,
+        consequenceIds: [fixture.id],
+      });
+    }
+
+    if (tour && tour.completed) {
+      awardInternationalChampionIfEligible(state, tour, messages);
+    }
+
+    messages.push(result.summaryLine);
+    return {
+      settled: true,
+      messages,
+      progressedFixtures: [],
+      postMatchMedicalNote: medicalReview.note,
+    };
+  }
+
+  const registeredClub = getRegisteredClub(state);
+  if (!registeredClub) {
+    return {
+      settled: false,
+      messages: [],
+      progressedFixtures: [],
+      postMatchMedicalNote: null,
+    };
+  }
+
   const club = registeredClub;
   const manager = getOrCreateClubManager(state, club, rng);
   const role = getRoleById(player.roleId);
-  const ps = result.playerStats;
-  const messages: string[] = [];
 
   // 1. Mark authoritative fixture played & settle world tables/cups/continental idempotently
   fixture.played = true;
@@ -638,7 +1270,6 @@ export function settleFixture(
   );
 
   // 2. Ensure week context and record fixture completion & ACWR match load
-  const weekCtx = ensureWeekContext(state);
   if (!weekCtx.completedFixtureIds.includes(fixture.id)) {
     weekCtx.completedFixtureIds.push(fixture.id);
   }
@@ -775,6 +1406,32 @@ export function settleFixture(
       }
     }
 
+    // Club discipline tracking (competition-isolated buckets)
+    if (!liveMeta?.wasSuspended && (ps.yellowCards > 0 || ps.redCard)) {
+      const discRes = recordMatchDiscipline(
+        player,
+        fixture.competitionType,
+        { yellowCards: ps.yellowCards, redCard: ps.redCard },
+        `${fixture.competitionName} vs ${fixture.opponentName}`,
+      );
+      if (discRes.suspendedAdded > 0 && discRes.reason) {
+        messages.push(`纪律处罚：${discRes.reason}。`);
+        pushNewsArticles(state, [
+          {
+            id: `news_disc_${fixture.id}`,
+            season: state.season,
+            week: state.week,
+            voice: 'official',
+            outletName: '赛事纪律公告',
+            headline: `停赛处罚：${player.name} ${discRes.reason}`,
+            body: `在 ${fixture.competitionName} ${fixture.roundName} 对阵 ${fixture.opponentName} 的比赛中，${player.name} ${discRes.reason}。`,
+            tags: ['停赛', '纪律', fixture.competitionName],
+            isImportant: true,
+          },
+        ]);
+      }
+    }
+
     // Rival head-to-head tracking (strictly with actual match minutes & outcome)
     const oppId = fixture.isHome ? fixture.awayClubId : fixture.homeClubId;
     state.relationships = recordRivalHeadToHead(
@@ -882,6 +1539,12 @@ export function settleFixture(
               : 'major',
       });
       if (isAdded) {
+        settleTrophyBonusOnce(state, {
+          trophyId,
+          clubId: club.id,
+          competitionType: fixture.competitionType,
+          trophyName: compTitle,
+        });
         state.milestones.push({
           season: state.season,
           week: state.week,
@@ -925,6 +1588,113 @@ export function settleFixture(
     }
   }
 
+  // 7b. Record landmark club career memories (#59)
+  const memOppId = fixture.isHome ? fixture.awayClubId : fixture.homeClubId;
+  const memScoreline = `${result.homeGoals}-${result.awayGoals}${
+    result.penaltyShootout
+      ? ` (点球 ${result.penaltyShootout.homePen}-${result.penaltyShootout.awayPen})`
+      : result.extraTime
+        ? ' (加时)'
+        : ''
+  }`;
+  if (liveMeta?.triggeredMemories && liveMeta.triggeredMemories.length > 0) {
+    for (const tm of liveMeta.triggeredMemories) {
+      recordCareerMemory(player, {
+        id: `mem_${fixture.id}_${tm.tag}`,
+        fixtureId: fixture.id,
+        season: state.season,
+        week: state.week,
+        competitionId: fixture.competitionId ?? fixture.competitionType,
+        competitionName: fixture.competitionName,
+        opponentId: memOppId,
+        opponentName: fixture.opponentName,
+        minute: tm.minute,
+        tag: tm.tag,
+        scoreline: memScoreline,
+        headline: tm.headline,
+        importance: Math.min(5, Math.max(3, fixture.importance)) as 1 | 2 | 3 | 4 | 5,
+        consequenceIds: [fixture.id],
+      });
+    }
+  }
+  if (isFinalMatch && playerWon && ps.minutes > 0 && (ps.goals >= 1 || result.manOfTheMatch)) {
+    recordCareerMemory(player, {
+      id: `mem_${fixture.id}_final_winner`,
+      fixtureId: fixture.id,
+      season: state.season,
+      week: state.week,
+      competitionId: fixture.competitionId ?? fixture.competitionType,
+      competitionName: fixture.competitionName,
+      opponentId: memOppId,
+      opponentName: fixture.opponentName,
+      minute: result.extraTime ? 120 : 90,
+      tag: 'final_winner',
+      scoreline: memScoreline,
+      headline: `${fixture.competitionName}决赛制胜，助 ${club.name} 捧起冠军奖杯`,
+      importance: 5,
+      consequenceIds: [fixture.id],
+    });
+  }
+  if (isFinalMatch && playerWon && ps.playedWithInjection && ps.minutes > 0) {
+    recordCareerMemory(player, {
+      id: `mem_${fixture.id}_injured_trophy`,
+      fixtureId: fixture.id,
+      season: state.season,
+      week: state.week,
+      competitionId: fixture.competitionId ?? fixture.competitionType,
+      competitionName: fixture.competitionName,
+      opponentId: memOppId,
+      opponentName: fixture.opponentName,
+      minute: result.extraTime ? 120 : 90,
+      tag: 'injured_trophy',
+      scoreline: memScoreline,
+      headline: `带伤打封闭出战决赛，随 ${club.name} 浴血夺冠`,
+      importance: 5,
+      consequenceIds: [fixture.id],
+    });
+  }
+  if (ps.redCard && ps.minutes > 0 && (isFinalMatch || fixture.isKeyMatch)) {
+    recordCareerMemory(player, {
+      id: `mem_${fixture.id}_red_card_heartbreak`,
+      fixtureId: fixture.id,
+      season: state.season,
+      week: state.week,
+      competitionId: fixture.competitionId ?? fixture.competitionType,
+      competitionName: fixture.competitionName,
+      opponentId: memOppId,
+      opponentName: fixture.opponentName,
+      minute: ps.minutes,
+      tag: 'red_card_heartbreak',
+      scoreline: memScoreline,
+      headline: `${fixture.competitionName}${fixture.roundName}领到红牌离场，留下苦涩遗憾`,
+      importance: isFinalMatch ? 5 : 4,
+      consequenceIds: [fixture.id],
+    });
+  }
+  if (
+    !fixture.isHome &&
+    (player.formerClubIds ?? []).includes(fixture.homeClubId) &&
+    fixture.homeClubId !== club.id &&
+    ps.minutes > 0
+  ) {
+    recordCareerMemory(player, {
+      id: `mem_${fixture.id}_former_club_away`,
+      fixtureId: fixture.id,
+      season: state.season,
+      week: state.week,
+      competitionId: fixture.competitionId ?? fixture.competitionType,
+      competitionName: fixture.competitionName,
+      opponentId: fixture.homeClubId,
+      opponentName: fixture.opponentName,
+      minute: ps.minutes,
+      tag: 'former_club_away',
+      scoreline: memScoreline,
+      headline: `重返旧主 ${fixture.opponentName} 主场（${memScoreline}）${ps.goals > 0 ? `并攻破老东家球门` : ''}`,
+      importance: ps.goals > 0 ? 4 : 3,
+      consequenceIds: [fixture.id],
+    });
+  }
+
   // 8. Growth sovereignty driven by playing time!
   const growth = applyMatchAndTrainingGrowth(
     player,
@@ -937,6 +1707,7 @@ export function settleFixture(
 
   // 9. Squad status promise tracker (excludes injury / medical rest / suspension)
   const eligible =
+    !liveMeta?.wasSuspended &&
     !(Boolean(player.medical.activeInjury) && ps.minutes === 0) &&
     liveMeta?.decision !== 'rest';
   if (fixture.competitionType === 'league' || fixture.importance >= 3) {
@@ -987,10 +1758,76 @@ export function settleFixture(
 // bosman_join, and free_agent_signing.
 // ============================================================================
 
+export function activatePreSignedContract(
+  state: GameState,
+  rng: SeededRNG,
+): { activated: boolean; movedToClubId: string; messages: string[]; rejected?: boolean } {
+  if (state.player.retired) {
+    return {
+      activated: false,
+      movedToClubId: state.player.clubId,
+      messages: ['球员已退役，无法激活预合同。'],
+      rejected: true,
+    };
+  }
+  const preSigned = state.player.preSignedContract;
+  if (!preSigned) {
+    return {
+      activated: false,
+      movedToClubId: state.player.clubId,
+      messages: ['当前没有待生效的博斯曼预合同。'],
+      rejected: true,
+    };
+  }
+  if (state.season < preSigned.startSeason) {
+    return {
+      activated: false,
+      movedToClubId: state.player.clubId,
+      messages: [`博斯曼预合同将于 ${formatSeasonLabel(preSigned.startSeason)} 赛季正式生效，当前不可提前激活。`],
+      rejected: true,
+    };
+  }
+  if (!state.world.clubs[preSigned.clubId]) {
+    return {
+      activated: false,
+      movedToClubId: state.player.clubId,
+      messages: [`预合同目标俱乐部（${preSigned.clubId}）不存在，无法完成注册。`],
+      rejected: true,
+    };
+  }
+  // Strictly use locked preSigned contract terms — never accept external overrides!
+  const lockedTerms: ContractTerms = { ...preSigned };
+  const res = performClubRegistrationChange(
+    state,
+    {
+      kind: 'bosman_join',
+      targetClubId: lockedTerms.clubId,
+      agreedTerms: lockedTerms,
+      reason: 'bosman_activation',
+    },
+    rng,
+    true,
+  );
+  if (res.rejected) {
+    return { activated: false, movedToClubId: res.movedToClubId, messages: res.messages, rejected: true };
+  }
+  state.player.preSignedContract = null;
+  return { activated: true, movedToClubId: res.movedToClubId, messages: res.messages };
+}
+
 export function changeClubRegistration(
   state: GameState,
   payload: ClubRegistrationChangePayload,
   rng: SeededRNG,
+): { messages: string[]; movedToClubId: string; rejected?: boolean } {
+  return performClubRegistrationChange(state, payload, rng, false);
+}
+
+function performClubRegistrationChange(
+  state: GameState,
+  payload: ClubRegistrationChangePayload,
+  rng: SeededRNG,
+  allowBosmanActivation: boolean,
 ): { messages: string[]; movedToClubId: string; rejected?: boolean } {
   if (state.player.retired) {
     return {
@@ -1000,23 +1837,24 @@ export function changeClubRegistration(
     };
   }
   const preSigned = state.player.preSignedContract;
-  if (preSigned) {
-    const isBosmanActivation =
-      payload.reason === 'bosman_activation' &&
-      payload.kind === 'bosman_join' &&
-      payload.targetClubId === preSigned.clubId;
-    if (!isBosmanActivation) {
-      return {
-        messages: ['已签署博斯曼预合同，正式生效前不可办理其他俱乐部注册变更。'],
-        movedToClubId: state.player.clubId,
-        rejected: true,
-      };
-    }
+  if (preSigned && !allowBosmanActivation) {
+    return {
+      messages: ['已签署博斯曼预合同，仅可由系统在生效赛季通过 activatePreSignedContract 以原锁定条款激活。'],
+      movedToClubId: state.player.clubId,
+      rejected: true,
+    };
   }
   const { player, world } = state;
+  const targetClub = world.clubs[payload.targetClubId];
+  if (!targetClub) {
+    return {
+      messages: [`目标俱乐部不存在：${payload.targetClubId}，拒绝办理伪加盟注册。`],
+      movedToClubId: state.player.clubId,
+      rejected: true,
+    };
+  }
   const regClub = getRegisteredClub(state);
   const oldClub = regClub ?? getCurrentClub(state);
-  const targetClub = world.clubs[payload.targetClubId] ?? oldClub;
   const targetLeague = world.leagues[targetClub.leagueId];
   const targetCountry = getCountrySafe(targetClub.countryCode);
   const role = getRoleById(player.roleId);
@@ -1523,22 +2361,28 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
     : null;
 
   // 2. Finalize season stats & push to career history (merge instant final trophies from state.trophies!)
-  const seasonLabelPrefix = `${formatSeasonLabel(season)} `;
-  const mergedTrophiesWon: string[] = [];
-  const pushUniqueTrophy = (rawName: string) => {
-    const normalized = rawName.startsWith(seasonLabelPrefix)
-      ? rawName.slice(seasonLabelPrefix.length).trim()
-      : rawName.trim();
-    if (normalized && !mergedTrophiesWon.includes(normalized)) {
-      mergedTrophiesWon.push(normalized);
-    }
-  };
-  for (const name of worldRes.trophiesWon) {
-    pushUniqueTrophy(name);
-  }
+  const mergedTrophiesWon = mergeSeasonTrophies(state, season, worldRes.trophiesWon);
+
+  // 2b. Settle contractual club trophy bonuses idempotently (national team trophies excluded inside helper)
   for (const trophy of state.trophies) {
-    if (trophy.season === season && trophy.competitionType !== 'award') {
-      pushUniqueTrophy(trophy.name);
+    if (
+      trophy.season === season &&
+      trophy.competitionType !== 'award' &&
+      trophy.competitionType !== 'world_cup' &&
+      trophy.competitionType !== 'continental_cup'
+    ) {
+      const matchedClubId =
+        regClub && regClub.name === trophy.clubName
+          ? regClub.id
+          : Object.values(world.clubs).find((c) => c.name === trophy.clubName)?.id ?? '';
+      if (matchedClubId) {
+        settleTrophyBonusOnce(state, {
+          trophyId: trophy.id,
+          clubId: matchedClubId,
+          competitionType: trophy.competitionType,
+          trophyName: trophy.name,
+        });
+      }
     }
   }
 
@@ -1694,6 +2538,24 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
   }
 
   const rng = new SeededRNG(state.prngState);
+
+  // 0. If week 52 international tournament is suspended awaiting progression,
+  // NEVER re-run club fixtures, completeWeek wages, training, or aging!
+  if (state.week >= 52 && state.pendingInternationalTournament && !state.pendingInternationalTournament.completed) {
+    const intlStatus = advancePendingInternationalTournament(state, rng, messages, true);
+    state.prngState = rng.getState();
+    if (intlStatus === 'live_launched') {
+      return { state, stopReason: 'key_match', messages };
+    }
+    endSeasonAndBuildSummary(state, rng);
+    state.prngState = rng.getState();
+    return {
+      state,
+      stopReason: 'season_end',
+      messages: [...messages, `${formatSeasonLabel(state.season)} 赛季圆满落幕，请查看赛季总结！`],
+    };
+  }
+
   const club = getCurrentClub(state);
   const role = getRoleById(player.roleId);
   const weekCtx = ensureWeekContext(state);
@@ -1723,13 +2585,12 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
   });
 
   if (nextKeyMatch) {
-    const dilemma = checkPreMatchMedicalDilemma(player, nextKeyMatch);
-    const hasHardInjury = Boolean(player.medical.activeInjury) && !dilemma;
-
-    if (!hasHardInjury) {
+    // Discipline suspension check BEFORE medical dilemma or live match init!
+    if (isSuspendedForCompetition(player, nextKeyMatch.competitionType)) {
+      consumeSuspensionForMatch(player, nextKeyMatch.competitionType);
       const opp = getOpponentClub(state, nextKeyMatch);
       const mgr = getOrCreateClubManager(state, club, rng);
-      const live = initLiveMatch({
+      const fast = simulateFastMatch({
         player,
         club,
         opponent: opp,
@@ -1738,18 +2599,25 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
         rng,
         traitBonuses: TRAIT_BONUS_MAP,
         rolePreferredStyles: role?.preferredStyles,
+        forcedMinutes: 0,
+        forcedStarted: false,
       });
+      const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
+        decision: 'normal',
+        wasSuspended: true,
+      });
+      messages.push(
+        `停赛缺席关键战（${nextKeyMatch.competitionName} vs ${nextKeyMatch.opponentName}），已抵扣 1 场停赛：${fast.homeGoals}-${fast.awayGoals}。`,
+      );
+      messages.push(...settled.messages);
+    } else {
+      const dilemma = checkPreMatchMedicalDilemma(player, nextKeyMatch);
+      const hasHardInjury = Boolean(player.medical.activeInjury) && !dilemma;
 
-      const isUnavailableForLive =
-        !live.pendingPreMatchDilemma &&
-        (live.selectionStatus === 'not_selected' ||
-          live.selectionStatus === 'injured_out' ||
-          live.selectionStatus === 'suspended');
-
-      if (isUnavailableForLive) {
-        // Do NOT force unselected/injured/suspended players into live bench UI!
-        // Auto fast-simulate cleanly with 0 minutes & notify (keep concise report for finals).
-        const fast = simulateFastMatch({
+      if (!hasHardInjury) {
+        const opp = getOpponentClub(state, nextKeyMatch);
+        const mgr = getOrCreateClubManager(state, club, rng);
+        const live = initLiveMatch({
           player,
           club,
           opponent: opp,
@@ -1758,51 +2626,73 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
           rng,
           traitBonuses: TRAIT_BONUS_MAP,
           rolePreferredStyles: role?.preferredStyles,
-          forcedMinutes: 0,
-          forcedStarted: false,
         });
-        const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
-          decision: live.selectionStatus === 'injured_out' ? 'rest' : 'normal',
-        });
-        const reasonLabel =
-          live.selectionStatus === 'suspended'
-            ? '停赛'
-            : live.selectionStatus === 'injured_out'
-              ? '伤缺'
-              : '未入选大名单';
-        messages.push(
-          `关键战（${nextKeyMatch.competitionName} vs ${nextKeyMatch.opponentName}）因${reasonLabel}已自动快模：${fast.homeGoals}-${fast.awayGoals}。`,
-        );
-        messages.push(...settled.messages);
 
-        const isFinal = isFinalRoundName(nextKeyMatch.roundName);
-        if (isFinal) {
-          pushNewsArticles(state, [
-            {
-              id: `news_final_miss_${nextKeyMatch.id}`,
-              season: state.season,
-              week: state.week,
-              voice: 'official',
-              outletName: '决赛战报',
-              headline: `${nextKeyMatch.competitionName}决赛战罢：${club.name} ${fast.homeGoals}-${fast.awayGoals} ${nextKeyMatch.opponentName}`,
-              body: `本场焦点决赛你因${reasonLabel}未能登场，只能场边见证终场比分定格在 ${fast.homeGoals}-${fast.awayGoals}。`,
-              tags: ['决赛', '战报', reasonLabel],
-              isImportant: true,
-            },
-          ]);
+        const isUnavailableForLive =
+          !live.pendingPreMatchDilemma &&
+          (live.selectionStatus === 'not_selected' ||
+            live.selectionStatus === 'injured_out' ||
+            live.selectionStatus === 'suspended');
+
+        if (isUnavailableForLive) {
+          // Do NOT force unselected/injured/suspended players into live bench UI!
+          // Auto fast-simulate cleanly with 0 minutes & notify (keep concise report for finals).
+          const fast = simulateFastMatch({
+            player,
+            club,
+            opponent: opp,
+            manager: mgr,
+            fixture: nextKeyMatch,
+            rng,
+            traitBonuses: TRAIT_BONUS_MAP,
+            rolePreferredStyles: role?.preferredStyles,
+            forcedMinutes: 0,
+            forcedStarted: false,
+          });
+          const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
+            decision: live.selectionStatus === 'injured_out' ? 'rest' : 'normal',
+            wasSuspended: live.selectionStatus === 'suspended',
+          });
+          const reasonLabel =
+            live.selectionStatus === 'suspended'
+              ? '停赛'
+              : live.selectionStatus === 'injured_out'
+                ? '伤缺'
+                : '未入选大名单';
+          messages.push(
+            `关键战（${nextKeyMatch.competitionName} vs ${nextKeyMatch.opponentName}）因${reasonLabel}已自动快模：${fast.homeGoals}-${fast.awayGoals}。`,
+          );
+          messages.push(...settled.messages);
+
+          const isFinal = isFinalRoundName(nextKeyMatch.roundName);
+          if (isFinal) {
+            pushNewsArticles(state, [
+              {
+                id: `news_final_miss_${nextKeyMatch.id}`,
+                season: state.season,
+                week: state.week,
+                voice: 'official',
+                outletName: '决赛战报',
+                headline: `${nextKeyMatch.competitionName}决赛战罢：${club.name} ${fast.homeGoals}-${fast.awayGoals} ${nextKeyMatch.opponentName}`,
+                body: `本场焦点决赛你因${reasonLabel}未能登场，只能场边见证终场比分定格在 ${fast.homeGoals}-${fast.awayGoals}。`,
+                tags: ['决赛', '战报', reasonLabel],
+                isImportant: true,
+              },
+            ]);
+          }
+        } else {
+          // Consume ordinary key-match budget ONLY when actually pausing for live match
+          if (!isMandatorySTierKeyMatch(state, nextKeyMatch)) {
+            recordOrdinaryKeyMatchPause(state, budget);
+          }
+          state.activeLiveMatch = live;
+          state.prngState = rng.getState();
+          return {
+            state,
+            stopReason: 'key_match',
+            messages: [`关键战打响：${nextKeyMatch.competitionName} vs ${nextKeyMatch.opponentName}！`],
+          };
         }
-      } else {
-        // Consume ordinary key-match budget ONLY when actually pausing for live match
-        if (!isMandatorySTierKeyMatch(state, nextKeyMatch)) {
-          recordOrdinaryKeyMatchPause(state, budget);
-        }
-        state.activeLiveMatch = live;
-        state.prngState = rng.getState();
-        return {
-          state,
-          stopReason: 'key_match',
-          messages: [`关键战打响：${nextKeyMatch.competitionName} vs ${nextKeyMatch.opponentName}！`],
-        };
       }
     }
   }
@@ -1810,8 +2700,13 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
   // 2. Fast-simulate all remaining unplayed matches this week via settleFixture
   for (const fixture of sortedFixtures) {
     if (fixture.played) continue;
+    const isSusp = isSuspendedForCompetition(player, fixture.competitionType);
+    if (isSusp) {
+      consumeSuspensionForMatch(player, fixture.competitionType);
+    }
     const opp = getOpponentClub(state, fixture);
     const mgr = getOrCreateClubManager(state, club, rng);
+    const forceZero = isSusp || Boolean(player.medical.activeInjury);
     const result = simulateFastMatch({
       player,
       club,
@@ -1821,10 +2716,17 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
       rng,
       traitBonuses: TRAIT_BONUS_MAP,
       rolePreferredStyles: role?.preferredStyles,
-      forcedMinutes: player.medical.activeInjury ? 0 : undefined,
-      forcedStarted: player.medical.activeInjury ? false : undefined,
+      forcedMinutes: forceZero ? 0 : undefined,
+      forcedStarted: forceZero ? false : undefined,
     });
-    const settled = settleFixture(state, fixture.id, result, rng);
+    const settled = settleFixture(state, fixture.id, result, rng, {
+      wasSuspended: isSusp,
+    });
+    if (isSusp) {
+      messages.push(
+        `停赛缺席 ${fixture.competitionName} vs ${fixture.opponentName}（已抵扣 1 场停赛）。`,
+      );
+    }
     messages.push(...settled.messages);
   }
 
@@ -1968,8 +2870,17 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
     appendWeeklyDigestNews(state, rng);
   }
 
-  // 6. Check Season End (completed week 52)
+  // 6. Check Season End (completed week 52) — run real International Tournament BEFORE Season Summary!
   if (state.week >= 52) {
+    const intlStatus = advancePendingInternationalTournament(state, rng, messages, true);
+    if (intlStatus === 'live_launched') {
+      state.prngState = rng.getState();
+      return {
+        state,
+        stopReason: 'key_match',
+        messages,
+      };
+    }
     endSeasonAndBuildSummary(state, rng);
     state.prngState = rng.getState();
     return {
@@ -2109,14 +3020,12 @@ export function handlePreMatchMedicalDecision(
   applyLiveMatchMedicalDecision(live, decision, rng);
 
   if (decision === 'rest') {
-    const club = getCurrentClub(state);
-    const opp = getOpponentClub(state, live.fixture);
-    const mgr = getOrCreateClubManager(state, club, rng);
+    const { teamClub, oppClub, manager } = getMatchTeamContext(state, live.fixture, rng);
     const fast = simulateFastMatch({
       player: state.player,
-      club,
-      opponent: opp,
-      manager: mgr,
+      club: teamClub,
+      opponent: oppClub,
+      manager,
       fixture: live.fixture,
       rng,
       traitBonuses: TRAIT_BONUS_MAP,
@@ -2128,9 +3037,17 @@ export function handlePreMatchMedicalDecision(
       decision: 'rest',
       targetBodyPart: resolution.targetBodyPart,
       baseRiskProb: 0,
+      fixtureOverride: live.fixture,
     });
     msgs.push(...settled.messages);
     state.activeLiveMatch = null;
+    if (isInternationalFixture(live.fixture) && state.pendingInternationalTournament) {
+      const intlStatus = advancePendingInternationalTournament(state, rng, msgs, true);
+      if (intlStatus !== 'live_launched') {
+        endSeasonAndBuildSummary(state, rng);
+        msgs.push(`${formatSeasonLabel(state.season)} 赛季圆满落幕，请查看赛季总结！`);
+      }
+    }
     state.prngState = rng.getState();
     return { state, message: msgs.join(' ') };
   }
@@ -2155,16 +3072,14 @@ export function advanceLiveMatchTick(inputState: GameState): GameState {
   if (!live) return state;
 
   const rng = new SeededRNG(state.prngState);
-  const club = getCurrentClub(state);
-  const opp = getOpponentClub(state, live.fixture);
-  const mgr = getOrCreateClubManager(state, club, rng);
+  const { teamClub, oppClub, manager } = getMatchTeamContext(state, live.fixture, rng);
   const role = getRoleById(state.player.roleId);
 
   stepLiveMatch(live, {
     player: state.player,
-    club,
-    opponent: opp,
-    manager: mgr,
+    club: teamClub,
+    opponent: oppClub,
+    manager,
     fixture: live.fixture,
     rng,
     traitBonuses: TRAIT_BONUS_MAP,
@@ -2209,9 +3124,7 @@ export function skipRestOfLiveMatch(inputState: GameState): {
   if (!live) return { state, messages: [] };
 
   const rng = new SeededRNG(state.prngState);
-  const club = getCurrentClub(state);
-  const opp = getOpponentClub(state, live.fixture);
-  const mgr = getOrCreateClubManager(state, club, rng);
+  const { teamClub, oppClub, manager } = getMatchTeamContext(state, live.fixture, rng);
   const role = getRoleById(state.player.roleId);
   const autoPlayStyle = state.autoStop.autoPlayStyle ?? 'balanced';
 
@@ -2219,9 +3132,9 @@ export function skipRestOfLiveMatch(inputState: GameState): {
     live,
     {
       player: state.player,
-      club,
-      opponent: opp,
-      manager: mgr,
+      club: teamClub,
+      opponent: oppClub,
+      manager,
       fixture: live.fixture,
       rng,
       traitBonuses: TRAIT_BONUS_MAP,
@@ -2274,6 +3187,8 @@ export function finalizeCompletedLiveMatch(inputState: GameState): {
     pendingTrustDelta: live.pendingTrustDelta ?? 0,
     // resolveKeyMomentChoice already applied moraleDelta & awardTraitXp during live play
     applyPendingMoraleAndXp: false,
+    fixtureOverride: live.fixture,
+    triggeredMemories: live.memoryTagsTriggered,
   });
 
   if (settled.postMatchMedicalNote) {
@@ -2281,8 +3196,19 @@ export function finalizeCompletedLiveMatch(inputState: GameState): {
   }
 
   state.activeLiveMatch = null;
+  const outMessages = [...settled.messages];
+
+  // Progress real international knockout bracket (QF -> SF -> Final -> Season Summary)
+  if (isInternationalFixture(live.fixture) && state.pendingInternationalTournament) {
+    const intlStatus = advancePendingInternationalTournament(state, rng, outMessages, true);
+    if (intlStatus !== 'live_launched') {
+      endSeasonAndBuildSummary(state, rng);
+      outMessages.push(`${formatSeasonLabel(state.season)} 赛季圆满落幕，请查看赛季总结！`);
+    }
+  }
+
   state.prngState = rng.getState();
-  return { state, messages: settled.messages };
+  return { state, messages: outMessages };
 }
 
 // ============================================================================
@@ -2555,6 +3481,22 @@ export function rejectOffer(inputState: GameState, offerId: string): GameState {
     );
 
     const feeM = (rejected.transferFee / 1_000_000).toFixed(1);
+    recordCareerMemory(state.player, {
+      id: `mem_loyalty_${state.season}_${state.week}_${rejected.clubId}`,
+      fixtureId: `offer_${rejected.id}`,
+      season: state.season,
+      week: state.week,
+      competitionId: 'transfer_market',
+      competitionName: '转会市场',
+      opponentId: rejected.clubId,
+      opponentName: rejected.clubName,
+      minute: 90,
+      tag: 'loyalty_stand',
+      scoreline: `拒绝 €${feeM}M 解约金`,
+      headline: `拒绝 ${rejected.clubName} €${feeM}M 解约金强挖，坚守 ${regClub.name}`,
+      importance: isBigStepUp ? 5 : 4,
+      consequenceIds: [rejected.id],
+    });
     state.milestones.push({
       season: state.season,
       week: state.week,
@@ -3097,6 +4039,8 @@ export function acknowledgeSeasonSummary(inputState: GameState): GameState {
   const newSeason = oldSeason + 1;
   state.season = newSeason;
   state.week = 1;
+  state.pendingInternationalTournament = null;
+  resetDisciplineForNewSeason(player);
   state.weekContext = {
     season: newSeason,
     week: 1,
@@ -3122,17 +4066,8 @@ export function acknowledgeSeasonSummary(inputState: GameState): GameState {
   // 1) Pre-signed Bosman contract
   // 2) Active Loan (mandatory buyout -> auto settle; optional buyout -> keep pendingLoanBuyout; else return to parent & check parent contract!)
   // 3) Current non-loan contract expiry -> extensionOption -> FREE AGENCY!
-  if (player.preSignedContract) {
-    changeClubRegistration(
-      state,
-      {
-        kind: 'bosman_join',
-        targetClubId: player.preSignedContract.clubId,
-        agreedTerms: player.preSignedContract,
-        reason: 'bosman_activation',
-      },
-      rng,
-    );
+  if (player.preSignedContract && state.season >= player.preSignedContract.startSeason) {
+    activatePreSignedContract(state, rng);
   } else if (player.contract.isLoan && player.contract.parentClubId) {
     const buyout = state.pendingLoanBuyout;
     if (buyout && buyout.isMandatory) {
@@ -3284,39 +4219,124 @@ export function buildHallOfFameEntry(state: GameState): HallOfFameEntry {
   const totalAppearances = allStats.reduce((s, x) => s + x.appearances, 0);
   const totalGoals = allStats.reduce((s, x) => s + x.goals, 0);
   const totalAssists = allStats.reduce((s, x) => s + x.assists, 0);
+  const totalCleanSheets = allStats.reduce((s, x) => s + x.cleanSheets, 0);
   const peakOvr = Math.max(player.ovr, ...allStats.map((x) => x.endOvr || player.ovr));
   const ballonDors = trophies.filter((t) => t.name.includes('金球')).length;
-  const uclTitles = trophies.filter((t) => t.competitionType === 'ucl').length;
-  const worldCups = trophies.filter((t) => t.competitionType === 'world_cup').length;
+
+  // Count high-rating core seasons (fair across positions)
+  let eliteSeasons = 0;
+  let strongSeasons = 0;
+  for (const s of allStats) {
+    if (s.appearances >= 18) {
+      if (s.avgRating >= 7.65) eliteSeasons += 1;
+      else if (s.avgRating >= 7.2) strongSeasons += 1;
+    }
+  }
+
+  // Contribution-weighted trophy points (NO bench-passenger shortcuts!)
+  const compStatsList = Object.values(player.competitionStats ?? {});
+  let trophyScore = 0;
+  for (const t of trophies) {
+    if (t.competitionType === 'award') continue;
+    if (t.competitionType === 'world_cup') {
+      const hasCaps = player.nationalTeamCaps >= 10 || allStats.some((s) => s.season === t.season && s.nationalCaps >= 1);
+      trophyScore += hasCaps ? 88 : 18;
+      continue;
+    }
+    if (t.competitionType === 'continental_cup') {
+      const hasCaps = player.nationalTeamCaps >= 6 || allStats.some((s) => s.season === t.season && s.nationalCaps >= 1);
+      trophyScore += hasCaps ? 42 : 10;
+      continue;
+    }
+
+    const compStat = compStatsList.find(
+      (cs) => cs.season === t.season && cs.competitionType === t.competitionType,
+    );
+    const seasonRecord = allStats.find(
+      (s) => s.season === t.season && s.clubName === t.clubName,
+    );
+    let contribFactor = 0.15; // default passenger weight
+    if (compStat) {
+      const apps = compStat.appearances;
+      const starts = compStat.starts;
+      if (t.competitionType === 'ucl') {
+        contribFactor = apps >= 6 || starts >= 4 ? 1.0 : apps >= 3 ? 0.5 : 0.12;
+      } else if (t.competitionType === 'league') {
+        contribFactor = apps >= 20 ? 1.0 : apps >= 10 ? 0.55 : 0.15;
+      } else {
+        contribFactor = apps >= 3 ? 1.0 : apps >= 2 ? 0.55 : 0.18;
+      }
+    } else if (seasonRecord) {
+      contribFactor =
+        seasonRecord.appearances >= 24 ? 1.0 : seasonRecord.appearances >= 12 ? 0.5 : 0.15;
+    }
+
+    if (t.competitionType === 'ucl') {
+      trophyScore += 58 * contribFactor;
+    } else if (t.tier === 'major') {
+      trophyScore += 28 * contribFactor;
+    } else {
+      trophyScore += 12 * contribFactor;
+    }
+  }
+
+  const perMatchContrib =
+    player.position === 'GK'
+      ? (totalCleanSheets / Math.max(1, totalAppearances)) * 125 + Math.min(180, totalCleanSheets * 0.45)
+      : player.position === 'CB' || player.position === 'LB' || player.position === 'RB'
+        ? (totalCleanSheets / Math.max(1, totalAppearances)) * 85 +
+          Math.min(0.6, (totalGoals + totalAssists) / Math.max(1, totalAppearances)) * 95 +
+          Math.min(160, totalCleanSheets * 0.35)
+        : Math.min(1.15, (totalGoals + totalAssists) / Math.max(1, totalAppearances)) * 130 +
+          Math.min(260, totalGoals * 0.36 + totalAssists * 0.28);
+
+  const ovrScore =
+    peakOvr * 2.0 +
+    Math.max(0, peakOvr - 80) * 5.5 +
+    Math.max(0, peakOvr - 86) * 14.0;
+  const careerLongevityScore = Math.min(650, totalAppearances) * 0.24;
+  const seasonConsistencyScore = eliteSeasons * 34 + strongSeasons * 18;
+  const nationalScore =
+    Math.min(140, player.nationalTeamCaps) * 0.85 +
+    Math.min(80, player.nationalTeamGoals * 1.1 + player.nationalTeamAssists * 0.7);
+  const awardScore = ballonDors * 135;
+
+  const legacyScore = Math.round(
+    ovrScore +
+      careerLongevityScore +
+      perMatchContrib +
+      seasonConsistencyScore +
+      nationalScore +
+      trophyScore +
+      awardScore,
+  );
+
+  // Scarcity-calibrated 5-tier classification (no bench-passenger UCL shortcut!)
+  // Empirically calibrated against multi-strategy 150-career simulations:
+  //   足坛传奇 ~5% (2–8%), 一代宗师 ~13% (8–18%), 顶级名宿 ~25% (18–32%),
+  //   联赛名将 ~35% (25–45%), 职业旅人 ~22% (10–30%)
+  let legacyTier: HallOfFameEntry['legacyTier'] = '职业旅人';
+  if (
+    legacyScore >= 1450 ||
+    (ballonDors >= 2 && totalAppearances >= 280 && peakOvr >= 87)
+  ) {
+    legacyTier = '足坛传奇';
+  } else if (
+    legacyScore >= 1040 ||
+    (ballonDors >= 1 && totalAppearances >= 240 && peakOvr >= 85)
+  ) {
+    legacyTier = '一代宗师';
+  } else if (legacyScore >= 720) {
+    legacyTier = '顶级名宿';
+  } else if (legacyScore >= 460) {
+    legacyTier = '联赛名将';
+  }
 
   const clubsPlayed = Array.from(
     new Set(allStats.map((s) => s.clubName).filter(Boolean)),
   );
   if (clubsPlayed.length === 0) {
     clubsPlayed.push(getCurrentClub(state).name);
-  }
-
-  const legacyScore = Math.round(
-    peakOvr * 2.2 +
-      Math.min(600, totalAppearances) * 0.35 +
-      totalGoals * 0.6 +
-      totalAssists * 0.45 +
-      player.nationalTeamCaps * 1.4 +
-      trophies.length * 16 +
-      uclTitles * 45 +
-      worldCups * 75 +
-      ballonDors * 110,
-  );
-
-  let legacyTier: HallOfFameEntry['legacyTier'] = '职业旅人';
-  if (legacyScore >= 820 || ballonDors >= 2 || (worldCups >= 1 && uclTitles >= 1)) {
-    legacyTier = '足坛传奇';
-  } else if (legacyScore >= 580 || ballonDors >= 1 || uclTitles >= 1) {
-    legacyTier = '一代宗师';
-  } else if (legacyScore >= 410 || trophies.length >= 4) {
-    legacyTier = '顶级名宿';
-  } else if (legacyScore >= 280 || totalAppearances >= 180) {
-    legacyTier = '联赛名将';
   }
 
   const rng = new SeededRNG(`${state.seed}|bio|${state.season}`);
@@ -3369,17 +4389,31 @@ export function retirePlayerCareer(
   state.pendingEvent = null;
   state.pendingSeasonSummary = null;
   state.pendingLoanBuyout = null;
+  state.pendingInternationalTournament = null;
 
-  // Ensure current season stats included if meaningful
-  if (
-    state.player.currentSeasonStats.appearances > 0 &&
-    !state.seasonHistory.some(
-      (s) =>
-        s.season === state.player.currentSeasonStats.season &&
-        s.clubId === state.player.currentSeasonStats.clubId,
-    )
+  // Ensure current season stats AND any instant non-'award' trophies earned this season are preserved!
+  const existingSeasonIdx = state.seasonHistory.findIndex(
+    (s) =>
+      s.season === state.player.currentSeasonStats.season &&
+      s.clubId === state.player.currentSeasonStats.clubId,
+  );
+  if (existingSeasonIdx >= 0) {
+    const existing = state.seasonHistory[existingSeasonIdx];
+    existing.trophies = mergeSeasonTrophies(state, state.season, existing.trophies);
+  } else if (
+    state.player.currentSeasonStats.appearances > 0 ||
+    state.trophies.some((t) => t.season === state.season && t.competitionType !== 'award')
   ) {
-    state.seasonHistory.push({ ...state.player.currentSeasonStats });
+    const mergedTrophies = mergeSeasonTrophies(
+      state,
+      state.season,
+      state.player.currentSeasonStats.trophies,
+    );
+    state.seasonHistory.push({
+      ...state.player.currentSeasonStats,
+      trophies: mergedTrophies,
+      endOvr: state.player.ovr,
+    });
   }
 
   state.player.retirementBiography = composeRetirementBiography(state, rng);

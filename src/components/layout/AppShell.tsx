@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Activity,
@@ -29,7 +29,7 @@ import {
 import { COUNTRIES_MAP } from '../../data/countries';
 import { useGameStore, type ActiveTab } from '../../store/useGameStore';
 import { LeftDossier } from './LeftDossier';
-import { StealthTableView } from '../common/StealthTableView';
+import { StealthTableView, type StealthTab } from '../common/StealthTableView';
 
 import { ScheduleMatchTab } from '../tabs/ScheduleMatchTab';
 import { TrainingMedicalTab } from '../tabs/TrainingMedicalTab';
@@ -83,10 +83,15 @@ export const AppShell: React.FC = () => {
     toasts,
     lastAdvanceNotice,
     lastSaveError,
+    hallOfFame,
+    lastHallOfFameEntry,
     setTheme,
     toggleStealthMode,
     setActiveTab,
     returnToTitle,
+    exportCurrentSaveJson,
+    exportCareerShareReportJson,
+    retireCareer,
     pushToast,
     dismissToast,
     clearAdvanceNotice,
@@ -113,8 +118,108 @@ export const AppShell: React.FC = () => {
   const [mobileDossierOpen, setMobileDossierOpen] = useState(false);
   const [seedCopied, setSeedCopied] = useState(false);
   const [tutorialDismissed, setTutorialDismissed] = useState(false);
+  const [stealthTab, setStealthTab] = useState<StealthTab>('schedule');
 
   const currentTab = mapStoreTabToWorkbench(activeTab);
+
+  // Safe global keyboard shortcuts (works in standard & stealth mode)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest?.('[contenteditable="true"]'))
+        ) {
+          return;
+        }
+      }
+
+      // Escape: close cancellable modal or mobile dossier drawer
+      if (e.key === 'Escape') {
+        if (saveModalOpen) {
+          e.preventDefault();
+          setSaveModalOpen(false);
+        } else if (mobileDossierOpen) {
+          e.preventDefault();
+          setMobileDossierOpen(false);
+        }
+        return;
+      }
+
+      if (saveModalOpen) return;
+
+      const store = useGameStore.getState();
+      const curGame = store.game;
+      if (!curGame) return;
+
+      // Space: smart advance only when zero blocking modals / live match / retired
+      if (e.code === 'Space' || e.key === ' ') {
+        const blocked =
+          curGame.activeLiveMatch !== null ||
+          Boolean(curGame.pendingLoanBuyout) ||
+          curGame.pendingEvent !== null ||
+          curGame.pendingSeasonSummary !== null ||
+          curGame.player.retired ||
+          mobileDossierOpen;
+        if (!blocked) {
+          e.preventDefault();
+          store.smartAdvanceWeeks(16);
+        }
+        return;
+      }
+
+      // 1-4: pick active decision option (live moment > pre-match medical > story event)
+      if (e.key >= '1' && e.key <= '4') {
+        const idx = Number(e.key) - 1;
+        const live = curGame.activeLiveMatch;
+        if (live?.pendingMoment?.choices?.[idx]) {
+          e.preventDefault();
+          store.makeLiveMatchChoice(live.pendingMoment.choices[idx].id);
+          return;
+        }
+        if (live?.pendingPreMatchDilemma?.options?.[idx]) {
+          e.preventDefault();
+          store.decidePreMatchMedical(live.pendingPreMatchDilemma.options[idx].id);
+          return;
+        }
+        if (curGame.pendingEvent?.choices?.[idx]) {
+          e.preventDefault();
+          store.chooseStoryOption(curGame.pendingEvent.choices[idx].id);
+          return;
+        }
+        return;
+      }
+
+      // s / t / c / h quick tab switching in both standard and stealth modes
+      const lower = e.key.toLowerCase();
+      if (lower === 's') {
+        e.preventDefault();
+        if (store.theme === 'stealth') setStealthTab('schedule');
+        else store.setActiveTab('hub');
+      } else if (lower === 't') {
+        e.preventDefault();
+        if (store.theme === 'stealth') setStealthTab('training');
+        else store.setActiveTab('training');
+      } else if (lower === 'c') {
+        e.preventDefault();
+        if (store.theme === 'stealth') setStealthTab('contract');
+        else store.setActiveTab('contract');
+      } else if (lower === 'h') {
+        e.preventDefault();
+        if (store.theme === 'stealth') setStealthTab('archive');
+        else store.setActiveTab('archive');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [saveModalOpen, mobileDossierOpen]);
 
   const upcomingFixtures = useMemo(() => {
     if (!game) return [];
@@ -165,6 +270,43 @@ export const AppShell: React.FC = () => {
     } catch {
       pushToast(`当前种子码：${game.seed}`, 'info');
     }
+  };
+
+  const handleExportBackup = () => {
+    const json = exportCurrentSaveJson();
+    if (!json) {
+      pushToast('当前无进行中存档可导出。', 'warning');
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pitchside_backup_${player.name}_${season}_W${week}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast('已导出完整 JSON 备份文件。', 'success');
+  };
+
+  const handleExportShareReport = (includeSeed = false) => {
+    const json = exportCareerShareReportJson(includeSeed);
+    if (!json) {
+      pushToast('当前无进行中生涯可生成分享报告。', 'warning');
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pitchside_share_${player.name}_${season}_W${week}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast(
+      includeSeed
+        ? '已导出无剧透分享报告（含种子码）。'
+        : '已导出无剧透分享报告（不含隐藏数据与种子码）。',
+      'success',
+    );
   };
 
   const renderToastStack = () => {
@@ -257,6 +399,19 @@ export const AppShell: React.FC = () => {
           pendingEvent={game.pendingEvent}
           pendingLoanBuyout={game.pendingLoanBuyout ?? null}
           pendingSeasonSummary={game.pendingSeasonSummary}
+          pendingInternationalTournament={game.pendingInternationalTournament ?? null}
+          discipline={player.discipline}
+          seasonHistory={game.seasonHistory}
+          trophies={game.trophies}
+          careerMemories={player.careerMemories}
+          hallOfFame={hallOfFame}
+          retired={player.retired}
+          retirementBiography={player.retirementBiography}
+          retirementReason={player.retirementReason}
+          lastHallOfFameEntry={lastHallOfFameEntry}
+          nationalTeamCaps={player.nationalTeamCaps}
+          nationalTeamGoals={player.nationalTeamGoals}
+          nationalTeamAssists={player.nationalTeamAssists}
           lastSaveError={lastSaveError}
           currentClubMentorCount={currentClubMentorCount}
           upcomingFixtures={upcomingFixtures}
@@ -269,6 +424,8 @@ export const AppShell: React.FC = () => {
             avgRating: player.currentSeasonStats.avgRating,
           }}
           canAdvance={canAdvance}
+          activeTab={stealthTab}
+          onTabChange={setStealthTab}
           onAdvanceWeek={advanceWeek}
           onSmartAdvance={() => smartAdvanceWeeks(16)}
           onChangeTrainingFocus={(f) => updateTrainingPlan(f, player.trainingIntensity)}
@@ -293,6 +450,10 @@ export const AppShell: React.FC = () => {
           onWalkAwayDeal={walkAwayDeal}
           onLockerRoomAction={performLockerRoomAction}
           onConfirmSeasonSummary={confirmSeasonSummary}
+          onRetireCareer={retireCareer}
+          onExportBackup={handleExportBackup}
+          onExportShareReport={handleExportShareReport}
+          onReturnToTitle={returnToTitle}
           onExitStealth={toggleStealthMode}
           onSave={() => setSaveModalOpen(true)}
         >
@@ -333,6 +494,7 @@ export const AppShell: React.FC = () => {
               type="button"
               onClick={returnToTitle}
               title="返回标题页"
+              aria-label="返回标题页"
               className="h-8 px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0"
             >
               <Home className="w-3.5 h-3.5" />
@@ -382,6 +544,7 @@ export const AppShell: React.FC = () => {
               type="button"
               onClick={() => void handleCopySeed()}
               title="点击复制种子码"
+              aria-label={`复制种子码 ${game.seed}`}
               className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] items-center gap-1.5 cursor-pointer"
             >
               {seedCopied ? (
@@ -396,6 +559,7 @@ export const AppShell: React.FC = () => {
               type="button"
               onClick={() => setTheme(isLight ? 'dark' : 'light')}
               title={isLight ? '切换深色主题' : '切换浅色主题'}
+              aria-label={isLight ? '切换深色主题' : '切换浅色主题'}
               className="h-8 px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1 text-xs cursor-pointer"
             >
               {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
@@ -405,6 +569,7 @@ export const AppShell: React.FC = () => {
               type="button"
               onClick={toggleStealthMode}
               title="一键切换为纯文本表格摸鱼界面"
+              aria-label="切换摸鱼模式"
               className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
             >
               <EyeOff className="w-3.5 h-3.5" />
@@ -416,6 +581,7 @@ export const AppShell: React.FC = () => {
                 type="button"
                 onClick={() => setSaveModalOpen(true)}
                 title={lastSaveError}
+                aria-label="存档异常，打开存档管理"
                 className="h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                 style={{
                   borderColor: 'color-mix(in srgb, var(--accent-crimson) 55%, transparent)',
@@ -431,6 +597,8 @@ export const AppShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setSaveModalOpen(true)}
+              title="存档与数据中心"
+              aria-label="打开存档与数据中心"
               className="h-8 px-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
             >
               <Save className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
@@ -479,6 +647,8 @@ export const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setTutorialDismissed(true)}
+                aria-label="关闭教学提示"
+                title="关闭教学提示"
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />

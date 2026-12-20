@@ -33,7 +33,9 @@ import {
   TRAINING_INTENSITY_META,
   formatMoney,
   getAttrLabels,
+  getRegisteredClubId,
 } from '../../engine/constants';
+import { getPendingSuspensionSummary } from '../../engine/discipline';
 import {
   PRIVATE_STAFF_UPGRADE_COSTS,
   PRIVATE_STAFF_WEEKLY_FEES,
@@ -271,6 +273,8 @@ export const TrainingMedicalTab: React.FC = () => {
   );
   const actualStartRatio = player.currentSeasonStats.starts / playedFixturesCount;
   const actualAppRatio = player.currentSeasonStats.appearances / playedFixturesCount;
+  const isFreeAgent = getRegisteredClubId(player) === null || Boolean(player.isFreeAgent);
+  const pendingSuspensions = getPendingSuspensionSummary(player);
   const promisedMeta = SQUAD_STATUS_META[player.contract.squadStatus];
   const appearanceHealth =
     actualAppRatio >= 0.7
@@ -613,7 +617,7 @@ export const TrainingMedicalTab: React.FC = () => {
                 },
                 {
                   label: '承诺地位',
-                  value: promisedMeta.label,
+                  value: isFreeAgent ? '无（自由身）' : promisedMeta.label,
                 },
               ].map((cell) => (
                 <div
@@ -639,6 +643,47 @@ export const TrainingMedicalTab: React.FC = () => {
           </section>
         </div>
       </div>
+
+      {/* Disciplinary Suspension Notice Banner */}
+      {pendingSuspensions.length > 0 && (
+        <section
+          aria-label="纪律停赛警示"
+          className="rounded-2xl border px-4 py-3 flex flex-wrap items-start justify-between gap-2.5 text-xs"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-surface))',
+            borderColor: 'color-mix(in srgb, var(--accent-crimson) 42%, transparent)',
+            color: 'var(--accent-crimson)',
+          }}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-extrabold">当前处于纪律停赛状态</div>
+              <div className="text-[11.5px] opacity-90 flex flex-wrap items-center gap-1.5">
+                {pendingSuspensions.map((s) => (
+                  <span
+                    key={s.bucket}
+                    className="px-2 py-0.5 rounded-full font-bold tabular-nums"
+                    style={{
+                      backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 16%, transparent)',
+                    }}
+                  >
+                    {s.label} 停赛剩余 {s.games} 场
+                  </span>
+                ))}
+              </div>
+              {player.discipline?.lastDismissalNote && (
+                <div className="text-[11px] opacity-80 break-words">
+                  最近记录：{player.discipline.lastDismissalNote}
+                </div>
+              )}
+            </div>
+          </div>
+          <span className="text-[10.5px] font-semibold opacity-85 shrink-0">
+            停赛期间仍可正常训练维持状态
+          </span>
+        </section>
+      )}
 
       {/* ====================================================================
           2. WEEKLY TRAINING PLAN MATRIX (8 Focus Modules + 4 Intensities)

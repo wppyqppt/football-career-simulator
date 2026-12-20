@@ -3,19 +3,33 @@ import {
   Award,
   BookOpen,
   Calendar,
+  CloudRain,
   Crown,
   Flag,
   History,
   LogOut,
   Milestone,
   Sparkles,
+  Star,
   Trophy,
 } from 'lucide-react';
-import type { SeasonStats, TrophyRecord } from '../../engine/types';
+import type { CareerMatchMemory, CareerMemoryTag, SeasonStats, TrophyRecord } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
 import { formatSeasonLabel, POSITION_META } from '../../engine/constants';
+import { summarizeCareerMemories } from '../../engine/careerMemories';
 import { getStoryArcSummaries } from '../../engine/narrativeEngine';
 import { useGameStore } from '../../store/useGameStore';
+
+const MEMORY_TAG_META: Record<CareerMemoryTag, { label: string; color: string }> = {
+  final_winner: { label: '决赛绝杀', color: 'var(--accent-gold)' },
+  international_glory: { label: '国家荣耀', color: 'var(--accent-gold)' },
+  penalty_redemption: { label: '点球救赎', color: 'var(--accent-emerald)' },
+  injured_trophy: { label: '带伤捧杯', color: 'var(--accent-amber)' },
+  loyalty_stand: { label: '忠诚誓言', color: 'var(--accent-sky)' },
+  former_club_away: { label: '旧主客场', color: 'var(--accent-sky)' },
+  penalty_miss: { label: '失点遗憾', color: 'var(--accent-crimson)' },
+  red_card_heartbreak: { label: '染红饮恨', color: 'var(--accent-crimson)' },
+};
 
 const MILESTONE_LABELS: Record<string, { label: string; color: string }> = {
   debut: { label: '首秀', color: 'var(--accent-emerald)' },
@@ -46,6 +60,10 @@ export const CareerArchiveTab: React.FC = () => {
   const [retiring, setRetiring] = useState(false);
 
   const storyArcs = useMemo(() => (game ? getStoryArcSummaries(game) : []), [game]);
+  const memorySummary = useMemo(
+    () => summarizeCareerMemories(game?.player.careerMemories),
+    [game?.player.careerMemories],
+  );
 
   const combinedRows: (SeasonStats & { isCurrent?: boolean })[] = useMemo(() => {
     if (!game) return [];
@@ -112,6 +130,60 @@ export const CareerArchiveTab: React.FC = () => {
       setRetiring(false);
     }
   };
+
+  const renderMemorySpotlight = (
+    title: string,
+    icon: React.ReactNode,
+    memory: CareerMatchMemory | null,
+    accent: string,
+    emptyText: string,
+  ) => (
+    <div
+      className="rounded-xl border p-4 flex flex-col gap-2.5"
+      style={{
+        backgroundColor: 'var(--bg-elevated)',
+        borderColor: memory
+          ? `color-mix(in srgb, ${accent} 42%, transparent)`
+          : 'var(--border-subtle)',
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold" style={{ color: accent }}>
+          {icon}
+          {title}
+        </span>
+        {memory && (
+          <span
+            className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+            style={{
+              backgroundColor: `color-mix(in srgb, ${MEMORY_TAG_META[memory.tag]?.color ?? accent} 16%, transparent)`,
+              color: MEMORY_TAG_META[memory.tag]?.color ?? accent,
+            }}
+          >
+            {MEMORY_TAG_META[memory.tag]?.label ?? memory.tag}
+          </span>
+        )}
+      </div>
+      {memory ? (
+        <div className="space-y-1.5">
+          <div className="text-sm font-black leading-snug" style={{ color: 'var(--text-primary)' }}>
+            {memory.headline}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+            <span>{formatSeasonLabel(memory.season)} · W{memory.week}</span>
+            <span>{memory.competitionName}</span>
+            <span>vs {memory.opponentName}</span>
+            <span className="font-bold" style={{ color: accent }}>比分 {memory.scoreline}</span>
+            {memory.minute > 0 && <span>{memory.minute}&apos;</span>}
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          {emptyText}
+        </p>
+      )}
+    </div>
+  );
 
   const renderTrophyGroup = (title: string, items: TrophyRecord[], accent: string) => (
     <div
@@ -499,6 +571,121 @@ export const CareerArchiveTab: React.FC = () => {
           {renderTrophyGroup('传奇殿堂级', legendaryTrophies, 'var(--accent-gold)')}
           {renderTrophyGroup('重要赛事锦标', majorTrophies, 'var(--accent-emerald)')}
           {renderTrophyGroup('个人年度大奖', individualTrophies, 'var(--accent-sky)')}
+        </div>
+      </div>
+
+      {/* Career Memories Hall of Highlights */}
+      <div
+        className="rounded-2xl border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Star className="h-4 w-4" style={{ color: 'var(--accent-gold)' }} />
+            <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+              生涯高光与难忘记忆
+            </h3>
+          </div>
+          <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            已铭记 {player.careerMemories?.length ?? 0} 段关键夜晚
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {renderMemorySpotlight(
+            '最辉煌的夜晚 · Greatest Night',
+            <Sparkles className="h-3.5 w-3.5" />,
+            memorySummary.greatestNight,
+            'var(--accent-gold)',
+            '尚未写下封神之夜。继续踏上决赛与国家队大战，书写属于你的传奇时刻。',
+          )}
+          {renderMemorySpotlight(
+            '最大的遗憾 · Biggest Regret',
+            <CloudRain className="h-3.5 w-3.5" />,
+            memorySummary.biggestRegret,
+            'var(--accent-crimson)',
+            '至今未留下重大遗憾时刻——保持这份冷静与好运！',
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <div className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+            生涯最重要的 5 场比赛（Top 5 Matches）
+          </div>
+          {memorySummary.topFiveMatches.length === 0 ? (
+            <div
+              className="rounded-xl border border-dashed py-6 text-center text-xs"
+              style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+            >
+              关键战役的高光与转折记忆将在此永久陈列。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {memorySummary.topFiveMatches.map((mem, idx) => {
+                const tagMeta = MEMORY_TAG_META[mem.tag] ?? {
+                  label: mem.tag,
+                  color: 'var(--text-secondary)',
+                };
+                return (
+                  <div
+                    key={mem.id}
+                    className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span
+                        className="w-5 h-5 rounded-md text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 mt-0.5"
+                        style={{
+                          backgroundColor:
+                            idx === 0
+                              ? 'color-mix(in srgb, var(--accent-gold) 22%, transparent)'
+                              : 'var(--bg-surface)',
+                          color: idx === 0 ? 'var(--accent-gold)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0"
+                            style={{
+                              backgroundColor: `color-mix(in srgb, ${tagMeta.color} 16%, transparent)`,
+                              color: tagMeta.color,
+                            }}
+                          >
+                            {tagMeta.label}
+                          </span>
+                          <span className="text-xs font-bold break-words" style={{ color: 'var(--text-primary)' }}>
+                            {mem.headline}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          <span>{formatSeasonLabel(mem.season)} W{mem.week}</span>
+                          <span>{mem.competitionName}</span>
+                          <span>vs {mem.opponentName}</span>
+                          {mem.minute > 0 && <span>{mem.minute}&apos;</span>}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className="rounded-lg border px-2.5 py-1 text-xs font-black tabular-nums shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: tagMeta.color,
+                      }}
+                    >
+                      {mem.scoreline}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 

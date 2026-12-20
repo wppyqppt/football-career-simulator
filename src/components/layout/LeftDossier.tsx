@@ -22,6 +22,7 @@ import {
   getRegisteredClubId,
 } from '../../engine/constants';
 import { COUNTRIES_MAP } from '../../data/countries';
+import { getPendingSuspensionSummary } from '../../engine/discipline';
 import { CAREER_IMPRINT_CATALOG, TRAITS_MAP, getRoleById } from '../../data/rolesAndTraits';
 import { useGameStore } from '../../store/useGameStore';
 import { PlayerCard } from '../common/PlayerCard';
@@ -93,7 +94,11 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
         ? 'var(--accent-gold)'
         : 'var(--text-muted)';
 
-  const yearsRemaining = Math.max(0, player.contract.endSeason - season + 1);
+  const contractExpiringThisSeason = player.contract.endSeason <= season;
+  const contractRemainingLabel = contractExpiringThisSeason
+    ? '本季到期'
+    : `剩余 ${player.contract.endSeason - season + 1} 季`;
+  const pendingSuspensions = getPendingSuspensionSummary(player);
   const promise = player.lockerRoom.promiseTracker;
   const promisedMeta = SQUAD_STATUS_META[promise.promisedStatus];
   const hasPlayingTimeWarning =
@@ -233,6 +238,32 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
             </span>
           </div>
         ) : null}
+
+        {/* Disciplinary Suspension Badges */}
+        {pendingSuspensions.length > 0 && (
+          <div
+            className="rounded-xl border p-2 flex flex-wrap items-center gap-1.5 text-[11px]"
+            style={{
+              borderColor: 'color-mix(in srgb, var(--accent-crimson) 42%, transparent)',
+              backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, transparent)',
+              color: 'var(--accent-crimson)',
+            }}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-bold">停赛中：</span>
+            {pendingSuspensions.map((s) => (
+              <span
+                key={s.bucket}
+                className="px-1.5 py-0.5 rounded font-semibold tabular-nums"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 16%, transparent)',
+                }}
+              >
+                {s.label} 余{s.games}场
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Club & Contract Summary */}
@@ -290,9 +321,14 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
                 <span>合同剩余</span>
                 <span
                   className="font-semibold"
-                  style={{ color: yearsRemaining <= 1 ? 'var(--accent-amber)' : 'var(--text-primary)' }}
+                  style={{
+                    color:
+                      player.contract.endSeason <= season + 1
+                        ? 'var(--accent-amber)'
+                        : 'var(--text-primary)',
+                  }}
                 >
-                  {yearsRemaining} 年（至 {player.contract.endSeason + 1}夏）
+                  {contractRemainingLabel}（至 {player.contract.endSeason + 1}夏）
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">

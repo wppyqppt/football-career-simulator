@@ -8,10 +8,12 @@ import {
   Clock,
   FastForward,
   Filter,
+  Flag,
   Flame,
   Newspaper,
   Pause,
   Play,
+  Shield,
   ShieldAlert,
   SkipForward,
   SlidersHorizontal,
@@ -26,12 +28,21 @@ import { useGameStore } from '../../store/useGameStore';
 import type {
   AutoPlayStyle,
   AutoStopSettings,
+  DisciplineBucket,
   LiveMatchEvent,
   MatchFixture,
   NewsArticle,
   NewsVoice,
+  OpponentTacticalProfile,
   PacingPreset,
+  TacticalInstructionChoice,
 } from '../../engine/types';
+import { COUNTRIES_MAP } from '../../data/countries';
+import {
+  YELLOW_CARD_BAN_THRESHOLD,
+  getDisciplineBucketLabel,
+  getPendingSuspensionSummary,
+} from '../../engine/discipline';
 import {
   BODY_PART_META,
   SQUAD_STATUS_META,
@@ -75,6 +86,27 @@ const AUTO_PLAY_STYLES: { id: AutoPlayStyle; label: string }[] = [
   { id: 'creative', label: '创造' },
   { id: 'aggressive', label: '激进' },
 ];
+
+const OPPONENT_TACTIC_LABELS: Record<OpponentTacticalProfile, { label: string; accent: string }> = {
+  gegenpress: { label: '高位逼抢', accent: 'var(--accent-crimson)' },
+  catenaccio: { label: '铁桶防反', accent: 'var(--accent-sky)' },
+  high_line: { label: '高位防线', accent: 'var(--accent-amber)' },
+  wing_play: { label: '边路压上', accent: 'var(--accent-emerald)' },
+  balanced: { label: '均衡阵型', accent: 'var(--text-secondary)' },
+};
+
+const ACTIVE_INSTRUCTION_LABELS: Record<TacticalInstructionChoice, string> = {
+  obey_defend: '临场指令：回收防守',
+  hold_counter: '临场指令：稳守反击',
+  high_press: '临场指令：高位压迫',
+};
+
+const INTL_STAGE_LABELS: Record<string, string> = {
+  qf: '1/4 决赛 (QF)',
+  sf: '半决赛 (SF)',
+  final: '决赛 (FINAL)',
+  completed: '已落幕',
+};
 
 const STOP_REASON_META: Record<
   AdvanceStopReason,
@@ -429,6 +461,36 @@ export const ScheduleMatchTab: React.FC = () => {
     });
   }
 
+  // Discipline suspension / yellow-card accumulation alerts
+  const pendingSuspensions = getPendingSuspensionSummary(game.player);
+  if (pendingSuspensions.length > 0) {
+    situationGoals.push({
+      id: 'discipline_suspended',
+      tag: '纪律停赛警报',
+      text: `${pendingSuspensions.map((s) => `${s.label}停赛${s.games}场`).join(' · ')}，相应赛事将无法进入比赛名单`,
+      accent: 'var(--accent-crimson)',
+      actionLabel: '查看状态',
+      onAction: () => setActiveTab('training'),
+    });
+  } else if (game.player.discipline) {
+    const buckets: DisciplineBucket[] = ['league', 'domestic_cup', 'continental', 'international'];
+    const nearBan = buckets
+      .map((b) => ({
+        bucket: b,
+        yellows: game.player.discipline!.yellowsByBucket[b] ?? 0,
+        threshold: YELLOW_CARD_BAN_THRESHOLD[b],
+      }))
+      .filter((x) => x.yellows > 0 && x.yellows === x.threshold - 1);
+    if (nearBan.length > 0) {
+      situationGoals.push({
+        id: 'discipline_yellow_warn',
+        tag: '洗牌预警',
+        text: `${nearBan.map((x) => `${getDisciplineBucketLabel(x.bucket)}已领${x.yellows}黄`).join(' · ')}，再吃 1 黄将停赛 1 场`,
+        accent: 'var(--accent-amber)',
+      });
+    }
+  }
+
   // Contract countdown / Bosman window
   if (!isFreeAgent && !game.player.preSignedContract) {
     if (game.player.contract.endSeason <= game.season && game.week >= 27) {
@@ -479,8 +541,122 @@ export const ScheduleMatchTab: React.FC = () => {
       (!live.fixture.isHome ? playerClub?.shortName ?? '本方' : live.fixture.opponentName)
     : '';
 
+  const pendingIntl = game.pendingInternationalTournament ?? null;
+  const intlMatches = pendingIntl?.matches ?? [];
+  const intlStageLabel = pendingIntl
+    ? INTL_STAGE_LABELS[pendingIntl.currentStage ?? ''] ?? pendingIntl.stageReached
+    : '';
+  const liveOppProfile = live
+    ? live.opponentTacticalProfile ?? live.fixture.opponentTacticalProfile
+    : undefined;
+  const liveOppTactic = liveOppProfile ? OPPONENT_TACTIC_LABELS[liveOppProfile] : undefined;
+  const liveInstructionLabel = live?.activeInstruction
+    ? ACTIVE_INSTRUCTION_LABELS[live.activeInstruction]
+    : null;
+  const liveTotalMinutes = live?.extraTimePlayed ? 120 : 90;
+
   return (
     <div className="flex flex-col gap-4 pb-6">
+      {/* ====================================================================
+          0. INTERNATIONAL TOURNAMENT KNOCKOUT BANNER (When Active)
+      ==================================================================== */}
+      {pendingIntl && (
+        <section
+          aria-label="国家队大赛淘汰赛进行中"
+          className="rounded-2xl border-2 p-4 space-y-3 shadow-lg"
+          style={{
+            background:
+              'linear-gradient(135deg, color-mix(in srgb, var(--accent-sky) 14%, var(--bg-surface)) 0%, var(--bg-surface) 60%, color-mix(in srgb, var(--accent-gold) 10%, var(--bg-surface)) 100%)',
+            borderColor: 'color-mix(in srgb, var(--accent-sky) 55%, transparent)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black"
+                style={{ backgroundColor: 'var(--accent-sky)', color: '#04131c' }}
+              >
+                <Flag className="w-3 h-3" />
+                国家队大赛淘汰赛进行中
+              </span>
+              <h3 className="text-sm sm:text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
+                {pendingIntl.name}（{pendingIntl.year}）
+              </h3>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
+              <span
+                className="px-2 py-0.5 rounded-full border"
+                style={{
+                  color: 'var(--accent-gold)',
+                  borderColor: 'color-mix(in srgb, var(--accent-gold) 45%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
+                }}
+              >
+                当前阶段：{intlStageLabel}
+              </span>
+              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                个人 {pendingIntl.playerMatches}场 / {pendingIntl.playerGoals}球 / {pendingIntl.playerAssists}助
+              </span>
+            </div>
+          </div>
+
+          {intlMatches.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {intlMatches.map((m) => {
+                const homeName = COUNTRIES_MAP[m.homeCountryCode]?.name ?? m.homeCountryCode;
+                const awayName = COUNTRIES_MAP[m.awayCountryCode]?.name ?? m.awayCountryCode;
+                const isActive = pendingIntl.activeFixtureId === m.id;
+                const isPlayerMatch =
+                  m.homeCountryCode === game.player.nationality ||
+                  m.awayCountryCode === game.player.nationality;
+                return (
+                  <div
+                    key={m.id}
+                    className="rounded-xl border px-2.5 py-2 text-[11px] space-y-1"
+                    style={{
+                      backgroundColor: isActive
+                        ? 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-elevated))'
+                        : 'var(--bg-elevated)',
+                      borderColor: isActive
+                        ? 'var(--accent-gold)'
+                        : isPlayerMatch
+                          ? 'color-mix(in srgb, var(--accent-sky) 45%, transparent)'
+                          : 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                      <span style={{ color: isActive ? 'var(--accent-gold)' : 'var(--text-muted)' }}>
+                        {m.roundName}
+                      </span>
+                      <span style={{ color: m.played ? 'var(--accent-emerald)' : 'var(--text-muted)' }}>
+                        {m.played ? '已赛' : isActive ? '焦点待战' : '待赛'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5 font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      <span className="truncate">{homeName}</span>
+                      <span className="shrink-0 font-black">
+                        {m.played && m.homeScore != null && m.awayScore != null
+                          ? `${m.homeScore}:${m.awayScore}`
+                          : 'vs'}
+                      </span>
+                      <span className="truncate text-right">{awayName}</span>
+                    </div>
+                    {(m.extraTime || m.penaltyShootout) && (
+                      <div className="text-[10px] tabular-nums" style={{ color: 'var(--accent-amber)' }}>
+                        {m.extraTime ? '含加时' : ''}
+                        {m.penaltyShootout
+                          ? `${m.extraTime ? ' · ' : ''}点球 ${m.penaltyShootout.homePen}-${m.penaltyShootout.awayPen}`
+                          : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* ====================================================================
           1. LIVE FLOODLIGHT STADIUM KEY MATCH BROADCAST (Pinned Top)
       ==================================================================== */}
@@ -548,6 +724,43 @@ export const ScheduleMatchTab: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              {liveOppTactic && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                  style={{
+                    color: liveOppTactic.accent,
+                    backgroundColor: `color-mix(in srgb, ${liveOppTactic.accent} 12%, transparent)`,
+                    borderColor: `color-mix(in srgb, ${liveOppTactic.accent} 36%, transparent)`,
+                  }}
+                >
+                  <Shield className="w-3 h-3" />
+                  对手：{liveOppTactic.label}
+                </span>
+              )}
+              {liveInstructionLabel && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                  style={{
+                    color: 'var(--accent-emerald)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)',
+                  }}
+                >
+                  {liveInstructionLabel}
+                </span>
+              )}
+              {live.dismissedAtMinute != null && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-black border"
+                  style={{
+                    color: '#fff',
+                    backgroundColor: 'var(--accent-crimson)',
+                    borderColor: 'var(--accent-crimson)',
+                  }}
+                >
+                  红牌离场 {live.dismissedAtMinute}&apos;
+                </span>
+              )}
               {live.playedWithInjection && (
                 <span
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
@@ -637,8 +850,34 @@ export const ScheduleMatchTab: React.FC = () => {
                   }}
                 >
                   <Clock className="w-3 h-3" />
-                  {live.finished ? 'FT 90\'' : `${live.minute}'`}
+                  {live.finished
+                    ? live.extraTimePlayed
+                      ? 'AET 120\''
+                      : 'FT 90\''
+                    : live.extraTimePlayed && live.minute > 90
+                      ? `${live.minute}' 加时赛`
+                      : `${live.minute}'`}
                 </div>
+                {live.extraTimePlayed && !live.finished && (
+                  <div
+                    className="mt-1 text-[10.5px] font-bold tabular-nums"
+                    style={{ color: 'var(--accent-amber)' }}
+                  >
+                    90&apos;+ 加时赛
+                  </div>
+                )}
+                {live.penaltyShootout && (
+                  <div
+                    className="mt-1 px-2 py-0.5 rounded-full text-[10.5px] font-black tabular-nums border"
+                    style={{
+                      color: 'var(--accent-gold)',
+                      borderColor: 'color-mix(in srgb, var(--accent-gold) 50%, transparent)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                    }}
+                  >
+                    点球大战 ({live.penaltyShootout.homePen} - {live.penaltyShootout.awayPen})
+                  </div>
+                )}
               </div>
 
               {/* Away */}
@@ -668,7 +907,7 @@ export const ScheduleMatchTab: React.FC = () => {
               </div>
             </div>
 
-            {/* 0' - 45' - 90' Minute Progress Track */}
+            {/* 0' - 45' - 90' (120' ET) Minute Progress Track */}
             <div className="mt-4 max-w-2xl mx-auto">
               <div
                 className="relative h-2 rounded-full overflow-hidden"
@@ -677,7 +916,7 @@ export const ScheduleMatchTab: React.FC = () => {
                 <div
                   className="h-full rounded-full transition-all duration-300"
                   style={{
-                    width: `${Math.min(100, (live.minute / 90) * 100)}%`,
+                    width: `${Math.min(100, (live.minute / liveTotalMinutes) * 100)}%`,
                     background:
                       'linear-gradient(90deg, var(--accent-emerald), var(--accent-gold))',
                   }}
@@ -685,9 +924,24 @@ export const ScheduleMatchTab: React.FC = () => {
                 {/* Halftime marker */}
                 <span
                   aria-hidden="true"
-                  className="absolute top-0 bottom-0 left-1/2 w-[2px] -translate-x-1/2"
-                  style={{ backgroundColor: 'var(--bg-surface)', opacity: 0.9 }}
+                  className="absolute top-0 bottom-0 w-[2px] -translate-x-1/2"
+                  style={{
+                    left: `${(45 / liveTotalMinutes) * 100}%`,
+                    backgroundColor: 'var(--bg-surface)',
+                    opacity: 0.9,
+                  }}
                 />
+                {live.extraTimePlayed && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 bottom-0 w-[2px] -translate-x-1/2"
+                    style={{
+                      left: '75%',
+                      backgroundColor: 'var(--accent-amber)',
+                      opacity: 0.95,
+                    }}
+                  />
+                )}
               </div>
               <div
                 className="mt-1 flex items-center justify-between text-[10px] tabular-nums"
@@ -695,7 +949,14 @@ export const ScheduleMatchTab: React.FC = () => {
               >
                 <span>0&apos; 开球</span>
                 <span>45&apos; 中场休息</span>
-                <span>90&apos; 终场</span>
+                {live.extraTimePlayed ? (
+                  <>
+                    <span>90&apos; 常规</span>
+                    <span style={{ color: 'var(--accent-amber)' }}>120&apos; 加时终场</span>
+                  </>
+                ) : (
+                  <span>90&apos; 终场</span>
+                )}
               </div>
             </div>
           </div>
@@ -758,7 +1019,7 @@ export const ScheduleMatchTab: React.FC = () => {
               </p>
 
               <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                {live.pendingPreMatchDilemma.options.map((opt) => {
+                {live.pendingPreMatchDilemma.options.map((opt, idx) => {
                   const isInject = opt.id === 'inject';
                   const isRest = opt.id === 'rest';
                   const borderAccent = isInject
@@ -782,6 +1043,16 @@ export const ScheduleMatchTab: React.FC = () => {
                           className="text-xs font-bold leading-snug"
                           style={{ color: 'var(--text-primary)' }}
                         >
+                          <kbd
+                            className="mr-1.5 px-1 py-0.5 rounded text-[9.5px] font-mono border align-middle"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            {idx + 1}
+                          </kbd>
                           {opt.label}
                         </span>
                         <QualitativeBadge odds={opt.oddsLabel} size="sm" />
@@ -864,7 +1135,7 @@ export const ScheduleMatchTab: React.FC = () => {
                     : 'sm:grid-cols-3'
                 }`}
               >
-                {live.pendingMoment.choices.map((choice) => {
+                {live.pendingMoment.choices.map((choice, idx) => {
                   const isStage3 = choice.signatureTraitStage === 3;
                   const isStage2 = choice.signatureTraitStage === 2;
                   const hasSignature = isStage2 || isStage3;
@@ -905,6 +1176,16 @@ export const ScheduleMatchTab: React.FC = () => {
                           className="text-xs sm:text-[13px] font-bold group-hover:underline"
                           style={{ color: hasSignature ? sigColor : 'var(--text-primary)' }}
                         >
+                          <kbd
+                            className="mr-1.5 px-1 py-0.5 rounded text-[9.5px] font-mono border align-middle"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            {idx + 1}
+                          </kbd>
                           {choice.label}
                         </span>
                         <QualitativeBadge odds={choice.oddsLabel} size="sm" />

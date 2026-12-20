@@ -161,7 +161,11 @@ export const ContractTransferTab: React.FC = () => {
   const expectedRatio = SQUAD_STATUS_META[pt.promisedStatus]?.expectedStartRatio ?? 0.5;
   const actualPct = Math.round(pt.actualStartRatio * 100);
   const expectedPct = Math.round(expectedRatio * 100);
-  const contractYearsLeft = Math.max(0, contract.endSeason - season);
+  const contractYearsLeft = contract.endSeason - season;
+  const contractRemainingLabel =
+    contract.endSeason <= season
+      ? '本季到期'
+      : `剩余 ${contract.endSeason - season + 1} 季`;
 
   const displayWageGross = isFreeAgent ? 0 : contract.weeklyWageGross;
   const displayWageNet = isFreeAgent ? 0 : contract.weeklyWageNet;
@@ -746,7 +750,7 @@ export const ContractTransferTab: React.FC = () => {
                     : 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)',
               }}
             >
-              {isFreeAgent ? '自由身无合同' : contractYearsLeft === 0 ? '合同本季到期' : `剩余 ${contractYearsLeft} 赛季`}
+              {isFreeAgent ? '自由身无合同' : contractRemainingLabel}
             </span>
           </div>
 
@@ -899,8 +903,10 @@ export const ContractTransferTab: React.FC = () => {
             <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
               <div className="flex items-center justify-between text-xs">
                 <span style={{ color: 'var(--text-secondary)' }}>合同承诺地位</span>
-                <span className="font-black" style={{ color: 'var(--accent-gold)' }}>
-                  {SQUAD_STATUS_META[pt.promisedStatus].label}（预期 ≥{expectedPct}%）
+                <span className="font-black" style={{ color: isFreeAgent ? 'var(--text-muted)' : 'var(--accent-gold)' }}>
+                  {isFreeAgent
+                    ? '无（自由身）'
+                    : `${SQUAD_STATUS_META[pt.promisedStatus].label}（预期 ≥${expectedPct}%）`}
                 </span>
               </div>
 

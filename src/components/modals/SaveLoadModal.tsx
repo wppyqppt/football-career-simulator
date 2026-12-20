@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -47,6 +47,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   const customPacks = useGameStore((s) => s.customPacks);
   const lastSuccessfulSaveAt = useGameStore((s) => s.lastSuccessfulSaveAt);
   const lastSaveError = useGameStore((s) => s.lastSaveError);
+  const storagePersistent = useGameStore((s) => s.storagePersistent);
   const pendingSaveRevision = useGameStore((s) => s.pendingSaveRevision);
   const persistedSaveRevision = useGameStore((s) => s.persistedSaveRevision);
   const saveNow = useGameStore((s) => s.saveNow);
@@ -75,6 +76,25 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   const [packStatus, setPackStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const [showSample, setShowSample] = useState(false);
   const packFileRef = useRef<HTMLInputElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      closeButtonRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -256,17 +276,21 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
               <h2 className="text-base font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
                 存档与数据中心
               </h2>
-              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                本地 IndexedDB 持久化 · JSON 跨设备迁移 · 世界数据包扩展
+              <p className="text-[11px]" style={{ color: storagePersistent ? 'var(--text-muted)' : 'var(--accent-amber)' }}>
+                {storagePersistent
+                  ? '本地 IndexedDB 已持久保存 · JSON 跨设备迁移 · 世界数据包扩展'
+                  : '当前为非持久化内存暂存模式 · 请定期导出 JSON 备份防丢档'}
               </p>
             </div>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 transition-colors cursor-pointer"
             style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-surface)' }}
             aria-label="关闭弹窗"
+            title="关闭弹窗 (Esc)"
           >
             <X className="h-4 w-4" />
           </button>
@@ -317,6 +341,39 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {!storagePersistent && (
+            <div
+              className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 14%, var(--bg-elevated))',
+                borderColor: 'color-mix(in srgb, var(--accent-amber) 50%, transparent)',
+                color: 'var(--accent-amber)',
+              }}
+              role="alert"
+            >
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="leading-snug">
+                  <div className="font-bold">当前处于非持久化内存暂存模式</div>
+                  <div className="opacity-90 break-words">
+                    浏览器未授予本地数据库持久存储（如无痕窗口或权限受限），刷新或关闭页面将丢失进度，请务必立即导出 JSON 备份！
+                  </div>
+                </div>
+              </div>
+              {game && (
+                <button
+                  type="button"
+                  onClick={handleDownloadJson}
+                  className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-bold shrink-0 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-amber)', color: '#1b1404' }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  一键导出 JSON 备份
+                </button>
+              )}
+            </div>
+          )}
+
           {lastSaveError && (
             <div
               className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -363,6 +420,17 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                     <div>当前位于标题页，可从下方读取历史生涯存档。</div>
                   )}
                   <div className="text-[11px] tabular-nums flex flex-wrap items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-semibold"
+                      style={{
+                        color: storagePersistent ? 'var(--accent-emerald)' : 'var(--accent-amber)',
+                        backgroundColor: storagePersistent
+                          ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                          : 'color-mix(in srgb, var(--accent-amber) 14%, transparent)',
+                      }}
+                    >
+                      {storagePersistent ? '本地数据库已持久保存' : '内存暂存模式（非持久化）'}
+                    </span>
                     <span>
                       上次成功保存：
                       {lastSuccessfulSaveAt

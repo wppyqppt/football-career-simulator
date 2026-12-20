@@ -2214,7 +2214,8 @@ export function updateWeeklyFinances(
 } {
   const finance = player.finance;
   const tierMeta = LIFESTYLE_META[finance.lifestyleTier];
-  const netWage = Math.max(0, player.contract.weeklyWageNet);
+  const isFreeAgent = Boolean(player.isFreeAgent);
+  const netWage = isFreeAgent ? 0 : Math.max(0, player.contract.weeklyWageNet);
 
   // Follower growth driven by reputation, lifestyle, and PR team
   const prLevel = finance.privateStaff.prTeamLevel;
@@ -2226,7 +2227,10 @@ export function updateWeeklyFinances(
 
   // Commercial sponsorship income
   const marketFactor = 0.5 + clamp(countryCommercialMarket, 1, 100) / 100;
-  const imageShareFactor = 0.55 + clamp(player.contract.imageRightsPercent, 0, 100) / 140;
+  // Free agents use a uniform commercial rights baseline (never inheriting old contract imageRightsPercent or taxRate)
+  const imageShareFactor = isFreeAgent
+    ? 0.75
+    : 0.55 + clamp(player.contract.imageRightsPercent, 0, 100) / 140;
   const followerBonus = Math.sqrt(Math.max(0, finance.socialFollowers)) * 2.2;
   const sponsorRaw =
     (Math.pow(Math.max(0, player.reputation - 18), 1.95) * 8 + followerBonus) *
