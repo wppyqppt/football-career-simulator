@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #09110c;
+  --bg-surface: #0e1812;
+  --bg-elevated: #14221a;
+  --bg-hover: #1b2d23;
+  --border-subtle: rgba(167, 243, 208, 0.10);
+  --border-strong: rgba(167, 243, 208, 0.22);
+  --text-primary: #f1efe7;
+  --text-secondary: #a8b5ab;
+  --text-muted: #6c7d71;
+  --accent-emerald: #10b981;
+  --accent-gold: #eab308;
+  --accent-amber: #f59e0b;
+  --accent-crimson: #ef4444;
+  --accent-sky: #38bdf8;
+}
+
+html.light {
+  --bg-canvas: #f4f5f0;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ecefe8;
+  --bg-hover: #e2e7dc;
+  --border-subtle: rgba(15, 34, 22, 0.10);
+  --border-strong: rgba(15, 34, 22, 0.22);
+  --text-primary: #142018;
+  --text-secondary: #435449;
+  --text-muted: #6b7d72;
+  --accent-emerald: #059669;
+  --accent-gold: #ca8a04;
+  --accent-amber: #d97706;
+  --accent-crimson: #dc2626;
+  --accent-sky: #0284c7;
+}
+
+html.stealth {
+  --bg-canvas: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8f9fa;
+  --bg-hover: #f1f3f5;
+  --border-subtle: #dee2e6;
+  --border-strong: #adb5bd;
+  --text-primary: #212529;
+  --text-secondary: #495057;
+  --text-muted: #868e96;
+  --accent-emerald: #212529;
+  --accent-gold: #495057;
+  --accent-amber: #495057;
+  --accent-crimson: #343a40;
+  --accent-sky: #495057;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  margin: 0;
+  min-height: 100vh;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* Pitch Tactical Grid Background (subtle) */
+.pitch-bg {
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(16, 185, 129, 0.09), transparent 70%),
+    linear-gradient(to right, rgba(167, 243, 208, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(167, 243, 208, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 40px 40px, 40px 40px;
+}
+
+html.light .pitch-bg {
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(5, 150, 105, 0.07), transparent 70%),
+    linear-gradient(to right, rgba(15, 34, 22, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 34, 22, 0.03) 1px, transparent 1px);
+}
+
+html.stealth .pitch-bg {
+  background-image: none;
+}
+
+/* Player Card Metallic Tiers */
+.card-tier-bronze {
+  background: linear-gradient(145deg, #271b14 0%, #17120e 55%, #302016 100%);
+  border: 1px solid rgba(205, 133, 63, 0.45);
+  box-shadow: 0 8px 24px -8px rgba(180, 100, 40, 0.25);
+}
+
+.card-tier-silver {
+  background: linear-gradient(145deg, #1d262c 0%, #11171b 55%, #27343d 100%);
+  border: 1px solid rgba(203, 213, 225, 0.42);
+  box-shadow: 0 8px 24px -8px rgba(148, 163, 184, 0.22);
+}
+
+.card-tier-gold {
+  background: linear-gradient(145deg, #2c240d 0%, #161409 55%, #3a2e0e 100%);
+  border: 1px solid rgba(234, 179, 8, 0.55);
+  box-shadow: 0 10px 28px -8px rgba(234, 179, 8, 0.30);
+}
+
+.card-tier-legend {
+  background: linear-gradient(135deg, #102a1f 0%, #0d161b 42%, #2c210b 100%);
+  border: 1px solid rgba(250, 204, 21, 0.72);
+  box-shadow: 0 12px 32px -6px rgba(16, 185, 129, 0.32), 0 0 0 1px rgba(250, 204, 21, 0.2) inset;
+}
+
+html.light .card-tier-bronze {
+  background: linear-gradient(145deg, #fdf6ee 0%, #f5e6d5 100%);
+  border-color: rgba(180, 100, 40, 0.45);
+}
+html.light .card-tier-silver {
+  background: linear-gradient(145deg, #f8fafc 0%, #e2e8f0 100%);
+  border-color: rgba(100, 116, 139, 0.45);
+}
+html.light .card-tier-gold {
+  background: linear-gradient(145deg, #fefce8 0%, #fef08a 100%);
+  border-color: rgba(202, 138, 4, 0.55);
+}
+html.light .card-tier-legend {
+  background: linear-gradient(135deg, #ecfdf5 0%, #fef9c3 100%);
+  border-color: rgba(5, 150, 105, 0.65);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
