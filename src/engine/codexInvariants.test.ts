@@ -2289,4 +2289,241 @@ describe('Codex Round 2 — 11 New Cross-System Regression Invariants (#15-#24, 
     expect(nonTop9Wins).toBeGreaterThan(0);
     expect(jpnWins).toBeGreaterThan(0);
   }, 120_000);
+
+  // 27. preSignedContractLocksLowLevelRegistration
+  it('27. preSignedContractLocksLowLevelRegistration: direct changeClubRegistration rejects transfer/loan/buyout/wrong bosman and preserves preSignedContract', () => {
+    const s = makeFreshState('INV-27-BOSMAN-LOCK');
+    const origClubId = s.player.clubId;
+    const allClubIds = Object.keys(s.world.clubs).filter((id) => id !== origClubId);
+    const bosmanClubId = allClubIds[0];
+    const thirdClubId = allClubIds[1];
+
+    s.player.preSignedContract = {
+      ...s.player.contract,
+      clubId: bosmanClubId,
+      startSeason: s.season + 1,
+      endSeason: s.season + 3,
+      years: 3,
+    };
+    const snapshotPreSigned = structuredClone(s.player.preSignedContract);
+
+    // Transfer rejected
+    const txRes = changeClubRegistration(
+      s,
+      {
+        kind: 'transfer',
+        targetClubId: thirdClubId,
+        agreedTerms: { ...s.player.contract, clubId: thirdClubId },
+        transferFee: 10_000_000,
+      },
+      new SeededRNG('INV-27-TX'),
+    );
+    expect(txRes.rejected).toBe(true);
+    expect(txRes.movedToClubId).toBe(origClubId);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    // Loan rejected
+    const loanRes = changeClubRegistration(
+      s,
+      {
+        kind: 'loan',
+        targetClubId: thirdClubId,
+        agreedTerms: { ...s.player.contract, clubId: thirdClubId },
+      },
+      new SeededRNG('INV-27-LOAN'),
+    );
+    expect(loanRes.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    // Buyout rejected
+    const buyoutRes = changeClubRegistration(
+      s,
+      {
+        kind: 'loan_buyout',
+        targetClubId: thirdClubId,
+        agreedTerms: { ...s.player.contract, clubId: thirdClubId },
+        loanBuyFee: 8_000_000,
+      },
+      new SeededRNG('INV-27-BUYOUT'),
+    );
+    expect(buyoutRes.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    // Mismatched bosman_join (wrong target club or missing activation reason) rejected
+    const wrongBosman = changeClubRegistration(
+      s,
+      {
+        kind: 'bosman_join',
+        targetClubId: thirdClubId,
+        agreedTerms: { ...s.player.contract, clubId: thirdClubId },
+        reason: 'bosman_activation',
+      },
+      new SeededRNG('INV-27-WRONG-BOSMAN'),
+    );
+    expect(wrongBosman.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    const missingReason = changeClubRegistration(
+      s,
+      {
+        kind: 'bosman_join',
+        targetClubId: bosmanClubId,
+        agreedTerms: snapshotPreSigned,
+      },
+      new SeededRNG('INV-27-NO-REASON'),
+    );
+    expect(missingReason.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    // Legitimate activation with matching club & reason='bosman_activation' succeeds
+    const actRes = changeClubRegistration(
+      s,
+      {
+        kind: 'bosman_join',
+        targetClubId: bosmanClubId,
+        agreedTerms: snapshotPreSigned,
+        reason: 'bosman_activation',
+      },
+      new SeededRNG('INV-27-ACT'),
+    );
+    expect(actRes.rejected).toBeFalsy();
+    expect(actRes.movedToClubId).toBe(bosmanClubId);
+    expect(s.player.clubId).toBe(bosmanClubId);
+    expect(s.player.preSignedContract).toBeNull();
+  });
+
+  // 28. instantFinalTrophyPersistsToSeasonSummaryAndHistory
+  it('28. instantFinalTrophyPersistsToSeasonSummaryAndHistory: instant final trophy appears exactly once in trophies, summary.trophiesWon, and seasonHistory', () => {
+    const s = makeFreshState('INV-28-INSTANT-TROPHY');
+    const club = s.world.clubs[s.player.clubId];
+    const uclComp = s.world.continental.ucl;
+    const oppId = Object.keys(s.world.clubs).find((id) => id !== club.id)!;
+    const oppClub = s.world.clubs[oppId];
+    const finalFxId = `fx_inv28_ucl_final_${s.season}`;
+    const trophyId = `tr_cont_ucl_${s.season}`;
+    const compName = uclComp.name;
+
+    // Seed an eligible UCL Final match & register it in both fixtures and uclComp.fixtures
+    if (uclComp.fixtures) {
+      for (const f of uclComp.fixtures) {
+        f.played = true;
+      }
+      uclComp.fixtures.push({
+        id: finalFxId,
+        competitionId: 'ucl',
+        stage: 'final',
+        roundName: '决赛',
+        matchday: 1,
+        week: s.week,
+        homeClubId: club.id,
+        awayClubId: oppClub.id,
+        played: false,
+      });
+    }
+    uclComp.championClubId = null;
+    s.fixtures.push({
+      id: finalFxId,
+      season: s.season,
+      week: s.week,
+      competitionType: 'ucl',
+      competitionId: 'ucl',
+      competitionName: compName,
+      roundName: '决赛',
+      homeClubId: club.id,
+      awayClubId: oppClub.id,
+      opponentName: oppClub.name,
+      isHome: true,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 5,
+      played: false,
+    });
+    s.player.competitionStats = s.player.competitionStats ?? {};
+    s.player.competitionStats[`${s.season}|${club.id}|ucl`] = {
+      season: s.season,
+      clubId: club.id,
+      clubName: club.name,
+      competitionId: 'ucl',
+      competitionType: 'ucl',
+      appearances: 5,
+      starts: 5,
+      minutes: 450,
+      goals: 4,
+      assists: 2,
+      cleanSheets: 0,
+      ratingSum: 39.5,
+    };
+
+    const settleRes = settleFixture(
+      s,
+      finalFxId,
+      makeDummyResult(3, 1, 90, true),
+      new SeededRNG('INV-28-FINAL'),
+    );
+    expect(settleRes.settled).toBe(true);
+    expect(s.trophies.filter((t) => t.id === trophyId)).toHaveLength(1);
+
+    // Advance straight to season end summary
+    const cur = runOneSeasonFast(s);
+    expect(cur.pendingSeasonSummary).not.toBeNull();
+
+    // 1. state.trophies has EXACTLY 1 UCL trophy for this season
+    expect(cur.trophies.filter((t) => t.id === trophyId)).toHaveLength(1);
+
+    // 2. pendingSeasonSummary.trophiesWon includes UCL EXACTLY 1 time
+    const summaryMatches = cur.pendingSeasonSummary!.trophiesWon.filter((name) =>
+      name.includes(compName),
+    );
+    expect(summaryMatches).toHaveLength(1);
+
+    // 3. seasonHistory record for this season includes UCL EXACTLY 1 time
+    const histEntry = cur.seasonHistory.find((h) => h.season === s.season);
+    expect(histEntry).toBeDefined();
+    const historyMatches = histEntry!.trophies.filter((name) => name.includes(compName));
+    expect(historyMatches).toHaveLength(1);
+    expect(summaryMatches[0]).toBe(historyMatches[0]);
+  });
+
+  // 31. freeAgencyClearsLegacyContractPerks
+  it('31. freeAgencyClearsLegacyContractPerks: entering free agency zeros all old contract perks', () => {
+    let s = makeFreshState('INV-31-FREE-AGENT');
+    // Set rich perks and force natural contract expiry at end of current season
+    s.player.contract = {
+      ...s.player.contract,
+      endSeason: s.season,
+      years: 1,
+      signingBonus: 2_500_000,
+      releaseClauseType: 'standard',
+      releaseClauseAmount: 85_000_000,
+      goalBonus: 45_000,
+      appearanceFee: 25_000,
+      trophyBonus: 1_000_000,
+      annualWageRisePercent: 8,
+      extensionOption: 'none',
+    };
+    s.player.preSignedContract = null;
+
+    s = runOneSeasonFast(s);
+    expect(s.pendingSeasonSummary).not.toBeNull();
+    s = acknowledgeSeasonSummary(s);
+
+    expect(s.player.isFreeAgent).toBe(true);
+    expect(s.player.contract.weeklyWageGross).toBe(0);
+    expect(s.player.contract.weeklyWageNet).toBe(0);
+    expect(s.player.contract.signingBonus).toBe(0);
+    expect(s.player.contract.releaseClauseType).toBe('none');
+    expect(s.player.contract.releaseClauseAmount).toBe(0);
+    expect(s.player.contract.goalBonus).toBe(0);
+    expect(s.player.contract.appearanceFee).toBe(0);
+    expect(s.player.contract.trophyBonus).toBe(0);
+    expect(s.player.contract.annualWageRisePercent).toBe(0);
+    expect(s.player.contract.extensionOption).toBe('none');
+    expect(s.player.contract.isLoan).toBe(false);
+    expect(s.player.contract.parentClubId).toBeUndefined();
+  });
 });

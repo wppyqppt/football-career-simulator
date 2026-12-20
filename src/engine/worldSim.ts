@@ -2616,8 +2616,8 @@ function simulateInternationalTournament(
       const formLift = Math.max(0, (player.currentSeasonStats.avgRating - 6.8) * 2.5);
       playerBoost = clamp(ovrLift + bigMatchLift + formLift, 0, 22);
     }
-    const effective = Math.max(8, c.nationalTeamStrength - 55 + playerBoost);
-    return { item: code, weight: Math.pow(effective, 3.2) };
+    const effective = Math.max(4, c.nationalTeamStrength - 64 + playerBoost);
+    return { item: code, weight: Math.pow(effective, 4.5) };
   });
 
   const champCode = rng.weightedPick(weighted);
@@ -3241,6 +3241,9 @@ export function processSeasonEndWorld(
   const { world, player, season } = state;
   const registeredClubId = getRegisteredClubId(player);
   const trophiesWon: string[] = [];
+  const pushTrophyOnce = (name: string) => {
+    if (!trophiesWon.includes(name)) trophiesWon.push(name);
+  };
 
   // 1. Finish all 21 league tables strictly via remaining Circle Method rounds
   finishAllLeagues(state);
@@ -3257,17 +3260,18 @@ export function processSeasonEndWorld(
     const elig = getTrophyEligibility(player, champClubId, league.id, 'league', league, season);
     if (elig.eligible) {
       playerLeagueWon = true;
+      const trophyId = `tr_lg_${league.id}_${season}`;
       const titleName = `${league.shortName}冠军`;
       const added = grantPlayerTrophyOnce(state, {
-        id: `tr_lg_${league.id}_${season}`,
+        id: trophyId,
         season,
         name: `${formatSeasonLabel(season)} ${titleName}`,
         competitionType: 'league',
         clubName: champClub.name,
         tier: league.tier === 1 ? 'major' : 'minor',
       });
-      if (added) {
-        trophiesWon.push(titleName);
+      if (added || state.trophies.some((t) => t.id === trophyId)) {
+        pushTrophyOnce(titleName);
       }
     }
   }
@@ -3289,15 +3293,18 @@ export function processSeasonEndWorld(
       season,
     );
     if (elig.eligible) {
+      const trophyId = `tr_cup_${cup.countryCode}_${season}`;
       const added = grantPlayerTrophyOnce(state, {
-        id: `tr_cup_${cup.countryCode}_${season}`,
+        id: trophyId,
         season,
         name: `${formatSeasonLabel(season)} ${cup.name}`,
         competitionType: 'domestic_cup',
         clubName: champClub.name,
         tier: 'minor',
       });
-      if (added) trophiesWon.push(cup.name);
+      if (added || state.trophies.some((t) => t.id === trophyId)) {
+        pushTrophyOnce(cup.name);
+      }
     }
   }
 
@@ -3313,23 +3320,26 @@ export function processSeasonEndWorld(
     const elig = getTrophyEligibility(player, champClubId, comp.id, comp.id, undefined, season);
     if (elig.eligible) {
       if (comp.id === 'ucl') playerUclWon = true;
+      const trophyId = `tr_cont_${comp.id}_${season}`;
       const added = grantPlayerTrophyOnce(state, {
-        id: `tr_cont_${comp.id}_${season}`,
+        id: trophyId,
         season,
         name: `${formatSeasonLabel(season)} ${comp.name}`,
         competitionType: comp.id,
         clubName: champClub.name,
         tier: comp.id === 'ucl' ? 'legendary' : 'major',
       });
-      if (added) {
-        trophiesWon.push(comp.name);
+      if (added || state.trophies.some((t) => t.id === trophyId)) {
+        pushTrophyOnce(comp.name);
       }
     }
   }
 
   // 4. International tournament
   const intlRes = simulateInternationalTournament(state, rng);
-  trophiesWon.push(...intlRes.trophiesWon);
+  for (const name of intlRes.trophiesWon) {
+    pushTrophyOnce(name);
+  }
 
   // 5. Compute World Awards BEFORE promotion/relegation mutates club leagues
   const { entry: awardEntry, playerAwards } = computeWorldAwards(

@@ -31,6 +31,7 @@ import type {
 } from './types';
 import {
   POSITION_META,
+  calculateContractEndSeason,
   clamp,
   formatSeasonLabel,
 } from './constants';
@@ -418,7 +419,7 @@ function buildAcademyOffers(
       imageRightsPercent: 30,
       extensionOption: 'club_1yr',
       startSeason: draft.startYear,
-      endSeason: draft.startYear + years - 1,
+      endSeason: calculateContractEndSeason(draft.startYear, years),
     };
   };
 
@@ -953,7 +954,7 @@ export function createGameStateFromDraft(
         imageRightsPercent: 30,
         extensionOption: 'club_1yr',
         startSeason: readyDraft.startYear,
-        endSeason: readyDraft.startYear + 2,
+        endSeason: calculateContractEndSeason(readyDraft.startYear, 3),
       };
 
   const age = ORIGIN_META[profile.origin].age;

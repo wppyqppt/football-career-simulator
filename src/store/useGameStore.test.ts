@@ -390,7 +390,7 @@ describe('useGameStore Full E2E Integration', () => {
     expect(exportedJson).toBeTruthy();
 
     // Mutate state away, then import back
-    useGameStore.getState().returnToTitle();
+    await useGameStore.getState().returnToTitle();
     expect(useGameStore.getState().game).toBeNull();
 
     const importRes = await useGameStore.getState().importSaveJson(exportedJson!);
@@ -513,7 +513,7 @@ describe('useGameStore Full E2E Integration', () => {
     store.submitTransferRequest();
     expect(useGameStore.getState().game!.player.lockerRoom.promiseTracker.transferRequested).toBe(true);
     await store.saveNow();
-    store.returnToTitle();
+    await store.returnToTitle();
     expect(useGameStore.getState().game).toBeNull();
     const loadedOk = await store.loadSave(savedId);
     expect(loadedOk).toBe(true);
@@ -569,6 +569,69 @@ describe('useGameStore Full E2E Integration', () => {
     expect(okToast?.tone).toBe('success');
 
     spy.mockRestore();
+    await store.deleteSave(saveId);
+  });
+
+  it('29. nonPersistentStorageNeverReportsSuccess: missing IndexedDB warns without green success toast', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-NO-IDB');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+    const saveId = useGameStore.getState().game!.saveId;
+
+    vi.stubGlobal('window', {});
+    const spy = vi.spyOn(saveDb, 'isPersistentStorageAvailable').mockReturnValue(false);
+    try {
+      useGameStore.setState({ toasts: [], lastSaveError: null, storagePersistent: true });
+      const ok = await store.saveNow();
+      expect(ok).toBe(false);
+      const after = useGameStore.getState();
+      expect(after.storagePersistent).toBe(false);
+      expect(after.lastSaveError).toBeTruthy();
+      expect(after.lastSaveError).toContain('不支持本地数据库持久化');
+      expect(after.toasts.some((t) => t.tone === 'success')).toBe(false);
+      expect(after.toasts.some((t) => t.text.includes('已安全保存至本地数据库'))).toBe(false);
+      expect(after.toasts.some((t) => t.tone === 'warning' || t.tone === 'danger')).toBe(true);
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    await store.deleteSave(saveId);
+  });
+
+  it('30. returnToTitleKeepsGameOnSaveFailure: preserves recoverable state and emits danger toast when persist fails', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-RETURN-FAIL');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+    const saveId = useGameStore.getState().game!.saveId;
+
+    // Trigger an unsaved state mutation so returnToTitle must persist before exiting
+    store.updateTrainingPlan('passing', 'high');
+    useGameStore.setState({ toasts: [], lastSaveError: null });
+
+    const spy = vi
+      .spyOn(saveDb, 'saveGameSlot')
+      .mockRejectedValueOnce(new Error('SecurityError: IndexedDB write denied'));
+
+    try {
+      const exited = await store.returnToTitle();
+      expect(exited).toBe(false);
+      const afterFail = useGameStore.getState();
+      expect(afterFail.game).not.toBeNull();
+      expect(afterFail.game!.saveId).toBe(saveId);
+      expect(afterFail.toasts.some((t) => t.tone === 'danger')).toBe(true);
+      expect(afterFail.toasts.some((t) => t.text.includes('已保留当前游戏状态'))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Once storage recovers, returnToTitle succeeds cleanly
+    const exitedAfterRecovery = await store.returnToTitle();
+    expect(exitedAfterRecovery).toBe(true);
+    expect(useGameStore.getState().game).toBeNull();
+
     await store.deleteSave(saveId);
   });
 });

@@ -69,6 +69,7 @@ import {
   exportCareerShareReport,
   exportSaveToJson,
   importSaveFromJson,
+  isPersistentStorageAvailable,
   listHallOfFame,
   listSaveSlots,
   loadCustomPacks,
@@ -124,6 +125,7 @@ export interface GameStoreState {
   pendingSaveRevision: number;
   persistedSaveRevision: number;
   lastSaveError: string | null;
+  storagePersistent: boolean;
   initialized: boolean;
 
   // Bootstrap & Persistence
@@ -139,7 +141,7 @@ export interface GameStoreState {
   ) => Promise<{ ok: boolean; message: string }>;
   importCustomPackJson: (json: string) => Promise<{ ok: boolean; message: string }>;
   removeCustomPack: (packId: string) => Promise<void>;
-  returnToTitle: () => void;
+  returnToTitle: () => Promise<boolean>;
 
   // Theme, Tabs & Feedback
   setTheme: (theme: ThemeMode) => void;
@@ -365,6 +367,17 @@ async function flushPendingSave(): Promise<PersistResult> {
   return { ok: true, revision: 0 };
 }
 
+const NON_PERSISTENT_STORAGE_MSG =
+  '当前浏览器不支持本地数据库持久化，进度仅暂存内存，请立即导出 JSON 备份。';
+
+function isStoragePersistentNow(explicitFlag?: boolean): boolean {
+  if (explicitFlag === false) return false;
+  if (isPersistentStorageAvailable()) return true;
+  // Pure Node/Vitest environment without a browser window keeps memory fallback green
+  // unless a test stubs `window` or explicitly marks `storagePersistent: false`.
+  return typeof window === 'undefined';
+}
+
 function makeToast(text: string, tone: ToastMessage['tone'] = 'info'): ToastMessage {
   toastCounter += 1;
   return {
@@ -409,11 +422,13 @@ export const useGameStore = create<GameStoreState>()(
       pendingSaveRevision: 0,
       persistedSaveRevision: 0,
       lastSaveError: null,
+      storagePersistent: isStoragePersistentNow(),
       initialized: false,
 
       // ---- Bootstrap & Persistence ----
       hydrateStorage: async () => {
         applyThemeToDom(get().theme);
+        const persistent = isStoragePersistentNow();
         const [slots, hof, packs] = await Promise.all([
           listSaveSlots(),
           listHallOfFame(),
@@ -423,6 +438,7 @@ export const useGameStore = create<GameStoreState>()(
           s.saveSlots = slots;
           s.hallOfFame = hof;
           s.customPacks = packs;
+          s.storagePersistent = persistent;
           s.initialized = true;
         });
       },
@@ -431,9 +447,11 @@ export const useGameStore = create<GameStoreState>()(
         await flushPendingSave();
         const current = get().game;
         if (!current) return false;
+        const persistent = isStoragePersistentNow(get().storagePersistent);
         const rev = nextRevisionForSave(current.saveId);
         set((s) => {
           s.pendingSaveRevision = Math.max(s.pendingSaveRevision, rev);
+          s.storagePersistent = persistent;
         });
         const res = await enqueuePersistSnapshot({
           saveId: current.saveId,
@@ -441,7 +459,19 @@ export const useGameStore = create<GameStoreState>()(
           state: cloneGameState(current),
         });
         if (res.ok) {
+          if (!persistent) {
+            set((s) => {
+              s.storagePersistent = false;
+              s.lastSaveError = NON_PERSISTENT_STORAGE_MSG;
+              s.toasts = [
+                ...s.toasts.slice(-4),
+                makeToast(NON_PERSISTENT_STORAGE_MSG, 'warning'),
+              ];
+            });
+            return false;
+          }
           set((s) => {
+            s.storagePersistent = true;
             s.persistedSaveRevision = Math.max(s.persistedSaveRevision, rev);
             s.lastSuccessfulSaveAt = res.savedAt ?? Date.now();
             s.lastSaveError = null;
@@ -577,8 +607,56 @@ export const useGameStore = create<GameStoreState>()(
         });
       },
 
-      returnToTitle: () => {
-        void flushPendingSave();
+      returnToTitle: async () => {
+        const current = get().game;
+        if (!current) {
+          set((s) => {
+            s.creationDraft = null;
+            s.activeTab = 'hub';
+            s.lastAdvanceNotice = null;
+            s.lastHallOfFameEntry = null;
+            s.pendingSaveRevision = 0;
+            s.persistedSaveRevision = 0;
+            s.lastSuccessfulSaveAt = null;
+            s.lastSaveError = null;
+          });
+          return true;
+        }
+
+        const flushed = await flushPendingSave();
+        const afterFlush = get();
+        const hasUnsavedChanges =
+          afterFlush.pendingSaveRevision > afterFlush.persistedSaveRevision;
+        let ok = flushed.ok;
+
+        if (ok && hasUnsavedChanges && afterFlush.game) {
+          const rev = nextRevisionForSave(afterFlush.game.saveId);
+          set((s) => {
+            s.pendingSaveRevision = Math.max(s.pendingSaveRevision, rev);
+          });
+          const retryRes = await enqueuePersistSnapshot({
+            saveId: afterFlush.game.saveId,
+            revision: rev,
+            state: cloneGameState(afterFlush.game),
+          });
+          ok = retryRes.ok;
+        }
+
+        if (!ok) {
+          const errMsg = get().lastSaveError ?? flushed.error ?? '本地数据库写入失败';
+          set((s) => {
+            s.lastSaveError = errMsg;
+            s.toasts = [
+              ...s.toasts.slice(-4),
+              makeToast(
+                `保存失败，已保留当前游戏状态，请先导出 JSON 备份（${errMsg}）`,
+                'danger',
+              ),
+            ];
+          });
+          return false;
+        }
+
         set((s) => {
           s.game = null;
           s.creationDraft = null;
@@ -590,6 +668,7 @@ export const useGameStore = create<GameStoreState>()(
           s.lastSuccessfulSaveAt = null;
           s.lastSaveError = null;
         });
+        return true;
       },
 
       // ---- Theme, Tabs & Feedback ----

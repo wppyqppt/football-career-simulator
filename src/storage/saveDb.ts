@@ -43,6 +43,10 @@ function isIndexedDbAvailable(): boolean {
   return typeof globalThis !== 'undefined' && typeof globalThis.indexedDB !== 'undefined';
 }
 
+export function isPersistentStorageAvailable(): boolean {
+  return isIndexedDbAvailable();
+}
+
 let dbInstance: PitchsideDB | null = null;
 
 function getDb(): PitchsideDB | null {

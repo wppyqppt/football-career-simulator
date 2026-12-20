@@ -750,61 +750,80 @@ export const ContractTransferTab: React.FC = () => {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属俱乐部 / 起止</div>
-              <div className="mt-1 text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
-                {isFreeAgent ? '自由球员（待签约）' : club?.name ?? contract.clubId}
-              </div>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                {isFreeAgent ? '当前无生效俱乐部合同' : `${formatSeasonLabel(contract.startSeason)} → ${contract.endSeason}`}
-              </div>
-            </div>
-
-            <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪（税率 {Math.round(taxRate * 100)}%）</div>
-              <div className="mt-1 text-base font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatWage(displayWageGross)}
-              </div>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                经纪人抽成 {contract.agentFeePercent}%
-              </div>
-            </div>
-
+          {isFreeAgent ? (
             <div
-              className="rounded-xl border p-3.5"
+              className="rounded-xl border p-4 space-y-2"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))',
-                borderColor: 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 8%, var(--bg-elevated))',
+                borderColor: 'color-mix(in srgb, var(--accent-crimson) 30%, var(--border-subtle))',
               }}
             >
-              <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>税后净周薪</div>
-              <div className="mt-1 text-lg font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
-                {formatWage(displayWageNet)}
+              <div className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>
+                当前无有效俱乐部合同（自由身求职状态）
               </div>
-              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                承诺地位：{SQUAD_STATUS_META[contract.squadStatus].label}
-              </div>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                原合同权益（解约金、进球/出场/夺冠奖金、续约选项与队内承诺地位）已全部终止并清零。当前俱乐部周薪为 €0，请从下方转会与免签市场尽快签署新合约重返赛场。
+              </p>
             </div>
-          </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属俱乐部 / 起止</div>
+                  <div className="mt-1 text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
+                    {club?.name ?? contract.clubId}
+                  </div>
+                  <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    {formatSeasonLabel(contract.startSeason)} → {contract.endSeason}
+                  </div>
+                </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-            {[
-              ['签字费', formatMoney(contract.signingBonus)],
-              ['解约金', contract.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[contract.releaseClauseType]} ${formatMoney(contract.releaseClauseAmount)}`],
-              ['进球/零封奖', formatMoney(contract.goalBonus)],
-              ['出场费', formatMoney(contract.appearanceFee)],
-              ['夺冠奖金', formatMoney(contract.trophyBonus)],
-              ['年涨薪比例', `${contract.annualWageRisePercent}%`],
-              ['肖像权归属', `${contract.imageRightsPercent}%`],
-              ['续约选项', EXT_LABELS[contract.extensionOption]],
-            ].map(([k, v]) => (
-              <div key={k} className="rounded-lg border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{k}</div>
-                <div className="mt-0.5 font-bold tabular-nums truncate" style={{ color: 'var(--text-primary)' }}>{v}</div>
+                <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪（税率 {Math.round(taxRate * 100)}%）</div>
+                  <div className="mt-1 text-base font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                    {formatWage(displayWageGross)}
+                  </div>
+                  <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    经纪人抽成 {contract.agentFeePercent}%
+                  </div>
+                </div>
+
+                <div
+                  className="rounded-xl border p-3.5"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))',
+                    borderColor: 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)',
+                  }}
+                >
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>税后净周薪</div>
+                  <div className="mt-1 text-lg font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+                    {formatWage(displayWageNet)}
+                  </div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    承诺地位：{SQUAD_STATUS_META[contract.squadStatus].label}
+                  </div>
+                </div>
               </div>
-            ))}
-          </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                {[
+                  ['签字费', formatMoney(contract.signingBonus)],
+                  ['解约金', contract.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[contract.releaseClauseType]} ${formatMoney(contract.releaseClauseAmount)}`],
+                  ['进球/零封奖', formatMoney(contract.goalBonus)],
+                  ['出场费', formatMoney(contract.appearanceFee)],
+                  ['夺冠奖金', formatMoney(contract.trophyBonus)],
+                  ['年涨薪比例', `${contract.annualWageRisePercent}%`],
+                  ['肖像权归属', `${contract.imageRightsPercent}%`],
+                  ['续约选项', EXT_LABELS[contract.extensionOption]],
+                ].map(([k, v]) => (
+                  <div key={k} className="rounded-lg border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{k}</div>
+                    <div className="mt-0.5 font-bold tabular-nums truncate" style={{ color: 'var(--text-primary)' }}>{v}</div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
 
           {contract.isLoan && (
             <div className="space-y-2.5">

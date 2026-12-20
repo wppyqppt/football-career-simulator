@@ -185,6 +185,7 @@ export interface ClubRegistrationChangePayload {
   loanBuyFee?: number;
   bonusNet?: number;
   offerId?: string;
+  reason?: 'bosman_activation';
 }
 
 export interface CompleteWeekResult {
@@ -388,6 +389,14 @@ function enterFreeAgency(state: GameState): void {
     weeklyWageGross: 0,
     weeklyWageNet: 0,
     years: 0,
+    signingBonus: 0,
+    releaseClauseType: 'none',
+    releaseClauseAmount: 0,
+    goalBonus: 0,
+    appearanceFee: 0,
+    trophyBonus: 0,
+    annualWageRisePercent: 0,
+    extensionOption: 'none',
     isLoan: false,
     parentClubId: undefined,
   };
@@ -982,9 +991,27 @@ export function changeClubRegistration(
   state: GameState,
   payload: ClubRegistrationChangePayload,
   rng: SeededRNG,
-): { messages: string[]; movedToClubId: string } {
+): { messages: string[]; movedToClubId: string; rejected?: boolean } {
   if (state.player.retired) {
-    return { messages: ['球员已退役，无法变更俱乐部注册。'], movedToClubId: state.player.clubId };
+    return {
+      messages: ['球员已退役，无法变更俱乐部注册。'],
+      movedToClubId: state.player.clubId,
+      rejected: true,
+    };
+  }
+  const preSigned = state.player.preSignedContract;
+  if (preSigned) {
+    const isBosmanActivation =
+      payload.reason === 'bosman_activation' &&
+      payload.kind === 'bosman_join' &&
+      payload.targetClubId === preSigned.clubId;
+    if (!isBosmanActivation) {
+      return {
+        messages: ['已签署博斯曼预合同，正式生效前不可办理其他俱乐部注册变更。'],
+        movedToClubId: state.player.clubId,
+        rejected: true,
+      };
+    }
   }
   const { player, world } = state;
   const regClub = getRegisteredClub(state);
@@ -1495,9 +1522,28 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
     ? evaluateLoanBuyoutDecision(state, rng.fork('loan_buyout'))
     : null;
 
-  // 2. Finalize season stats & push to career history
+  // 2. Finalize season stats & push to career history (merge instant final trophies from state.trophies!)
+  const seasonLabelPrefix = `${formatSeasonLabel(season)} `;
+  const mergedTrophiesWon: string[] = [];
+  const pushUniqueTrophy = (rawName: string) => {
+    const normalized = rawName.startsWith(seasonLabelPrefix)
+      ? rawName.slice(seasonLabelPrefix.length).trim()
+      : rawName.trim();
+    if (normalized && !mergedTrophiesWon.includes(normalized)) {
+      mergedTrophiesWon.push(normalized);
+    }
+  };
+  for (const name of worldRes.trophiesWon) {
+    pushUniqueTrophy(name);
+  }
+  for (const trophy of state.trophies) {
+    if (trophy.season === season && trophy.competitionType !== 'award') {
+      pushUniqueTrophy(trophy.name);
+    }
+  }
+
   player.currentSeasonStats.leaguePosition = worldRes.leagueFinish;
-  player.currentSeasonStats.trophies = [...worldRes.trophiesWon, ...worldRes.individualAwards];
+  player.currentSeasonStats.trophies = [...mergedTrophiesWon, ...worldRes.individualAwards];
   player.currentSeasonStats.endOvr = player.ovr;
   state.seasonHistory.push({ ...player.currentSeasonStats });
 
@@ -1578,7 +1624,7 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
   // Narrative headline & summary body
   const summaryClubName = regClub ? regClub.name : '自由球员';
   const summaryLeagueName = regClub ? league.name : '自由身市场';
-  const allHonors = [...worldRes.trophiesWon, ...worldRes.individualAwards];
+  const allHonors = [...mergedTrophiesWon, ...worldRes.individualAwards];
   const headline = !regClub
     ? `${formatSeasonLabel(season)} 赛季收官：${player.name} 保持自由身等待新东家`
     : allHonors.length > 0
@@ -1601,7 +1647,7 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
     leagueName: summaryLeagueName,
     leagueFinish: regClub ? worldRes.leagueFinish : 0,
     stats: { ...player.currentSeasonStats },
-    trophiesWon: worldRes.trophiesWon,
+    trophiesWon: mergedTrophiesWon,
     individualAwards: worldRes.individualAwards,
     ovrDelta: player.ovr - ovrBefore,
     attributeDeltas,
@@ -3083,6 +3129,7 @@ export function acknowledgeSeasonSummary(inputState: GameState): GameState {
         kind: 'bosman_join',
         targetClubId: player.preSignedContract.clubId,
         agreedTerms: player.preSignedContract,
+        reason: 'bosman_activation',
       },
       rng,
     );
