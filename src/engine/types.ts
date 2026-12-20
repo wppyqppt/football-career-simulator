@@ -622,9 +622,34 @@ export interface ContinentalCompetitionState {
   championClubId: string | null;
 }
 
+export type InternationalTournamentType =
+  | 'world_cup'
+  | 'euro'
+  | 'copa_america'
+  | 'afcon'
+  | 'asian_cup'
+  | 'gold_cup';
+
+export interface InternationalKnockoutMatch {
+  id: string;
+  tournamentId: string;
+  stage: 'qf' | 'sf' | 'final';
+  roundName: string;
+  homeCountryCode: string;
+  awayCountryCode: string;
+  played: boolean;
+  homeScore?: number;
+  awayScore?: number;
+  extraTime?: boolean;
+  penaltyShootout?: { homePen: number; awayPen: number };
+  winnerCountryCode?: string;
+}
+
 export interface InternationalTournamentState {
+  tournamentId?: string;
   name: string;
-  type: 'world_cup' | 'euro' | 'copa_america' | 'afcon' | 'asian_cup';
+  type: InternationalTournamentType;
+  confederation?: Confederation | 'FIFA';
   year: number;
   calledUp: boolean;
   stageReached: string;
@@ -632,7 +657,62 @@ export interface InternationalTournamentState {
   playerMatches: number;
   playerGoals: number;
   playerAssists: number;
+  teams?: string[]; // 8 distinct qualified national team country codes
+  matches?: InternationalKnockoutMatch[]; // 7 knockout matches (4 QF + 2 SF + 1 Final)
+  currentStage?: 'qf' | 'sf' | 'final' | 'completed';
+  activeFixtureId?: string | null;
+  playerEliminated?: boolean;
+  completed?: boolean;
 }
+
+export type DisciplineBucket = 'league' | 'domestic_cup' | 'continental' | 'international';
+
+export interface PlayerDisciplineState {
+  yellowsByBucket: Record<DisciplineBucket, number>;
+  suspensionsByBucket: Record<DisciplineBucket, number>;
+  totalYellowCards: number;
+  totalRedCards: number;
+  lastDismissalNote?: string;
+}
+
+export type CareerMemoryTag =
+  | 'final_winner'
+  | 'penalty_miss'
+  | 'penalty_redemption'
+  | 'former_club_away'
+  | 'injured_trophy'
+  | 'red_card_heartbreak'
+  | 'loyalty_stand'
+  | 'international_glory';
+
+export interface CareerMatchMemory {
+  id: string;
+  fixtureId: string;
+  season: number;
+  week: number;
+  competitionId: string;
+  competitionName: string;
+  opponentId: string;
+  opponentName: string;
+  minute: number;
+  tag: CareerMemoryTag;
+  scoreline: string;
+  headline: string;
+  importance: 1 | 2 | 3 | 4 | 5;
+  consequenceIds: string[];
+}
+
+export type OpponentTacticalProfile = 'gegenpress' | 'catenaccio' | 'high_line' | 'wing_play' | 'balanced';
+export type TacticalInstructionChoice = 'obey_defend' | 'hold_counter' | 'high_press';
+
+export type MatchContext =
+  | { scope: 'club'; clubId: string }
+  | { scope: 'international'; countryCode: string; tournamentId: string };
+
+export type SaveReceipt =
+  | { kind: 'persistent'; savedAt: number; revision: number }
+  | { kind: 'memory'; savedAt: number; revision: number }
+  | { kind: 'failed'; error: string; revision: number };
 
 export interface WorldAwardEntry {
   season: number;
@@ -702,6 +782,9 @@ export interface PlayerMatchStats {
 export interface MatchResult {
   homeGoals: number;
   awayGoals: number;
+  extraTime?: boolean;
+  penaltyShootout?: { homePen: number; awayPen: number };
+  winnerTeamId?: string;
   playerStats: PlayerMatchStats;
   manOfTheMatch: boolean;
   summaryLine: string;
@@ -711,11 +794,13 @@ export interface MatchFixture {
   id: string;
   season: number;
   week: number;
-  competitionId?: string; // e.g. 'eng_1', 'cup_ENG', 'ucl'
+  competitionId?: string; // e.g. 'eng_1', 'cup_ENG', 'ucl', 'wc_2026'
   competitionType: MatchCompetitionType;
   competitionName: string;
   roundName: string;
   roundIndex?: number;
+  matchContext?: MatchContext;
+  opponentTacticalProfile?: OpponentTacticalProfile;
   homeClubId: string;
   awayClubId: string;
   opponentName: string;
@@ -844,6 +929,13 @@ export interface LiveMatchState {
   pendingTrustDelta?: number; // accumulated trust delta applied once in settleFixture
   pendingMoraleDelta?: number;
   pendingTraitXp?: { traitId: string; amount: number }[];
+  dismissedAtMinute?: number | null; // set when sent off (2nd yellow or straight red)
+  opponentTacticalProfile?: OpponentTacticalProfile;
+  activeInstruction?: TacticalInstructionChoice | null;
+  extraTimePlayed?: boolean;
+  penaltyShootout?: { homePen: number; awayPen: number } | null;
+  winnerTeamId?: string | null;
+  memoryTagsTriggered?: { tag: CareerMemoryTag; minute: number; headline: string }[];
   postMatchMedicalNote?: string;
   finalResult?: MatchResult; // generated exactly once at FT
   playerStats: PlayerMatchStats;
@@ -1047,6 +1139,9 @@ export interface PlayerState {
   nationalTeamCallUp: boolean;
   currentSeasonStats: SeasonStats;
   competitionStats?: Record<string, PlayerCompetitionStats>; // key: `${season}|${clubId}|${competitionId}`
+  discipline?: PlayerDisciplineState;
+  paidTrophyBonusIds?: string[]; // idempotent ledger of paid contractual trophy bonuses
+  careerMemories?: CareerMatchMemory[]; // high-impact match memories persisted across career
   trainingFocus: TrainingFocus;
   trainingIntensity: TrainingIntensity;
   retired: boolean;
@@ -1097,6 +1192,7 @@ export interface GameState {
   trophies: TrophyRecord[];
   milestones: CareerMilestone[];
   pendingSeasonSummary: SeasonSummaryReport | null;
+  pendingInternationalTournament?: InternationalTournamentState | null;
   autoStop: AutoStopSettings;
   tutorialStep: number;
   lastUpdatedAt: number;
