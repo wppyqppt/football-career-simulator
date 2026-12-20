@@ -38,6 +38,7 @@ import {
   formatMoney,
   formatSeasonLabel,
   formatWage,
+  getRegisteredClubId,
   isSummerWindow,
   isWinterWindow,
   weekToCalendarLabel,
@@ -316,8 +317,12 @@ export const ScheduleMatchTab: React.FC = () => {
     );
   }
 
-  const playerClub = game.world.clubs[game.player.clubId];
+  const registeredClubId = getRegisteredClubId(game.player);
+  const isFreeAgent = registeredClubId === null;
+  const playerClub = registeredClubId ? game.world.clubs[registeredClubId] : undefined;
   const playerLeague = playerClub ? game.world.leagues[playerClub.leagueId] : undefined;
+  const hasNonRenewalNegotiation =
+    Boolean(game.activeNegotiation) && game.activeNegotiation?.type !== 'renewal';
   const pendingLoanBuyout = game.pendingLoanBuyout ?? null;
   const isBlockedForAdvance =
     game.player.retired ||
@@ -347,7 +352,7 @@ export const ScheduleMatchTab: React.FC = () => {
   const inSummer = isSummerWindow(game.week);
   const inWinter = isWinterWindow(game.week);
 
-  if (game.player.isFreeAgent) {
+  if (isFreeAgent) {
     situationGoals.push({
       id: 'free_agent',
       tag: '自由身警报',
@@ -368,7 +373,7 @@ export const ScheduleMatchTab: React.FC = () => {
   }
 
   // League champion medal progress
-  if (!game.player.isFreeAgent && playerLeague && playerClub) {
+  if (!isFreeAgent && playerLeague && playerClub) {
     const compStatsMap = game.player.competitionStats ?? {};
     const directKey = `${game.season}|${playerClub.id}|${playerLeague.id}`;
     const leagueStat =
@@ -425,7 +430,7 @@ export const ScheduleMatchTab: React.FC = () => {
   }
 
   // Contract countdown / Bosman window
-  if (!game.player.isFreeAgent && !game.player.preSignedContract) {
+  if (!isFreeAgent && !game.player.preSignedContract) {
     if (game.player.contract.endSeason <= game.season && game.week >= 27) {
       situationGoals.push({
         id: 'bosman',
@@ -1578,7 +1583,10 @@ export const ScheduleMatchTab: React.FC = () => {
                 )}
               </div>
               <p className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                {playerClub?.name ?? '当前俱乐部'} · 已启用 {activeAutoStopCount} 项自动暂停规则
+                {isFreeAgent
+                  ? '自由球员 · 待签约求职期'
+                  : playerClub?.name ?? '当前俱乐部'}{' '}
+                · 已启用 {activeAutoStopCount} 项自动暂停规则
               </p>
             </div>
           </div>
@@ -1637,6 +1645,36 @@ export const ScheduleMatchTab: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Non-renewal Active Negotiation Advance Warning */}
+        {hasNonRenewalNegotiation && game.activeNegotiation && (
+          <div
+            className="rounded-xl border px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, var(--bg-elevated))',
+              borderColor: 'color-mix(in srgb, var(--accent-amber) 40%, transparent)',
+              color: 'var(--accent-amber)',
+            }}
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                存在进行中谈判（{game.activeNegotiation.clubName}），推进跨周可能导致源报价过期或转会窗关闭
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('contract')}
+              className="px-2.5 py-0.5 rounded-md text-[11px] font-bold cursor-pointer shrink-0"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 20%, transparent)',
+                color: 'var(--accent-amber)',
+              }}
+            >
+              前往谈判
+            </button>
+          </div>
+        )}
 
         {/* 3 Pacing Preset Pills */}
         <div
@@ -1980,7 +2018,9 @@ export const ScheduleMatchTab: React.FC = () => {
                 color: 'var(--text-muted)',
               }}
             >
-              本赛季赛程已全部完赛，继续推进即可进入赛季结算。
+              {isFreeAgent
+                ? '自由球员 · 待签约求职期，暂无俱乐部赛程。'
+                : '本赛季赛程已全部完赛，继续推进即可进入赛季结算。'}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">

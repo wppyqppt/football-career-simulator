@@ -210,7 +210,7 @@ export const PACING_PRESET_CONFIG: Record<PacingPreset, AutoStopSettings> = {
     stopOnHighAcwrOrInjury: true,
     stopOnTransferOrContract: true,
     stopOnStoryEvent: true,
-    stopOnTransferWindow: true,
+    stopOnTransferWindow: false,
     stopOnMonthEnd: false,
   },
   fast: {
@@ -290,7 +290,7 @@ function isFinalRoundName(roundName: string): boolean {
 function getKeyMatchBudgetMax(preset: PacingPreset): number {
   if (preset === 'immersive') return 999;
   if (preset === 'fast') return 1;
-  return 4;
+  return 2;
 }
 
 function isTitleOrRelegationDecider(state: GameState, clubId: string): boolean {
@@ -1330,6 +1330,9 @@ export function completeWeek(state: GameState, rng: SeededRNG): CompleteWeekResu
   // Global world week simulation (all 21 leagues, domestic cups & continental)
   simulateWorldWeek(state, rng);
 
+  // Prune expired offers & invalidate stale negotiations even when called directly
+  pruneExpiredOffersAndNegotiation(state, messages);
+
   return { trainingRes, messages };
 }
 
@@ -1871,7 +1874,6 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
     const ev = checkAndTriggerWeeklyEvent(state, rng);
     if (ev) {
       const priority = getEventPriority(ev);
-      const reserveLateSeasonSlot = state.week < 40 && budget.aTierStopsUsed >= budget.aTierBudgetMax - 1;
       let shouldPause = false;
 
       if (priority === 'S') {
@@ -1883,13 +1885,15 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
       } else if (preset === 'fast') {
         shouldPause = false;
       } else {
-        // balanced preset with soft budget: max 7 A-tier/season, >= 3w gap
+        // balanced preset with soft budget: effective cap 5 A-tier/season, >= 4w gap
+        const effectiveATierMax = Math.min(budget.aTierBudgetMax, 5);
+        const balancedReserveSlot = state.week < 40 && budget.aTierStopsUsed >= effectiveATierMax - 1;
         if (
           priority === 'A' &&
           state.autoStop.stopOnStoryEvent &&
-          budget.aTierStopsUsed < budget.aTierBudgetMax &&
-          !reserveLateSeasonSlot &&
-          state.week - budget.lastATierStopWeek >= 3
+          budget.aTierStopsUsed < effectiveATierMax &&
+          !balancedReserveSlot &&
+          state.week - budget.lastATierStopWeek >= 4
         ) {
           shouldPause = true;
         }

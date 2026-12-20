@@ -35,6 +35,7 @@ import {
   TACTICAL_STYLE_LABELS,
   formatMoney,
   formatSeasonLabel,
+  getRegisteredClubId,
 } from '../../engine/constants';
 import { useGameStore } from '../../store/useGameStore';
 
@@ -151,14 +152,27 @@ export const LockerRoomTab: React.FC = () => {
   if (!game) return null;
 
   const { player, world } = game;
-  const club = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  const isFreeAgent = registeredClubId === null;
+  const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const lr = player.lockerRoom;
   const agent = player.agent;
 
   const currentManager =
-    (club?.initialManagerId ? world.managers[club.initialManagerId] : undefined) ??
-    Object.values(world.managers).find((m) => m.currentClubId === player.clubId) ??
-    null;
+    !isFreeAgent && registeredClubId
+      ? (club?.initialManagerId ? world.managers[club.initialManagerId] : undefined) ??
+        Object.values(world.managers).find((m) => m.currentClubId === registeredClubId) ??
+        null
+      : null;
+
+  const currentClubMentors = registeredClubId
+    ? groupedNpcs.mentor.filter((r) => r.clubId === registeredClubId)
+    : [];
+  const absWeek = game.season * 52 + game.week;
+  const mentorCdArc = game.storyArcs?.['__mentor_cd__'];
+  const lastMentorAbsWeek =
+    typeof mentorCdArc?.flags?.lastAbsWeek === 'number' ? mentorCdArc.flags.lastAbsWeek : -999;
+  const mentorCooldownWeeksLeft = Math.max(0, 3 - (absWeek - lastMentorAbsWeek));
 
   const formerManagers = Object.values(world.managers).filter(
     (m) => m.workedWithPlayer && m.id !== currentManager?.id,
@@ -169,11 +183,13 @@ export const LockerRoomTab: React.FC = () => {
   const nextTierKey = curTierIdx >= 0 && curTierIdx < TIER_ORDER.length - 1 ? TIER_ORDER[curTierIdx + 1] : null;
 
   let seasonsAtClub = 1;
-  for (let i = game.seasonHistory.length - 1; i >= 0; i--) {
-    if (game.seasonHistory[i].clubId === player.clubId) {
-      seasonsAtClub += 1;
-    } else {
-      break;
+  if (registeredClubId) {
+    for (let i = game.seasonHistory.length - 1; i >= 0; i--) {
+      if (game.seasonHistory[i].clubId === registeredClubId) {
+        seasonsAtClub += 1;
+      } else {
+        break;
+      }
     }
   }
 
@@ -284,8 +300,28 @@ export const LockerRoomTab: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Row 1: Current Manager & Former Coaches */}
+      {/* Row 1: Current Manager (or Free Agent status) & Former Coaches */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {isFreeAgent ? (
+          <div
+            className="xl:col-span-7 rounded-2xl border p-5 flex flex-col justify-center gap-3"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'color-mix(in srgb, var(--accent-amber) 38%, var(--border-subtle))',
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <Users className="h-5 w-5" style={{ color: 'var(--accent-amber)' }} />
+              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                自由球员状态：当前暂无所属俱乐部更衣室
+              </h3>
+            </div>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              你目前处于待签约求职期，暂不隶属于任何俱乐部的主帅体系、派系政治或队长阶梯，队内互动已自动停用。
+              你仍可随时查看下方故人教练、历史宿敌与盟友档案、更换经纪人及管理个人媒体人设与生涯印记。
+            </p>
+          </div>
+        ) : (
         <div
           className="xl:col-span-7 rounded-2xl border p-5"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -397,6 +433,7 @@ export const LockerRoomTab: React.FC = () => {
             </div>
           )}
         </div>
+        )}
 
         {/* Former Mentors / Rivals Coaches */}
         <div
@@ -463,7 +500,8 @@ export const LockerRoomTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Row 2: Locker Room Hierarchy & Factions */}
+      {/* Row 2: Locker Room Hierarchy & Factions (only when registered at a club) */}
+      {!isFreeAgent && (
       <div
         className="rounded-2xl border p-5 space-y-5"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -585,10 +623,16 @@ export const LockerRoomTab: React.FC = () => {
                 },
                 {
                   action: 'mentor_session' as const,
-                  title: '向队内导师请教加练',
-                  desc: '汲取老将比赛经验，加深师徒情谊与特性感悟',
+                  title: '向本队导师请教加练',
+                  desc:
+                    currentClubMentors.length > 0
+                      ? mentorCooldownWeeksLeft > 0
+                        ? `仅限本队导师 · 3周冷却中（剩余 ${mentorCooldownWeeksLeft} 周）`
+                        : `仅限本队导师（${currentClubMentors.map((m) => m.name).join('、')}）· 3周冷却 · 指向性特质加练`
+                      : '当前注册俱乐部暂无可请教导师（旧部导师不计入）',
                   accent: 'var(--accent-gold)',
                   icon: Award,
+                  disabled: currentClubMentors.length === 0 || mentorCooldownWeeksLeft > 0,
                 },
                 {
                   action: 'team_speech' as const,
@@ -604,7 +648,7 @@ export const LockerRoomTab: React.FC = () => {
                 <button
                   key={item.action}
                   type="button"
-                  disabled={player.retired}
+                  disabled={player.retired || isFreeAgent || Boolean('disabled' in item && item.disabled)}
                   onClick={() => performLockerRoomAction(item.action)}
                   className="text-left rounded-xl border p-3.5 transition-all cursor-pointer hover:-translate-y-0.5 disabled:opacity-45 disabled:cursor-not-allowed flex items-start gap-3"
                   style={{
@@ -670,6 +714,7 @@ export const LockerRoomTab: React.FC = () => {
           })}
         </div>
       </div>
+      )}
 
       {/* Row 3: Persistent Relationship Network */}
       <div
@@ -771,17 +816,38 @@ export const LockerRoomTab: React.FC = () => {
                           </div>
 
                           {/* Mentor teachable trait */}
-                          {rel.type === 'mentor' && teachTrait && (
-                            <div
-                              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold"
-                              style={{
-                                color: 'var(--accent-gold)',
-                                backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
-                                borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
-                              }}
-                            >
-                              <Sparkles className="h-3 w-3" />
-                              <span>可传授特性：{teachTrait.name}</span>
+                          {rel.type === 'mentor' && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className="rounded-md px-2 py-0.5 text-[10px] font-bold"
+                                style={{
+                                  color:
+                                    registeredClubId !== null && rel.clubId === registeredClubId
+                                      ? 'var(--accent-emerald)'
+                                      : 'var(--text-muted)',
+                                  backgroundColor:
+                                    registeredClubId !== null && rel.clubId === registeredClubId
+                                      ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                                      : 'var(--bg-surface)',
+                                }}
+                              >
+                                {registeredClubId !== null && rel.clubId === registeredClubId
+                                  ? '本队导师（可指向性加练）'
+                                  : '历史故人导师（仅存档）'}
+                              </span>
+                              {teachTrait && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold"
+                                  style={{
+                                    color: 'var(--accent-gold)',
+                                    backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
+                                    borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+                                  }}
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  <span>可传授特性：{teachTrait.name}</span>
+                                </span>
+                              )}
                             </div>
                           )}
 

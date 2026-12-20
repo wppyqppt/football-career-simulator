@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Database,
@@ -44,6 +45,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   const game = useGameStore((s) => s.game);
   const saveSlots = useGameStore((s) => s.saveSlots);
   const customPacks = useGameStore((s) => s.customPacks);
+  const lastSuccessfulSaveAt = useGameStore((s) => s.lastSuccessfulSaveAt);
+  const lastSaveError = useGameStore((s) => s.lastSaveError);
+  const pendingSaveRevision = useGameStore((s) => s.pendingSaveRevision);
+  const persistedSaveRevision = useGameStore((s) => s.persistedSaveRevision);
   const saveNow = useGameStore((s) => s.saveNow);
   const loadSave = useGameStore((s) => s.loadSave);
   const deleteSave = useGameStore((s) => s.deleteSave);
@@ -59,6 +64,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmPackDeleteId, setConfirmPackDeleteId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [includeSeedInShare, setIncludeSeedInShare] = useState(false);
 
   const [importText, setImportText] = useState('');
   const [importAsCopy, setImportAsCopy] = useState(true);
@@ -115,7 +121,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   };
 
   const handleDownloadShareReport = () => {
-    const json = exportCareerShareReportJson();
+    const json = exportCareerShareReportJson(includeSeedInShare);
     if (!json || !game) {
       pushToast('当前无进行中生涯可生成分享报告。', 'warning');
       return;
@@ -127,7 +133,12 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
     a.download = `pitchside_share_${game.player.name}_${game.season}_W${game.week}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    pushToast('已导出无剧透生涯分享报告（不含隐藏 PA 与概率）。', 'success');
+    pushToast(
+      includeSeedInShare
+        ? '已导出无剧透生涯分享报告（已附带复现种子码）。'
+        : '已导出无剧透生涯分享报告（不含隐藏 PA、概率与种子码）。',
+      'success',
+    );
   };
 
   const handleCopyJson = () => {
@@ -140,12 +151,18 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   };
 
   const handleCopyShareReport = () => {
-    const json = exportCareerShareReportJson();
+    const json = exportCareerShareReportJson(includeSeedInShare);
     if (!json) {
       pushToast('当前无进行中生涯可复制分享报告。', 'warning');
       return;
     }
-    void copyText(json, 'share', '已复制无剧透生涯分享报告 JSON。');
+    void copyText(
+      json,
+      'share',
+      includeSeedInShare
+        ? '已复制无剧透生涯分享报告 JSON（含种子码）。'
+        : '已复制无剧透生涯分享报告 JSON（不含种子码）。',
+    );
   };
 
   const handleImportSave = async () => {
@@ -300,21 +317,68 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {lastSaveError && (
+            <div
+              className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, var(--bg-elevated))',
+                borderColor: 'color-mix(in srgb, var(--accent-crimson) 45%, transparent)',
+                color: 'var(--accent-crimson)',
+              }}
+            >
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="leading-snug">
+                  <div className="font-bold">本地存档写入异常</div>
+                  <div className="opacity-90 break-words">{lastSaveError}</div>
+                </div>
+              </div>
+              {game && (
+                <button
+                  type="button"
+                  onClick={handleDownloadJson}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold shrink-0 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-crimson)', color: '#fff' }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  立即导出 JSON 备份
+                </button>
+              )}
+            </div>
+          )}
+
           {tab === 'slots' && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <div className="text-xs space-y-1" style={{ color: 'var(--text-secondary)' }}>
                   {game ? (
-                    <span>
+                    <div>
                       当前进行中：
                       <strong className="ml-1" style={{ color: 'var(--text-primary)' }}>
                         {game.player.name}
                       </strong>{' '}
                       · {formatSeasonLabel(game.season)} W{game.week}
-                    </span>
+                    </div>
                   ) : (
-                    <span>当前位于标题页，可从下方读取历史生涯存档。</span>
+                    <div>当前位于标题页，可从下方读取历史生涯存档。</div>
                   )}
+                  <div className="text-[11px] tabular-nums flex flex-wrap items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+                    <span>
+                      上次成功保存：
+                      {lastSuccessfulSaveAt
+                        ? new Date(lastSuccessfulSaveAt).toLocaleString('zh-CN', {
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })
+                        : '本次会话尚未写入'}
+                    </span>
+                    {pendingSaveRevision > persistedSaveRevision && (
+                      <span style={{ color: 'var(--accent-amber)' }}>· 有待落盘变更</span>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -552,6 +616,18 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             已剥离隐藏 PA、内部概率与随机状态，安心晒图交流。
                           </p>
                         </div>
+                        <label
+                          className="inline-flex items-center gap-2 text-[11px] cursor-pointer select-none"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={includeSeedInShare}
+                            onChange={(e) => setIncludeSeedInShare(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-amber-500 cursor-pointer"
+                          />
+                          <span>附带复现种子码（可选）</span>
+                        </label>
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"

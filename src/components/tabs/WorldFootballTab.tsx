@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { ContinentalCompetitionState, DomesticCupTie, LeagueData } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
-import { formatSeasonLabel } from '../../engine/constants';
+import { formatSeasonLabel, getRegisteredClubId } from '../../engine/constants';
 import { sortStandings } from '../../engine/worldSim';
 import { useGameStore } from '../../store/useGameStore';
 
@@ -84,7 +84,8 @@ function formatUclFormatLabel(format: ContinentalCompetitionState['format']): st
 export const WorldFootballTab: React.FC = () => {
   const game = useGameStore((s) => s.game);
 
-  const playerClub = game ? game.world.clubs[game.player.clubId] : undefined;
+  const registeredClubId = game ? getRegisteredClubId(game.player) : null;
+  const playerClub = registeredClubId && game ? game.world.clubs[registeredClubId] : undefined;
   const defaultLeagueId = playerClub?.leagueId ?? 'eng_1';
 
   const [subView, setSubView] = useState<WorldSubView>('leagues');
@@ -102,7 +103,7 @@ export const WorldFootballTab: React.FC = () => {
 
   if (!game) return null;
 
-  const { world, season, player } = game;
+  const { world, season } = game;
   const activeLeague =
     world.leagues[selectedLeagueId] ??
     availableGroupLeagues[0] ??
@@ -380,7 +381,7 @@ export const WorldFootballTab: React.FC = () => {
                     activeRows.map((row, idx) => {
                       const pos = idx + 1;
                       const club = world.clubs[row.clubId];
-                      const isPlayer = row.clubId === player.clubId;
+                      const isPlayer = registeredClubId !== null && row.clubId === registeredClubId;
                       const zone = getZoneColor(pos, activeRows.length, activeLeague);
                       const gd = row.gf - row.ga;
                       return (
@@ -518,7 +519,9 @@ export const WorldFootballTab: React.FC = () => {
                       {round.ties.map((tie) => {
                         const home = world.clubs[tie.homeClubId]?.shortName ?? world.clubs[tie.homeClubId]?.name ?? tie.homeClubId;
                         const away = world.clubs[tie.awayClubId]?.shortName ?? world.clubs[tie.awayClubId]?.name ?? tie.awayClubId;
-                        const involvesPlayer = tie.homeClubId === player.clubId || tie.awayClubId === player.clubId;
+                        const involvesPlayer =
+                          registeredClubId !== null &&
+                          (tie.homeClubId === registeredClubId || tie.awayClubId === registeredClubId);
                         const homeWon = tie.played && tie.winnerClubId === tie.homeClubId;
                         const awayWon = tie.played && tie.winnerClubId === tie.awayClubId;
                         return (
@@ -710,7 +713,7 @@ export const WorldFootballTab: React.FC = () => {
                             <tbody>
                               {rows.map((row, idx) => {
                                 const club = world.clubs[row.clubId];
-                                const isPlayer = row.clubId === player.clubId;
+                                const isPlayer = registeredClubId !== null && row.clubId === registeredClubId;
                                 const gd = row.gf - row.ga;
                                 const qualifies = idx < 2;
                                 return (
@@ -800,7 +803,7 @@ export const WorldFootballTab: React.FC = () => {
                             return compRows.map((row, i) => {
                               const pos = i + 1;
                               const club = world.clubs[row.clubId];
-                              const isPlayer = row.clubId === player.clubId;
+                              const isPlayer = registeredClubId !== null && row.clubId === registeredClubId;
                               const gd = row.gf - row.ga;
                               const swissColor =
                                 activeComp.format === 'swiss_36'
@@ -868,20 +871,128 @@ export const WorldFootballTab: React.FC = () => {
                   </h3>
                 </div>
                 <div className="p-4 space-y-2.5 max-h-[420px] overflow-y-auto">
-                  {activeComp.knockoutRounds.length === 0 ? (
-                    <div className="rounded-xl border border-dashed py-10 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
-                      淘汰赛阶段尚未开打，赛季后半程自动结算。
-                    </div>
-                  ) : (
-                    activeComp.knockoutRounds.map((match, idx) => {
+                  {(() => {
+                    const koFixtures = (activeComp.fixtures ?? []).filter(
+                      (f) =>
+                        f.stage === 'playoff' ||
+                        f.stage === 'r16' ||
+                        f.stage === 'qf' ||
+                        f.stage === 'sf' ||
+                        f.stage === 'final',
+                    );
+                    const hasTwoLegged = koFixtures.some((f) => f.leg === 1 || f.leg === 2);
+
+                    if (hasTwoLegged) {
+                      return koFixtures.map((fx) => {
+                        const home = world.clubs[fx.homeClubId]?.name ?? fx.homeClubId;
+                        const away = world.clubs[fx.awayClubId]?.name ?? fx.awayClubId;
+                        const involvesPlayer =
+                          registeredClubId !== null &&
+                          (fx.homeClubId === registeredClubId || fx.awayClubId === registeredClubId);
+                        const homeWon = fx.played && fx.winnerClubId === fx.homeClubId;
+                        const awayWon = fx.played && fx.winnerClubId === fx.awayClubId;
+                        return (
+                          <div
+                            key={fx.id}
+                            className="rounded-xl border p-3"
+                            style={{
+                              backgroundColor: involvesPlayer
+                                ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))'
+                                : 'var(--bg-elevated)',
+                              borderColor: involvesPlayer
+                                ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
+                                : 'var(--border-subtle)',
+                            }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-gold)' }}>
+                                  {fx.roundName}
+                                </span>
+                                {fx.leg && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[9.5px] font-bold"
+                                    style={{
+                                      color: fx.leg === 1 ? 'var(--accent-sky)' : 'var(--accent-amber)',
+                                      backgroundColor:
+                                        fx.leg === 1
+                                          ? 'color-mix(in srgb, var(--accent-sky) 14%, transparent)'
+                                          : 'color-mix(in srgb, var(--accent-amber) 14%, transparent)',
+                                    }}
+                                  >
+                                    {fx.leg === 1 ? '首回合' : '次回合'}
+                                  </span>
+                                )}
+                                {fx.played && fx.decidedByPenalties && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[9.5px] font-bold"
+                                    style={{
+                                      color: 'var(--accent-crimson)',
+                                      backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
+                                    }}
+                                  >
+                                    点球
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                                W{fx.week}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
+                              <span
+                                className={`truncate text-right ${homeWon ? 'font-black' : fx.played && !homeWon ? 'font-medium opacity-70' : 'font-medium'}`}
+                                style={{ color: homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                              >
+                                {home}
+                              </span>
+                              <span
+                                className="rounded px-2 py-0.5 font-black tabular-nums"
+                                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                              >
+                                {fx.played && typeof fx.homeScore === 'number' && typeof fx.awayScore === 'number'
+                                  ? `${fx.homeScore} : ${fx.awayScore}`
+                                  : 'vs'}
+                              </span>
+                              <span
+                                className={`truncate text-left ${awayWon ? 'font-black' : fx.played && !awayWon ? 'font-medium opacity-70' : 'font-medium'}`}
+                                style={{ color: awayWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                              >
+                                {away}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      });
+                    }
+
+                    if (activeComp.knockoutRounds.length === 0) {
+                      return (
+                        <div className="rounded-xl border border-dashed py-10 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
+                          淘汰赛阶段尚未开打，赛季后半程自动结算。
+                        </div>
+                      );
+                    }
+
+                    return activeComp.knockoutRounds.map((match, idx) => {
                       const home = world.clubs[match.homeClubId]?.name ?? match.homeClubId;
                       const away = world.clubs[match.awayClubId]?.name ?? match.awayClubId;
                       const homeWon = match.winnerClubId === match.homeClubId;
+                      const involvesPlayer =
+                        registeredClubId !== null &&
+                        (match.homeClubId === registeredClubId || match.awayClubId === registeredClubId);
                       return (
                         <div
                           key={`${match.round}-${idx}`}
                           className="rounded-xl border p-3"
-                          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                          style={{
+                            backgroundColor: involvesPlayer
+                              ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))'
+                              : 'var(--bg-elevated)',
+                            borderColor: involvesPlayer
+                              ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
+                              : 'var(--border-subtle)',
+                          }}
                         >
                           <div className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: 'var(--accent-gold)' }}>
                             {match.round}
@@ -908,8 +1019,8 @@ export const WorldFootballTab: React.FC = () => {
                           </div>
                         </div>
                       );
-                    })
-                  )}
+                    });
+                  })()}
                 </div>
               </div>
             </div>

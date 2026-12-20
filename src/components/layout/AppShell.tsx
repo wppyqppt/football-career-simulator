@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Activity,
   Award,
   BookOpen,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   formatSeasonLabel,
+  getRegisteredClubId,
   isSummerWindow,
   isWinterWindow,
   weekToCalendarLabel,
@@ -80,6 +82,7 @@ export const AppShell: React.FC = () => {
     theme,
     toasts,
     lastAdvanceNotice,
+    lastSaveError,
     setTheme,
     toggleStealthMode,
     setActiveTab,
@@ -102,6 +105,8 @@ export const AppShell: React.FC = () => {
     submitCounterOffer,
     acceptDeal,
     walkAwayDeal,
+    performLockerRoomAction,
+    confirmSeasonSummary,
   } = useGameStore();
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
@@ -124,8 +129,13 @@ export const AppShell: React.FC = () => {
   if (!game) return null;
 
   const { player, world, season, week } = game;
-  const club = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  const isFreeAgent = registeredClubId === null;
+  const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const league = club ? world.leagues[club.leagueId] : undefined;
+  const currentClubMentorCount = registeredClubId
+    ? game.relationships.filter((r) => r.type === 'mentor' && r.clubId === registeredClubId).length
+    : 0;
   const country = COUNTRIES_MAP[player.nationality];
   const seasonLabel = formatSeasonLabel(season);
   const calendarLabel = weekToCalendarLabel(season, week);
@@ -136,7 +146,6 @@ export const AppShell: React.FC = () => {
 
   const hasLiveMatch = game.activeLiveMatch !== null;
   const hasLoanBuyout = Boolean(game.pendingLoanBuyout);
-  const isFreeAgent = Boolean(player.isFreeAgent);
   const hasInjuryOrDangerAcwr =
     player.medical.activeInjury !== null || player.medical.acwr > 1.5;
   const offersCount = game.pendingOffers.length;
@@ -247,6 +256,9 @@ export const AppShell: React.FC = () => {
           activeLiveMatch={game.activeLiveMatch}
           pendingEvent={game.pendingEvent}
           pendingLoanBuyout={game.pendingLoanBuyout ?? null}
+          pendingSeasonSummary={game.pendingSeasonSummary}
+          lastSaveError={lastSaveError}
+          currentClubMentorCount={currentClubMentorCount}
           upcomingFixtures={upcomingFixtures}
           recentNews={recentNews}
           seasonStatsSummary={{
@@ -279,6 +291,8 @@ export const AppShell: React.FC = () => {
           }}
           onAcceptDeal={acceptDeal}
           onWalkAwayDeal={walkAwayDeal}
+          onLockerRoomAction={performLockerRoomAction}
+          onConfirmSeasonSummary={confirmSeasonSummary}
           onExitStealth={toggleStealthMode}
           onSave={() => setSaveModalOpen(true)}
         >
@@ -298,7 +312,6 @@ export const AppShell: React.FC = () => {
             </div>
           )}
         </StealthTableView>
-        <SeasonSummaryModal />
         <SaveLoadModal open={saveModalOpen} onClose={() => setSaveModalOpen(false)} />
         {renderToastStack()}
       </>
@@ -336,7 +349,7 @@ export const AppShell: React.FC = () => {
               </span>
               <span className="hidden lg:inline text-[var(--text-muted)]">|</span>
               <span className="hidden sm:inline font-semibold text-[var(--text-primary)] truncate max-w-[140px]">
-                {club?.shortName ?? club?.name}
+                {isFreeAgent ? '自由球员' : club?.shortName ?? club?.name}
               </span>
               <span
                 className="px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap border"
@@ -397,6 +410,23 @@ export const AppShell: React.FC = () => {
               <EyeOff className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">摸鱼模式</span>
             </button>
+
+            {lastSaveError && (
+              <button
+                type="button"
+                onClick={() => setSaveModalOpen(true)}
+                title={lastSaveError}
+                className="h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--accent-crimson) 55%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
+                  color: 'var(--accent-crimson)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>存档异常</span>
+              </button>
+            )}
 
             <button
               type="button"

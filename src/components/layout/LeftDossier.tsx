@@ -18,6 +18,8 @@ import {
   LOCKER_TIER_META,
   SQUAD_STATUS_META,
   formatMoney,
+  formatWage,
+  getRegisteredClubId,
 } from '../../engine/constants';
 import { COUNTRIES_MAP } from '../../data/countries';
 import { CAREER_IMPRINT_CATALOG, TRAITS_MAP, getRoleById } from '../../data/rolesAndTraits';
@@ -66,12 +68,16 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
   if (!game) return null;
 
   const { player, world, season } = game;
-  const club = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  const isFreeAgent = registeredClubId === null;
+  const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const league = club ? world.leagues[club.leagueId] : undefined;
   const country = COUNTRIES_MAP[player.nationality];
   const role = getRoleById(player.roleId);
 
-  const manager = Object.values(world.managers).find((m) => m.currentClubId === player.clubId) ?? null;
+  const manager = registeredClubId
+    ? Object.values(world.managers).find((m) => m.currentClubId === registeredClubId) ?? null
+    : null;
 
   const acwrMeta = getAcwrMeta(player.medical.acwr);
   const conditionColor =
@@ -112,10 +118,10 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
         preferredFoot={player.preferredFoot}
         weakFoot={player.weakFoot}
         roleName={role?.name}
-        clubName={club?.shortName ?? club?.name}
-        clubPrimaryColor={club?.primaryColor}
-        clubSecondaryColor={club?.secondaryColor}
-        leagueName={league?.shortName ?? league?.name}
+        clubName={isFreeAgent ? '自由球员' : club?.shortName ?? club?.name}
+        clubPrimaryColor={isFreeAgent ? '#64748b' : club?.primaryColor}
+        clubSecondaryColor={isFreeAgent ? '#334155' : club?.secondaryColor}
+        leagueName={isFreeAgent ? '待签约' : league?.shortName ?? league?.name}
         potentialLabel={player.scoutReport.perceivedPotentialLabel}
         potentialTier={player.scoutReport.perceivedPotentialTier}
         scoutAccuracy={player.scoutReport.accuracyLevel}
@@ -236,54 +242,82 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
             <Briefcase className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
             俱乐部与合同
           </span>
-          {player.contract.isLoan && (
+          {!isFreeAgent && player.contract.isLoan && (
             <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--bg-elevated)] text-[var(--accent-sky)]">
               租借效力
             </span>
           )}
         </div>
 
-        <div className="space-y-1 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-bold text-[var(--text-primary)] truncate">{club?.name ?? player.clubId}</span>
-            <span className="text-[11px] text-[var(--text-muted)] shrink-0">{league?.shortName}</span>
-          </div>
-          <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
-            <span>税后周薪</span>
-            <span className="font-semibold text-[var(--text-primary)]">
-              {formatMoney(player.contract.weeklyWageNet)}/周
-            </span>
-          </div>
-          <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
-            <span>合同剩余</span>
-            <span
-              className="font-semibold"
-              style={{ color: yearsRemaining <= 1 ? 'var(--accent-amber)' : 'var(--text-primary)' }}
+        {isFreeAgent ? (
+          <div className="space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-[var(--accent-amber)]">自由球员 · 零周薪</span>
+              <span className="text-[11px] text-[var(--text-muted)] shrink-0">待签约</span>
+            </div>
+            <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
+              <span>税后周薪</span>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {formatWage(0)}/周
+              </span>
+            </div>
+            <div
+              className="rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center gap-1.5"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--accent-amber) 38%, transparent)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
+                color: 'var(--accent-amber)',
+              }}
             >
-              {yearsRemaining} 年（至 {player.contract.endSeason + 1}夏）
-            </span>
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>自由球员 · 零周薪（生活棘轮开销照扣）</span>
+            </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-            <span>承诺地位</span>
-            <span className="font-semibold text-[var(--text-primary)]">{promisedMeta.label}</span>
-          </div>
-        </div>
+        ) : (
+          <>
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[var(--text-primary)] truncate">{club?.name ?? registeredClubId}</span>
+                <span className="text-[11px] text-[var(--text-muted)] shrink-0">{league?.shortName}</span>
+              </div>
+              <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
+                <span>税后周薪</span>
+                <span className="font-semibold text-[var(--text-primary)]">
+                  {formatWage(player.contract.weeklyWageNet)}/周
+                </span>
+              </div>
+              <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
+                <span>合同剩余</span>
+                <span
+                  className="font-semibold"
+                  style={{ color: yearsRemaining <= 1 ? 'var(--accent-amber)' : 'var(--text-primary)' }}
+                >
+                  {yearsRemaining} 年（至 {player.contract.endSeason + 1}夏）
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <span>承诺地位</span>
+                <span className="font-semibold text-[var(--text-primary)]">{promisedMeta.label}</span>
+              </div>
+            </div>
 
-        {hasPlayingTimeWarning && (
-          <div
-            className="rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 tabular-nums"
-            style={{
-              borderColor: 'color-mix(in srgb, var(--accent-amber) 40%, transparent)',
-              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
-              color: 'var(--accent-amber)',
-            }}
-          >
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              出场率 {Math.round(promise.actualStartRatio * 100)}% 低于承诺预期
-              {promise.justifiedTransferUnlocked ? '（已解锁正当转会申请）' : ''}
-            </span>
-          </div>
+            {hasPlayingTimeWarning && (
+              <div
+                className="rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 tabular-nums"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--accent-amber) 40%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
+                  color: 'var(--accent-amber)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  出场率 {Math.round(promise.actualStartRatio * 100)}% 低于承诺预期
+                  {promise.justifiedTransferUnlocked ? '（已解锁正当转会申请）' : ''}
+                </span>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -292,54 +326,64 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5 text-[var(--accent-sky)]" />
-            教练信任与更衣室
+            {isFreeAgent ? '个人状态与声望' : '教练信任与更衣室'}
           </span>
-          <span
-            className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
-            style={{
-              color: 'var(--accent-emerald)',
-              backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
-            }}
-          >
-            {lockerTier.label}
-          </span>
+          {!isFreeAgent && (
+            <span
+              className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+              style={{
+                color: 'var(--accent-emerald)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
+              }}
+            >
+              {lockerTier.label}
+            </span>
+          )}
         </div>
 
-        {manager && (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-[var(--text-secondary)] truncate flex items-center gap-1">
-                <UserCheck className="w-3 h-3 text-[var(--text-muted)]" />
-                {manager.name}
-                <span className="text-[var(--text-muted)]">({manager.relationshipTag})</span>
-              </span>
-              <span className="font-bold tabular-nums text-[var(--text-primary)]">
-                {Math.round(manager.trustInPlayer)}
-              </span>
-            </div>
-            <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all"
-                style={{
-                  width: `${Math.max(0, Math.min(100, manager.trustInPlayer))}%`,
-                  backgroundColor:
-                    manager.trustInPlayer >= 70
-                      ? 'var(--accent-emerald)'
-                      : manager.trustInPlayer >= 40
-                        ? 'var(--accent-gold)'
-                        : 'var(--accent-crimson)',
-                }}
-              />
-            </div>
+        {isFreeAgent ? (
+          <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
+            待签约求职期，暂无所属俱乐部教练组与更衣室关系。
           </div>
-        )}
+        ) : (
+          <>
+            {manager && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[var(--text-secondary)] truncate flex items-center gap-1">
+                    <UserCheck className="w-3 h-3 text-[var(--text-muted)]" />
+                    {manager.name}
+                    <span className="text-[var(--text-muted)]">({manager.relationshipTag})</span>
+                  </span>
+                  <span className="font-bold tabular-nums text-[var(--text-primary)]">
+                    {Math.round(manager.trustInPlayer)}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, manager.trustInPlayer))}%`,
+                      backgroundColor:
+                        manager.trustInPlayer >= 70
+                          ? 'var(--accent-emerald)'
+                          : manager.trustInPlayer >= 40
+                            ? 'var(--accent-gold)'
+                            : 'var(--accent-crimson)',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
-        <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
-          <span>更衣室支持度</span>
-          <span className="font-semibold text-[var(--text-primary)]">
-            {Math.round(player.lockerRoom.dressingRoomSupport)} / 100
-          </span>
-        </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
+              <span>更衣室支持度</span>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {Math.round(player.lockerRoom.dressingRoomSupport)} / 100
+              </span>
+            </div>
+          </>
+        )}
         <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
           <span>士气 / 声望</span>
           <span className="font-semibold text-[var(--text-primary)]">

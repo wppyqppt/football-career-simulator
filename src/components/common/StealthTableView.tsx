@@ -9,19 +9,23 @@ import type {
   NewsArticle,
   PendingLoanBuyout,
   Position,
+  SeasonSummaryReport,
   SquadStatus,
   TrainingFocus,
   TrainingIntensity,
   TransferOffer,
 } from '../../engine/types';
+import type { LockerRoomInteractionAction } from '../../engine/gameController';
 import {
   POSITION_META,
   SQUAD_STATUS_META,
   TRAINING_FOCUS_LABELS,
   TRAINING_INTENSITY_META,
+  calculateContractEndSeason,
   formatMoney,
   formatSeasonLabel,
   formatWage,
+  patienceToQualitativeLabel,
   weekToCalendarLabel,
 } from '../../engine/constants';
 import { computeNetWage } from '../../engine/contractAndTransfer';
@@ -61,6 +65,9 @@ export interface StealthTableViewProps {
   activeLiveMatch?: LiveMatchState | null;
   pendingEvent?: ActiveStoryEvent | null;
   pendingLoanBuyout?: PendingLoanBuyout | null;
+  pendingSeasonSummary?: SeasonSummaryReport | null;
+  lastSaveError?: string | null;
+  currentClubMentorCount?: number;
   upcomingFixtures: MatchFixture[];
   recentNews: NewsArticle[];
   seasonStatsSummary: {
@@ -88,6 +95,8 @@ export interface StealthTableViewProps {
   onSubmitCounterOffer?: (demand: ContractTerms) => void;
   onAcceptDeal?: () => void;
   onWalkAwayDeal?: () => void;
+  onLockerRoomAction?: (action: LockerRoomInteractionAction) => void;
+  onConfirmSeasonSummary?: () => void;
   onExitStealth?: () => void;
   onSave?: () => void;
   children?: React.ReactNode;
@@ -135,6 +144,9 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   activeLiveMatch = null,
   pendingEvent = null,
   pendingLoanBuyout = null,
+  pendingSeasonSummary = null,
+  lastSaveError = null,
+  currentClubMentorCount = 0,
   upcomingFixtures,
   recentNews,
   seasonStatsSummary,
@@ -156,6 +168,8 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   onSubmitCounterOffer,
   onAcceptDeal,
   onWalkAwayDeal,
+  onLockerRoomAction,
+  onConfirmSeasonSummary,
   onExitStealth,
   onSave,
   children,
@@ -225,6 +239,17 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                 onClick={onSmartAdvance}
               >
                 快进至待办
+              </button>
+            )}
+            {lastSaveError && onSave && (
+              <button
+                type="button"
+                className={`${btnCls} font-bold`}
+                style={{ color: 'var(--accent-crimson)', borderColor: 'var(--accent-crimson)' }}
+                onClick={onSave}
+                title={lastSaveError}
+              >
+                [存档异常]
               </button>
             )}
             {onSave && (
@@ -385,6 +410,79 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
           </section>
         )}
 
+        {/* Inline Annual Performance Settlement (SeasonSummary) */}
+        {pendingSeasonSummary && (
+          <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+            <div className="px-2.5 py-1.5 text-[11px] font-bold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+              <span>
+                年度考核结算 · FY{formatSeasonLabel(pendingSeasonSummary.season)}（{pendingSeasonSummary.clubName} / {pendingSeasonSummary.leagueName}）
+              </span>
+              {onConfirmSeasonSummary && (
+                <button
+                  type="button"
+                  className={`${btnCls} font-semibold`}
+                  onClick={onConfirmSeasonSummary}
+                >
+                  确认进入新财年
+                </button>
+              )}
+            </div>
+            <div className="p-2.5 space-y-2 text-[11.5px]">
+              <div>
+                <strong>{pendingSeasonSummary.narrativeHeadline}</strong> —{' '}
+                <span className="text-[var(--text-secondary)]">{pendingSeasonSummary.narrativeBody}</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse min-w-[560px]">
+                  <thead>
+                    <tr>
+                      <th className={thCls}>联赛排名</th>
+                      <th className={thCls}>出场/首发</th>
+                      <th className={thCls}>进球</th>
+                      <th className={thCls}>助攻</th>
+                      <th className={thCls}>均分</th>
+                      <th className={thCls}>评级变动</th>
+                      <th className={thCls}>荣誉/奖杯</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className={tdCls}>第 {pendingSeasonSummary.leagueFinish} 名</td>
+                      <td className={tdCls}>
+                        {pendingSeasonSummary.stats.appearances} / {pendingSeasonSummary.stats.starts}
+                      </td>
+                      <td className={tdCls}>{pendingSeasonSummary.stats.goals}</td>
+                      <td className={tdCls}>{pendingSeasonSummary.stats.assists}</td>
+                      <td className={tdCls}>{pendingSeasonSummary.stats.avgRating.toFixed(2)}</td>
+                      <td className={tdCls}>
+                        {pendingSeasonSummary.ovrDelta >= 0
+                          ? `+${pendingSeasonSummary.ovrDelta}`
+                          : pendingSeasonSummary.ovrDelta}
+                      </td>
+                      <td className={tdCls}>
+                        {[
+                          ...pendingSeasonSummary.trophiesWon,
+                          ...pendingSeasonSummary.individualAwards,
+                        ].join('、') || '无'}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              {(pendingSeasonSummary.promotedOrRelegated || pendingSeasonSummary.contractWarning) && (
+                <div className="text-[11px] text-[var(--text-secondary)] space-x-3">
+                  {pendingSeasonSummary.promotedOrRelegated && (
+                    <span>[升降级] {pendingSeasonSummary.promotedOrRelegated}</span>
+                  )}
+                  {pendingSeasonSummary.contractWarning && (
+                    <span>[合同提醒] {pendingSeasonSummary.contractWarning}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Inline Loan Buyout Decision Row */}
         {pendingLoanBuyout && (
           <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
@@ -512,6 +610,47 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
         {children && (
           <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
             {children}
+          </section>
+        )}
+
+        {/* Compact Plain-Text Locker Room Interaction Row */}
+        {onLockerRoomAction && (
+          <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-semibold text-[var(--text-secondary)]">更衣室互动：</span>
+              {isFreeAgent ? (
+                <span className="text-[var(--text-muted)]">（自由身暂无所属俱乐部更衣室，已停用）</span>
+              ) : (
+                <span className="text-[10.5px] text-[var(--text-muted)]">每周择一</span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                className={btnCls}
+                disabled={isFreeAgent}
+                onClick={() => onLockerRoomAction('talk_manager')}
+              >
+                [沟通主帅]
+              </button>
+              <button
+                type="button"
+                className={btnCls}
+                disabled={isFreeAgent || currentClubMentorCount === 0}
+                title={currentClubMentorCount === 0 ? '当前注册俱乐部暂无导师' : '仅限本队导师 · 3周冷却'}
+                onClick={() => onLockerRoomAction('mentor_session')}
+              >
+                [导师加练]
+              </button>
+              <button
+                type="button"
+                className={btnCls}
+                disabled={isFreeAgent}
+                onClick={() => onLockerRoomAction('team_speech')}
+              >
+                [更衣室动员]
+              </button>
+            </div>
           </section>
         )}
 
@@ -764,8 +903,18 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                               </button>
                             )}
                             {onDeclineOffer && (
-                              <button type="button" className={btnCls} onClick={() => onDeclineOffer(o.id)}>
-                                拒绝
+                              <button
+                                type="button"
+                                className={btnCls}
+                                disabled={activeNegotiation?.offerId === o.id}
+                                title={
+                                  activeNegotiation?.offerId === o.id
+                                    ? '该报价关联当前进行中谈判，请先在下方离席'
+                                    : undefined
+                                }
+                                onClick={() => onDeclineOffer(o.id)}
+                              >
+                                {activeNegotiation?.offerId === o.id ? '谈判中' : '拒绝'}
                               </button>
                             )}
                           </td>
@@ -782,7 +931,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
               <div className="border-t border-[var(--border-strong)] p-2.5 bg-[var(--bg-elevated)] space-y-2 text-[11.5px]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">
-                    议价中：{activeNegotiation.clubName}（R{activeNegotiation.round} · 耐心 {Math.round(activeNegotiation.patience)}/100）
+                    议价中：{activeNegotiation.clubName}（R{activeNegotiation.round} · {patienceToQualitativeLabel(activeNegotiation.patience).label}）
                   </span>
                   <span className="tabular-nums text-[var(--text-muted)]">
                     对方当前报价：{formatWage(activeNegotiation.clubOffer.weeklyWageGross)} 税前 / {activeNegotiation.clubOffer.years}年 / {SQUAD_STATUS_META[activeNegotiation.clubOffer.squadStatus].label}
@@ -834,7 +983,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                           weeklyWageGross: counterWage,
                           weeklyWageNet: computeNetWage(counterWage, activeNegotiation.clubOffer.taxRate),
                           years: counterYears,
-                          endSeason: activeNegotiation.playerDemand.startSeason + counterYears,
+                          endSeason: calculateContractEndSeason(activeNegotiation.playerDemand.startSeason, counterYears),
                           squadStatus: counterStatus,
                         })
                       }

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as saveDb from '../storage/saveDb';
 import { useGameStore } from './useGameStore';
 import { AGENT_CATALOG } from '../data/rolesAndTraits';
 import type { CustomWorldPack, GameState } from '../engine/types';
@@ -518,5 +519,56 @@ describe('useGameStore Full E2E Integration', () => {
     expect(loadedOk).toBe(true);
     expect(useGameStore.getState().game!.player.lockerRoom.promiseTracker.transferRequested).toBe(true);
     await store.deleteSave(savedId);
+  });
+
+  it('25. persistenceFailureNeverReportsSuccess: saveNow reports danger on DB error, recovers cleanly, and share report strips seed by default', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-PERSIST-ERR');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+
+    const g = useGameStore.getState().game!;
+    expect(g).not.toBeNull();
+    const saveId = g.saveId;
+
+    // Export career share report: default MUST omit seed; includeSeed=true MUST include seed
+    const defaultReportRaw = store.exportCareerShareReportJson();
+    expect(defaultReportRaw).toBeTruthy();
+    const defaultReport = JSON.parse(defaultReportRaw!) as Record<string, unknown>;
+    expect('seed' in defaultReport).toBe(false);
+    expect(defaultReportRaw).not.toContain('STORE-PERSIST-ERR');
+
+    const seededReportRaw = store.exportCareerShareReportJson(true);
+    expect(seededReportRaw).toBeTruthy();
+    const seededReport = JSON.parse(seededReportRaw!) as Record<string, unknown>;
+    expect(seededReport.seed).toBe(g.seed);
+
+    // Clear previous toasts and fault-inject saveGameSlot: 1st rejects, 2nd succeeds
+    useGameStore.setState({ toasts: [], lastSaveError: null });
+    const spy = vi
+      .spyOn(saveDb, 'saveGameSlot')
+      .mockRejectedValueOnce(new Error('QuotaExceededError: disk full'));
+
+    const firstOk = await store.saveNow();
+    expect(firstOk).toBe(false);
+    const failedState = useGameStore.getState();
+    expect(failedState.lastSaveError).toBeTruthy();
+    expect(failedState.lastSaveError).toContain('QuotaExceededError');
+    const failToast = failedState.toasts[failedState.toasts.length - 1];
+    expect(failToast?.tone).toBe('danger');
+    expect(failedState.toasts.some((t) => t.tone === 'success')).toBe(false);
+
+    // 2nd save succeeds normally
+    const secondOk = await store.saveNow();
+    expect(secondOk).toBe(true);
+    const okState = useGameStore.getState();
+    expect(okState.lastSaveError).toBeNull();
+    expect(typeof okState.lastSuccessfulSaveAt).toBe('number');
+    expect(okState.lastSuccessfulSaveAt!).toBeGreaterThan(0);
+    const okToast = okState.toasts[okState.toasts.length - 1];
+    expect(okToast?.tone).toBe('success');
+
+    spy.mockRestore();
+    await store.deleteSave(saveId);
   });
 });
