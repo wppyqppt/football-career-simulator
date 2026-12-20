@@ -7,12 +7,14 @@ import {
   probabilityToQualitativeOdds,
 } from '../engine/constants';
 import { SeededRNG } from '../engine/prng';
+import { TRAITS_MAP } from './rolesAndTraits';
 import type {
   ActiveStoryEvent,
   CareerImprint,
   CareerImprintId,
   CoreAttributes,
   EventChoice,
+  EventPriority,
   FactionId,
   GameState,
   ManagerEntity,
@@ -51,6 +53,7 @@ export interface StoryEventTemplate {
   id: string;
   arcId?: string;
   arcStage?: number;
+  priority?: EventPriority;
   category: ActiveStoryEvent['category'];
   weight: number;
   cooldownSeasons: number;
@@ -58,6 +61,36 @@ export interface StoryEventTemplate {
   condition: (state: GameState) => boolean;
   build: (state: GameState, rng: SeededRNG) => ActiveStoryEvent;
   resolve: (state: GameState, choiceId: string, rng: SeededRNG) => EventResolutionResult;
+}
+
+export function inferEventPriority(meta: {
+  id: string;
+  arcId?: string;
+  arcStage?: number;
+  category: ActiveStoryEvent['category'];
+  priority?: EventPriority;
+}): EventPriority {
+  if (meta.priority) return meta.priority;
+  if (meta.category === 'tutorial') return 'S';
+  if (
+    meta.arcId === 'arc_oath_temptation' ||
+    meta.id === 'arc_mt_3_passing_torch' ||
+    meta.id === 'arc_ic_4_standing_ovation'
+  ) {
+    return 'S';
+  }
+  if (meta.arcId) return 'A';
+  if (
+    meta.category === 'national_team' ||
+    meta.category === 'manager' ||
+    meta.category === 'rival'
+  ) {
+    return 'A';
+  }
+  if (meta.category === 'personal' || meta.id.startsWith('dyn_md_') || meta.id.startsWith('dyn_ps_')) {
+    return 'C';
+  }
+  return 'B';
 }
 
 export interface StoryArcMeta {
@@ -174,11 +207,51 @@ function getSuitorClub(state: GameState): { id: string; name: string } {
 }
 
 function getMentorNpc(state: GameState): NpcRelationship | null {
-  return state.relationships.find((r) => r.type === 'mentor') ?? null;
+  return (
+    state.relationships.find(
+      (r) => r.type === 'mentor' && r.clubId === state.player.clubId,
+    ) ?? null
+  );
 }
 
 function getMentorName(state: GameState): string {
   return getMentorNpc(state)?.name ?? '队内老队长';
+}
+
+function hasTransferredAwayFrom(state: GameState, clubId: string | undefined | null): boolean {
+  if (!clubId) return false;
+  return state.player.clubId !== clubId;
+}
+
+function hasUpcomingOrRecentAwayAtClub(state: GameState, clubId: string): boolean {
+  if (!clubId) return false;
+  return state.fixtures.some(
+    (f) => !f.isHome && f.homeClubId === clubId && Math.abs(f.week - state.week) <= 3,
+  );
+}
+
+function getFormerClubIds(state: GameState): string[] {
+  const ids = new Set<string>();
+  for (const id of state.player.formerClubIds ?? []) {
+    if (id && id !== state.player.clubId) ids.add(id);
+  }
+  for (const row of state.seasonHistory ?? []) {
+    if (row.clubId && row.clubId !== state.player.clubId) ids.add(row.clubId);
+  }
+  return [...ids];
+}
+
+function getMatchedFormerClubReturn(state: GameState): { id: string; name: string } | null {
+  const formerIds = getFormerClubIds(state);
+  if (formerIds.length === 0) return null;
+
+  const awayMatchClubId = formerIds.find((id) => hasUpcomingOrRecentAwayAtClub(state, id));
+  const chosenId = awayMatchClubId ?? (state.fixtures.length === 0 ? formerIds[0] : null);
+  if (!chosenId) return null;
+
+  const fromWorld = state.world.clubs[chosenId]?.name;
+  const fromHistory = state.seasonHistory.find((h) => h.clubId === chosenId)?.clubName;
+  return { id: chosenId, name: fromWorld ?? fromHistory ?? '旧主' };
 }
 
 function getRivalNpc(state: GameState): NpcRelationship | null {
@@ -399,21 +472,73 @@ function deltaAgentRel(state: GameState, d: number, log: string[]): void {
   log.push(`经纪人默契 ${d > 0 ? `+${d}` : d}`);
 }
 
+const LEGACY_TRAIT_ALIAS_MAP: Record<string, string> = {
+  big_match_player: 'ice_veins',
+  big_game_nerve: 'ice_veins',
+  big_game_clutch: 'ice_veins',
+  calm_composure: 'ice_veins',
+  playmaker_vision: 'killer_pass',
+  pressing_engine: 'fierce_pressing',
+  relentless_press: 'fierce_pressing',
+  aggressive_presser: 'fierce_pressing',
+  set_piece_wizard: 'set_piece_delivery',
+  dead_ball_master: 'set_piece_delivery',
+  dead_ball_specialist: 'set_piece_delivery',
+  box_to_box: 'marathon_engine',
+  iron_lungs: 'marathon_engine',
+  leadership_aura: 'leader_voice',
+  speed_burst: 'speed_demon',
+  speed_dribbler: 'dribble_wizard',
+  curled_finesse: 'curled_shot',
+  long_shot_specialist: 'shoot_on_sight',
+  poacher: 'clinical_finisher',
+  iron_man: 'iron_body',
+  cat_reflexes: 'reflex_cat',
+  shot_stopper: 'reflex_cat',
+  sweeper_keeper: 'sweeper_gamble',
+  reckless_tackler: 'card_magnet',
+  injury_prone: 'glass_body',
+  fragile_knee: 'glass_body',
+  fragile_ankle: 'glass_body',
+};
+
+function resolveCanonicalTraitId(rawId: string): string | null {
+  if (TRAITS_MAP[rawId]) return rawId;
+  const mapped = LEGACY_TRAIT_ALIAS_MAP[rawId];
+  return mapped && TRAITS_MAP[mapped] ? mapped : null;
+}
+
 function addTraitIfMissing(state: GameState, id: string, stage: TraitStage, source: string, log: string[]): void {
-  if (state.player.traits.some((t) => t.id === id)) {
-    const existing = state.player.traits.find((t) => t.id === id)!;
+  const canonicalId = resolveCanonicalTraitId(id);
+  if (!canonicalId) return;
+  const def = TRAITS_MAP[canonicalId];
+  if (!def) return;
+
+  const existing = state.player.traits.find((t) => t.id === canonicalId);
+  if (existing) {
     existing.xp += 35;
-    log.push(`特性熟练度提升`);
+    log.push(`特性「${def.name}」熟练度提升`);
     return;
   }
+
+  // Respect mutexGroup: never add a conflicting trait in the same mutual-exclusion group
+  if (def.mutexGroup) {
+    const conflict = state.player.traits.find((t) => TRAITS_MAP[t.id]?.mutexGroup === def.mutexGroup);
+    if (conflict) {
+      conflict.xp += 20;
+      log.push(`与现有特性互斥，改为强化已有特性熟练度`);
+      return;
+    }
+  }
+
   state.player.traits.push({
-    id,
+    id: canonicalId,
     stage,
     xp: stage === 1 ? 25 : 110,
     acquiredSeason: state.season,
     source,
   });
-  log.push(`解锁新特性`);
+  log.push(`解锁新特性「${def.name}」`);
 }
 
 function addOrFlipImprint(
@@ -477,6 +602,7 @@ interface DynamicChoiceDef {
 
 interface DynamicEventDef {
   id: string;
+  priority?: EventPriority;
   category: ActiveStoryEvent['category'];
   weight: number;
   cooldownSeasons: number;
@@ -490,8 +616,10 @@ interface DynamicEventDef {
 }
 
 function makeDynamicEvent(def: DynamicEventDef): StoryEventTemplate {
+  const priority = inferEventPriority({ id: def.id, category: def.category, priority: def.priority });
   return {
     id: def.id,
+    priority,
     category: def.category,
     weight: def.weight,
     cooldownSeasons: def.cooldownSeasons,
@@ -512,6 +640,7 @@ function makeDynamicEvent(def: DynamicEventDef): StoryEventTemplate {
       });
       return {
         id: def.id,
+        priority,
         title: typeof def.title === 'function' ? def.title(s) : def.title,
         category: def.category,
         body: def.body(s),
@@ -1780,6 +1909,7 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
     condition: (s) =>
       s.mode !== 'tutorial' &&
       s.player.age <= 24 &&
+      Boolean(getMentorNpc(s)) &&
       getArcStage(s, 'arc_mentor_torch') === 0 &&
       !isArcCompleted(s, 'arc_mentor_torch'),
     build: (s) => ({
@@ -1841,7 +1971,9 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
     cooldownSeasons: 10,
     oneTime: true,
     condition: (s) =>
-      getArcStage(s, 'arc_mentor_torch') === 1 && !isArcCompleted(s, 'arc_mentor_torch'),
+      Boolean(getMentorNpc(s)) &&
+      getArcStage(s, 'arc_mentor_torch') === 1 &&
+      !isArcCompleted(s, 'arc_mentor_torch'),
     build: (s) => ({
       id: 'arc_mt_2_secret_notebook',
       arcId: 'arc_mentor_torch',
@@ -1909,7 +2041,9 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
     cooldownSeasons: 10,
     oneTime: true,
     condition: (s) =>
-      getArcStage(s, 'arc_mentor_torch') === 2 && !isArcCompleted(s, 'arc_mentor_torch'),
+      Boolean(getMentorNpc(s)) &&
+      getArcStage(s, 'arc_mentor_torch') === 2 &&
+      !isArcCompleted(s, 'arc_mentor_torch'),
     build: (s) => ({
       id: 'arc_mt_3_passing_torch',
       arcId: 'arc_mentor_torch',
@@ -1937,7 +2071,7 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
     resolve: (s, choiceId) => {
       const log: string[] = [];
       const mentor = getMentorNpc(s);
-      const traitId = mentor?.teachableTraitId ?? 'big_match_player';
+      const traitId = resolveCanonicalTraitId(mentor?.teachableTraitId ?? 'ice_veins') ?? 'ice_veins';
       if (choiceId === 'inherit_clutch') {
         addTraitIfMissing(s, traitId, 1, `承袭自导师 ${getMentorName(s)}`, log);
         deltaMental(s, 'leadership', 4, log);
@@ -2783,14 +2917,20 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
         }
         return {
           summary: pledged
-            ? `消息还是走漏了。昔日为你高歌的 ${getClubShortName(s)} 球迷连夜撕下海报——你的「忠诚图腾」摇摇欲坠！`
+            ? `消息还是走漏了。昔日为你高歌的 ${getClubShortName(s)} 球迷连夜撕下海报——一旦你真的转会离开，重返这座球场必将承受最猛烈的嘘声！`
             : `你决定拥抱 ${suitor.name} 的蓝图，足球世界永远属于敢于跃迁的人。`,
           succeeded: true,
           statChanges: log,
           arcUpdates: {
             arcId: 'arc_oath_temptation',
             nextStage: 2,
-            flags: { broken: pledged, suitorName: suitor.name },
+            flags: {
+              tempted: pledged,
+              broken: false,
+              oathClubId: String(getArc(s, 'arc_oath_temptation')?.flags?.oathClubId ?? s.player.clubId),
+              oathClubName: String(getArc(s, 'arc_oath_temptation')?.flags?.oathClubName ?? getClubName(s)),
+              suitorName: suitor.name,
+            },
           },
         };
       }
@@ -2804,7 +2944,13 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
         arcUpdates: {
           arcId: 'arc_oath_temptation',
           nextStage: 2,
-          flags: { broken: false, suitorName: suitor.name },
+          flags: {
+            tempted: false,
+            broken: false,
+            oathClubId: String(getArc(s, 'arc_oath_temptation')?.flags?.oathClubId ?? s.player.clubId),
+            oathClubName: String(getArc(s, 'arc_oath_temptation')?.flags?.oathClubName ?? getClubName(s)),
+            suitorName: suitor.name,
+          },
         },
       };
     },
@@ -2813,25 +2959,70 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
     id: 'arc_ot_3_return_boos',
     arcId: 'arc_oath_temptation',
     arcStage: 3,
+    priority: 'S',
     category: 'rival',
     weight: 95,
     cooldownSeasons: 10,
     oneTime: true,
-    condition: (s) =>
-      getArcStage(s, 'arc_oath_temptation') === 2 && !isArcCompleted(s, 'arc_oath_temptation'),
+    condition: (s) => {
+      if (getArcStage(s, 'arc_oath_temptation') !== 2 || isArcCompleted(s, 'arc_oath_temptation')) {
+        return false;
+      }
+      const arc = getArc(s, 'arc_oath_temptation');
+      const flags = arc?.flags ?? {};
+      const oathClubId = String(flags.oathClubId ?? s.player.lockerRoom.publicLoyaltyClubId ?? '');
+      const hasOathbreakerAway = s.player.imprints.some(
+        (i) => i.id === 'oathbreaker' && i.clubId && i.clubId !== s.player.clubId,
+      );
+      const pledgedAndTempted =
+        flags.pledged === true && (flags.tempted === true || flags.broken === true);
+
+      // Betrayal return boos path: MUST have actually transferred away from oath club
+      // AND have a real away fixture against that former club (or recorded formerClubIds entry)
+      if (pledgedAndTempted || hasOathbreakerAway) {
+        const targetClubId =
+          oathClubId ||
+          s.player.imprints.find((i) => i.id === 'oathbreaker')?.clubId ||
+          '';
+        if (!hasTransferredAwayFrom(s, targetClubId)) {
+          return false;
+        }
+        const awaySoon = hasUpcomingOrRecentAwayAtClub(s, targetClubId);
+        const isRecordedFormer = (s.player.formerClubIds ?? []).includes(targetClubId);
+        return awaySoon || isRecordedFormer;
+      }
+
+      // Loyal totem coronation path: must still be at the oath club
+      return !oathClubId || s.player.clubId === oathClubId;
+    },
     build: (s) => {
-      const broken = getArc(s, 'arc_oath_temptation')?.flags?.broken === true;
-      const oathClubName = String(getArc(s, 'arc_oath_temptation')?.flags?.oathClubName ?? getClubName(s));
+      const arc = getArc(s, 'arc_oath_temptation');
+      const flags = arc?.flags ?? {};
+      const oathClubId = String(
+        flags.oathClubId ??
+          s.player.imprints.find((i) => i.id === 'oathbreaker')?.clubId ??
+          s.player.lockerRoom.publicLoyaltyClubId ??
+          '',
+      );
+      const actuallyLeft = hasTransferredAwayFrom(s, oathClubId);
+      const broken =
+        actuallyLeft &&
+        ((flags.pledged === true && (flags.tempted === true || flags.broken === true)) ||
+          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== s.player.clubId));
+      const oathClubName = String(
+        flags.oathClubName ?? (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ?? getClubName(s),
+      );
       return {
         id: 'arc_ot_3_return_boos',
         arcId: 'arc_oath_temptation',
         arcStage: 3,
+        priority: 'S',
         title: broken ? '重返旧主：震耳欲聋的漫天嘘声' : '一人一城：永恒图腾的加冕',
         category: 'rival',
         speakerName: broken ? `${oathClubName} 南看台` : `${oathClubName} 死忠看台`,
         speakerRole: '命运审判夜',
         body: broken
-          ? `当你再次踏入 ${oathClubName} 的球场热身时，四面看台掀起了海啸般的嘘声与漫天飞舞的假钞纸片。昔日高喊你名字的人，如今眼里满是被背叛的怒火。这是一场最残酷的心态检定！`
+          ? `当你以新东家球员身份再次踏入 ${oathClubName} 的客场草坪热身时，四面看台掀起了海啸般的嘘声与漫天飞舞的假钞纸片。昔日高喊你名字的人，如今眼里满是被背叛的怒火。这是一场最残酷的心态检定！`
           : `拒掉豪门天价邀约后，你用行动守住了南看台的誓言。赛前热身时，看台展开了覆盖整整三层楼的巨幅 Tifo，画面正是你亲吻队徽的身影。`,
         choices: broken
           ? [
@@ -2861,8 +3052,22 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
     },
     resolve: (s, choiceId, rng) => {
       const log: string[] = [];
-      const broken = getArc(s, 'arc_oath_temptation')?.flags?.broken === true;
-      const oathClubName = String(getArc(s, 'arc_oath_temptation')?.flags?.oathClubName ?? getClubName(s));
+      const arc = getArc(s, 'arc_oath_temptation');
+      const flags = arc?.flags ?? {};
+      const oathClubId = String(
+        flags.oathClubId ??
+          s.player.imprints.find((i) => i.id === 'oathbreaker')?.clubId ??
+          s.player.lockerRoom.publicLoyaltyClubId ??
+          '',
+      );
+      const actuallyLeft = hasTransferredAwayFrom(s, oathClubId);
+      const broken =
+        actuallyLeft &&
+        ((flags.pledged === true && (flags.tempted === true || flags.broken === true)) ||
+          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== s.player.clubId));
+      const oathClubName = String(
+        flags.oathClubName ?? (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ?? getClubName(s),
+      );
       if (broken) {
         addOrFlipImprint(
           s,
@@ -2871,6 +3076,7 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
             name: '背誓者',
             description: `曾对 ${oathClubName} 亲吻队徽许下诺言，却在豪门天价诱惑下转身离去，从此重返故地必伴随漫天嘘声。`,
             polarity: 'negative',
+            clubId: oathClubId || undefined,
             clubName: oathClubName,
           },
           'loyal_totem',
@@ -4754,12 +4960,24 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
   }),
   makeDynamicEvent({
     id: 'dyn_ps_return_former_club',
+    priority: 'A',
     category: 'personal',
     weight: 70,
     cooldownSeasons: 3,
-    condition: (s) => s.seasonHistory.some((h) => h.clubId !== s.player.clubId),
-    title: '客战前夜：重返旧主城市的宿命感',
-    body: () => `大巴驶入你曾经效力过的城市，街角的面包店和熟悉的球场灯塔一一掠过窗外。明天踏上那块草皮，迎接你的究竟是掌声还是嘘声？`,
+    condition: (s) => Boolean(getMatchedFormerClubReturn(s)),
+    title: (s) => {
+      const former = getMatchedFormerClubReturn(s);
+      return `客战前夜：重返 ${former?.name ?? '旧主'} 的宿命感`;
+    },
+    body: (s) => {
+      const former = getMatchedFormerClubReturn(s);
+      const isOathbreaker = s.player.imprints.some(
+        (i) => i.id === 'oathbreaker' && (!former || i.clubId === former.id),
+      );
+      return isOathbreaker
+        ? `大巴驶入 ${former?.name ?? '旧主'} 所在的城市，街角早已贴满针对你的抗议标语。背负着旧日的争议誓言重返故地，明天踏上那块草皮迎接你的将是震天嘘声！`
+        : `大巴驶入 ${former?.name ?? '旧主'} 所在的城市，街角的面包店和熟悉的球场灯塔一一掠过窗外。明天踏上那块草皮，迎接你的究竟是掌声还是嘘声？`;
+    },
     speakerName: (s) => s.player.name,
     speakerRole: '客队酒店窗边',
     choices: [
@@ -5361,9 +5579,22 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
   }),
 ];
 
-// Combine all event templates into the master pool
+// Combine all event templates into the master pool with normalized S/A/B/C priorities
 export const STORY_EVENT_TEMPLATES: StoryEventTemplate[] = [
   ...TUTORIAL_EVENTS,
   ...STORY_ARC_EVENTS,
   ...DYNAMIC_EVENTS,
-];
+].map((tpl) => {
+  const priority = inferEventPriority(tpl);
+  return {
+    ...tpl,
+    priority,
+    build: (state: GameState, rng: SeededRNG): ActiveStoryEvent => {
+      const built = tpl.build(state, rng);
+      return {
+        ...built,
+        priority: built.priority ?? priority,
+      };
+    },
+  };
+});

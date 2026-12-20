@@ -10,6 +10,7 @@ import {
 import {
   STORY_ARCS_META,
   STORY_EVENT_TEMPLATES,
+  inferEventPriority,
   type EventResolutionResult,
   type StoryArcMeta,
   type StoryEventTemplate,
@@ -18,6 +19,8 @@ import { isSummerWindow, isWinterWindow } from './constants';
 import { SeededRNG } from './prng';
 import type {
   ActiveStoryEvent,
+  EventChoice,
+  EventPriority,
   GameState,
   NewsArticle,
   StoryArcProgress,
@@ -41,6 +44,7 @@ export {
   OUTLET_NAMES,
   STORY_ARCS_META,
   STORY_EVENT_TEMPLATES,
+  inferEventPriority,
   composeMatchPressArticles,
   composeWeeklyDigestArticle,
   composeTransferOrContractArticle,
@@ -302,6 +306,126 @@ export function getStoryArcSummaries(state: GameState): StoryArcSummaryView[] {
         : 'unstarted';
     return { meta, progress, status };
   });
+}
+
+export function getEventPriority(
+  eventOrTemplate: Pick<ActiveStoryEvent, 'id' | 'arcId' | 'arcStage' | 'category' | 'priority'>,
+): EventPriority {
+  return eventOrTemplate.priority ?? inferEventPriority(eventOrTemplate);
+}
+
+/**
+ * Resolve a low-priority / budget-exhausted story event automatically according to
+ * the player's personality traits (`professionalism`, `ambition`, `loyalty`, `temperament`).
+ * Always records a compact weekly news entry so world events are never silently erased.
+ */
+export function autoResolveEventByPersonality(
+  state: GameState,
+  event: ActiveStoryEvent,
+  rng: SeededRNG,
+): EventResolutionResult {
+  const choices = event.choices ?? [];
+  if (choices.length === 0) {
+    if (state.pendingEvent?.id === event.id) {
+      state.pendingEvent = null;
+    }
+    return {
+      summary: `你低调处理了「${event.title}」，专注下一阶段赛程。`,
+      succeeded: true,
+      statChanges: [],
+    };
+  }
+
+  const m = state.player.mental;
+  const prof = (m.professionalism - 50) / 50; // -1..+1
+  const amb = (m.ambition - 50) / 50;
+  const loy = (m.loyalty - 50) / 50;
+  const temp = (m.temperament - 50) / 50; // high = calm
+
+  const scoreChoice = (choice: EventChoice): number => {
+    const text = `${choice.id} ${choice.label} ${choice.description} ${choice.effectHint}`.toLowerCase();
+    let score = 0;
+
+    // Professionalism favors steady, training, rehab, humble, compliant options
+    if (/稳健|标准|协议|康复|睡眠|理疗|谦逊|低调|研究|专注|合练|balanced|humble|study|rehab|rest|safe|protocol|smart/.test(text)) {
+      score += prof * 2.4;
+    }
+    if (/熬夜|派对|放纵|旷训|赌|忽略|night|party|gaming|skip/.test(text)) {
+      score -= prof * 2.0;
+    }
+
+    // Ambition favors bold, starting spot, higher stage, negotiation, challenge options
+    if (/主力|豪门|野心|加练|挑战|谈判|涨薪|解约金|高薪|破局|突破|bold|starter|big_stage|tempted|raise|push|challenge|shoot/.test(text)) {
+      score += amb * 2.3;
+    }
+
+    // Loyalty favors team unity, fans, oath, staying, respect, mentorship options
+    if (/忠诚|留队|誓言|队徽|球迷|看台|全队|团结|尊重|传承|致歉|拥抱|loyal|pledge|honor|stay|unite|respect|apologize|team/.test(text)) {
+      score += loy * 2.5;
+    }
+    if (/背誓|强行|罢训|转投死敌|break|strike|force/.test(text)) {
+      score -= loy * 2.2;
+    }
+
+    // Temperament (calm vs fiery)
+    if (/冷静|克制|和平|握手|沉默|忽视|理智|理性|calm|ignore|handshake|defuse|peace/.test(text)) {
+      score += temp * 2.1;
+    }
+    if (/反击|怒吼|回怼|争吵|硬刚|冲突|发火|rebel|fight|angry|clap|confront|provoke/.test(text)) {
+      score -= temp * 2.1;
+    }
+
+    // Deterministic tie-breaker on the caller-provided independent RNG stream
+    score += rng.range(-0.45, 0.45);
+    return score;
+  };
+
+  let bestChoice = choices[0];
+  let bestScore = scoreChoice(choices[0]);
+  for (let i = 1; i < choices.length; i++) {
+    const s = scoreChoice(choices[i]);
+    if (s > bestScore) {
+      bestScore = s;
+      bestChoice = choices[i];
+    }
+  }
+
+  const prevPending = state.pendingEvent;
+  const shouldRestoreOtherPending = Boolean(prevPending && prevPending.id !== event.id);
+  state.pendingEvent = event;
+
+  const result =
+    resolveStoryEventChoice(state, bestChoice.id, rng) ?? {
+      summary: `你根据自身性格选择了「${bestChoice.label}」。`,
+      succeeded: true,
+      statChanges: [],
+    };
+
+  if (shouldRestoreOtherPending && !state.pendingEvent) {
+    state.pendingEvent = prevPending;
+  }
+
+  // Always add a compact digest entry if the event itself didn't publish a news item
+  if (!result.news) {
+    const priority = getEventPriority(event);
+    const suffix = Math.floor(rng.next() * 1_000_000)
+      .toString(36)
+      .padStart(4, '0');
+    const summaryArticle: NewsArticle = {
+      id: `news_auto_${state.season}_${state.week}_${suffix}`,
+      season: state.season,
+      week: state.week,
+      voice: 'official',
+      outletName: OUTLET_NAMES.official,
+      headline: `【周报简讯·${priority}级】${event.title}`,
+      body: `依据你的性格倾向，你选择「${bestChoice.label}」——${result.summary}`,
+      tags: ['自动处理', event.category, `优先级${priority}`],
+      isImportant: false,
+    };
+    pushNewsArticles(state, [summaryArticle]);
+  }
+
+  return result;
 }
 
 /** Generate and attach a weekly digest article to `state.news`. */

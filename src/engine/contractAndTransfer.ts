@@ -4,6 +4,7 @@
 // ============================================================================
 
 import type {
+  AcquisitionRoute,
   AgentEntity,
   ClubData,
   CompetitorSnapshot,
@@ -16,11 +17,13 @@ import type {
   LoanOptionType,
   NegotiationLogItem,
   NegotiationSession,
+  PendingLoanBuyout,
   PlayerState,
   ReleaseClauseType,
   SquadStatus,
   TacticalStyle,
   TransferOffer,
+  WinterExitPath,
 } from './types';
 import {
   LIFESTYLE_META,
@@ -1052,6 +1055,9 @@ function buildOfferForClub(params: {
   league: LeagueData;
   country: CountryData;
   offerType: 'transfer' | 'loan' | 'bosman';
+  acquisitionRoute?: AcquisitionRoute;
+  overrideTransferFee?: number;
+  overrideWageGross?: number;
   rng: SeededRNG;
   summonedByMentorId?: string;
   summonedByMentorName?: string;
@@ -1063,6 +1069,9 @@ function buildOfferForClub(params: {
     league,
     country,
     offerType,
+    acquisitionRoute,
+    overrideTransferFee,
+    overrideWageGross,
     rng,
     summonedByMentorId,
     summonedByMentorName,
@@ -1077,7 +1086,9 @@ function buildOfferForClub(params: {
   let loanOptionType: LoanOptionType | undefined;
   let loanBuyFee: number | undefined;
 
-  if (offerType === 'transfer') {
+  if (overrideTransferFee !== undefined) {
+    transferFee = Math.max(0, Math.round(overrideTransferFee));
+  } else if (offerType === 'transfer' && acquisitionRoute !== 'free_agent') {
     const mentorDiscount = summonedByMentorId ? 1.08 : 1.0;
     transferFee = roundTransferMoney(marketVal * rng.range(0.88, 1.24) * mentorDiscount);
   } else if (offerType === 'loan') {
@@ -1103,9 +1114,26 @@ function buildOfferForClub(params: {
           ? 3
           : 2;
 
+  const isClauseMove =
+    acquisitionRoute === 'release_clause' ||
+    acquisitionRoute === 'relegation_clause' ||
+    acquisitionRoute === 'ucl_clause';
+
+  const baseWageGross =
+    overrideWageGross !== undefined
+      ? roundWage(overrideWageGross)
+      : roundWage(
+          fairWage *
+            (offerType === 'bosman'
+              ? 1.08
+              : isClauseMove
+                ? rng.range(1.04, 1.16)
+                : rng.range(0.92, 1.06)),
+        );
+
   const initialTerms = buildBaselineContractTerms(player, club, league, country, state.season, {
     type: offerType,
-    wageGross: roundWage(fairWage * (offerType === 'bosman' ? 1.08 : rng.range(0.92, 1.06))),
+    wageGross: baseWageGross,
     years,
     squadStatus: expectedStatus,
     loanOptionType,
@@ -1127,12 +1155,20 @@ function buildOfferForClub(params: {
           ? '重要轮换位置（35%~55%）'
           : '需从替补席争取机会（<30%）';
 
-  const windowEnd = isSummerWindow(state.week) ? 9 : isWinterWindow(state.week) ? 30 : Math.min(52, state.week + 8);
+  const windowEnd =
+    acquisitionRoute === 'free_agent'
+      ? Math.min(52, state.week + 2)
+      : isSummerWindow(state.week)
+        ? 9
+        : isWinterWindow(state.week)
+          ? 30
+          : Math.min(52, state.week + 8);
   const expiresWeek = Math.max(state.week + 1, Math.min(52, windowEnd));
 
   return {
     id: `off_${offerType}_${club.id}_${state.season}_w${state.week}_${rng.int(100, 999)}`,
     type: offerType,
+    acquisitionRoute: acquisitionRoute ?? (offerType === 'bosman' ? 'bosman' : 'negotiated'),
     clubId: club.id,
     clubName: club.name,
     leagueName: league.name,
@@ -1153,17 +1189,303 @@ function buildOfferForClub(params: {
   };
 }
 
+// ============================================================================
+// Release Clause Trigger Eligibility
+// ============================================================================
+
+export interface ReleaseClauseEligibility {
+  eligible: boolean;
+  route: AcquisitionRoute | null;
+  reason: string;
+}
+
+export function resolveReleaseClauseEligibility(
+  contract: ContractTerms,
+  buyerClub: ClubData,
+  sellerClub: ClubData,
+  sellerLeagueRank: number | null | undefined,
+  sellerLeague: LeagueData | null | undefined,
+  buyerInUcl: boolean,
+): ReleaseClauseEligibility {
+  if (!contract || contract.isLoan) {
+    return { eligible: false, route: null, reason: '租借合同不适用解约金触发条款。' };
+  }
+  if (contract.releaseClauseType === 'none' || !contract.releaseClauseAmount || contract.releaseClauseAmount <= 0) {
+    return { eligible: false, route: null, reason: '当前合同未设置有效解约金条款。' };
+  }
+  if (buyerClub.id === sellerClub.id) {
+    return { eligible: false, route: null, reason: '母队无需触发自身合同解约金。' };
+  }
+
+  switch (contract.releaseClauseType) {
+    case 'standard':
+      return {
+        eligible: true,
+        route: 'release_clause',
+        reason: `标准解约金条款生效（€${Math.round(contract.releaseClauseAmount / 1_000_000)}M），任何匹配金额的买方均可直接激活，原俱乐部无权阻拦。`,
+      };
+    case 'relegation': {
+      const inRelegationZone = Boolean(
+        sellerLeague &&
+          sellerLeagueRank != null &&
+          sellerLeague.rules.relegationSlots > 0 &&
+          sellerLeagueRank > sellerLeague.rules.teamCount - sellerLeague.rules.relegationSlots,
+      );
+      const recentlyRelegated = Boolean(
+        sellerLeague && sellerLeague.tier === 2 && sellerClub.reputation >= 66,
+      );
+      if (inRelegationZone || recentlyRelegated) {
+        return {
+          eligible: true,
+          route: 'relegation_clause',
+          reason: inRelegationZone
+            ? `${sellerClub.name}深陷降级区，降级解约金条款已触发，原俱乐部无权拒放。`
+            : `${sellerClub.name}已跌入次级联赛，降级解约金条款正式激活，原俱乐部无权阻拦。`,
+        };
+      }
+      return {
+        eligible: false,
+        route: null,
+        reason: `${sellerClub.name}目前未处降级区，降级解约金条款尚未生效。`,
+      };
+    }
+    case 'ucl_only':
+      if (buyerInUcl) {
+        return {
+          eligible: true,
+          route: 'ucl_clause',
+          reason: `${buyerClub.name}具备欧冠参赛资格，欧冠专属解约金条款已激活，原俱乐部无权拦截。`,
+        };
+      }
+      return {
+        eligible: false,
+        route: null,
+        reason: `${buyerClub.name}不具备欧冠参赛资格，无法触发欧冠专属解约金条款。`,
+      };
+    default:
+      return { eligible: false, route: null, reason: '解约金条款类型无效。' };
+  }
+}
+
+function getClubLeagueRank(state: GameState, club: ClubData): number | null {
+  const table = state.world.standings[club.leagueId];
+  if (!table || table.length === 0) return null;
+  const idx = table.findIndex((row) => row.clubId === club.id);
+  return idx >= 0 ? idx + 1 : null;
+}
+
+function isClubInUcl(
+  state: GameState,
+  club: ClubData,
+  league: LeagueData,
+  country: CountryData,
+): boolean {
+  const ucl = state.world.continental?.ucl;
+  if (ucl && Array.isArray(ucl.participants) && ucl.participants.includes(club.id)) {
+    return true;
+  }
+  return resolveContinentalQualification(club, league, country) === 'UCL';
+}
+
+// ============================================================================
+// Unified Negotiation Validation
+// ============================================================================
+
+export type NegotiationActionInput =
+  | { kind: 'start_renewal'; clubId: string }
+  | { kind: 'start_offer'; offer: TransferOffer }
+  | { kind: 'accept_offer'; offer: TransferOffer }
+  | { kind: 'submit_counter'; session: NegotiationSession }
+  | { kind: 'accept_session'; session: NegotiationSession }
+  | { kind: 'sign_pre_contract'; clubId: string; isBosman?: boolean }
+  | { kind: 'request_transfer' };
+
+export interface NegotiationValidationResult {
+  allowed: boolean;
+  code?:
+    | 'retired'
+    | 'cooldown'
+    | 'offer_expired'
+    | 'window_closed'
+    | 'bosman_conflict'
+    | 'renewal_blocked_by_presign'
+    | 'session_inactive'
+    | 'invalid_club';
+  reason?: string;
+}
+
+export function validateNegotiationAction(
+  state: GameState,
+  action: NegotiationActionInput,
+): NegotiationValidationResult {
+  const { player, world, week } = state;
+
+  if (player.retired) {
+    return { allowed: false, code: 'retired', reason: '球员已退役，无法发起或签署任何合同谈判。' };
+  }
+
+  const checkCooldown = (clubId: string): NegotiationValidationResult | null => {
+    const until = state.negotiationCooldowns[clubId] ?? 0;
+    if (until > week) {
+      return {
+        allowed: false,
+        code: 'cooldown',
+        reason: `与该俱乐部的谈判仍处冷却期，需等到第 ${until} 周方可重启接触。`,
+      };
+    }
+    return null;
+  };
+
+  const isClauseRoute = (route?: AcquisitionRoute) =>
+    route === 'release_clause' || route === 'relegation_clause' || route === 'ucl_clause';
+
+  switch (action.kind) {
+    case 'request_transfer':
+      return { allowed: true };
+
+    case 'start_renewal': {
+      if (!world.clubs[action.clubId]) {
+        return { allowed: false, code: 'invalid_club', reason: '目标俱乐部不存在。' };
+      }
+      if (player.preSignedContract) {
+        return {
+          allowed: false,
+          code: 'renewal_blocked_by_presign',
+          reason: '你已签署下赛季博斯曼预合同，禁止通过续约覆盖已生效的预签协议。',
+        };
+      }
+      const cd = checkCooldown(action.clubId);
+      if (cd) return cd;
+      return { allowed: true };
+    }
+
+    case 'sign_pre_contract': {
+      if (!world.clubs[action.clubId]) {
+        return { allowed: false, code: 'invalid_club', reason: '目标俱乐部不存在。' };
+      }
+      if (player.preSignedContract) {
+        return {
+          allowed: false,
+          code: 'bosman_conflict',
+          reason: '你已签署一份博斯曼预合同，同一时期禁止签署第二份预签协议。',
+        };
+      }
+      const cd = checkCooldown(action.clubId);
+      if (cd) return cd;
+      return { allowed: true };
+    }
+
+    case 'start_offer':
+    case 'accept_offer': {
+      const { offer } = action;
+      if (!world.clubs[offer.clubId]) {
+        return { allowed: false, code: 'invalid_club', reason: '报价俱乐部不存在。' };
+      }
+      if (offer.expiresWeek < week) {
+        return {
+          allowed: false,
+          code: 'offer_expired',
+          reason: `来自${offer.clubName}的报价已于第 ${offer.expiresWeek} 周过期失效。`,
+        };
+      }
+      if (offer.type === 'bosman' && player.preSignedContract) {
+        return {
+          allowed: false,
+          code: 'bosman_conflict',
+          reason: '你已持有生效中的博斯曼预合同，无法再签署第二份预签报价。',
+        };
+      }
+      const cd = checkCooldown(offer.clubId);
+      if (cd) return cd;
+
+      const openWindow = isSummerWindow(week) || isWinterWindow(week);
+      const isFreeAgentSigning = Boolean(player.isFreeAgent) || offer.acquisitionRoute === 'free_agent';
+      const isBosmanOffer = offer.type === 'bosman';
+      const isReleaseClauseOffer = isClauseRoute(offer.acquisitionRoute);
+
+      if (!openWindow && !isFreeAgentSigning && !isBosmanOffer && !isReleaseClauseOffer) {
+        return {
+          allowed: false,
+          code: 'window_closed',
+          reason: '当前非转会窗期间，仅自由身签约、博斯曼预签与触发解约金报价可执行。',
+        };
+      }
+      return { allowed: true };
+    }
+
+    case 'submit_counter':
+    case 'accept_session': {
+      const { session } = action;
+      if (session.status !== 'active') {
+        return {
+          allowed: false,
+          code: 'session_inactive',
+          reason: '当前谈判已结束，无法继续操作。',
+        };
+      }
+      if (session.type === 'bosman' && player.preSignedContract) {
+        return {
+          allowed: false,
+          code: 'bosman_conflict',
+          reason: '已存在博斯曼预签合同，禁止签署第二份预签。',
+        };
+      }
+      if (session.type === 'renewal' && player.preSignedContract) {
+        return {
+          allowed: false,
+          code: 'renewal_blocked_by_presign',
+          reason: '已存在博斯曼预签合同，续约无法覆盖既有预签协议。',
+        };
+      }
+      const cd = checkCooldown(session.clubId);
+      if (cd) return cd;
+      return { allowed: true };
+    }
+  }
+}
+
+export interface GenerateTransferOffersOptions {
+  winterExitPath?: WinterExitPath;
+}
+
+function getFallbackCountry(countryMap: Record<string, CountryData>, code: string): CountryData {
+  return (
+    countryMap[code] ?? {
+      code,
+      name: code,
+      englishName: code,
+      confederation: 'UEFA',
+      isEU: false,
+      taxRate: 0.42,
+      nationalTeamStrength: 70,
+      commercialMarket: 60,
+      ballonDorWeight: 0.8,
+      firstNames: ['Alex'],
+      lastNames: ['Smith'],
+    }
+  );
+}
+
 export function generateTransferOffers(
   state: GameState,
   countryMap: Record<string, CountryData>,
   rng: SeededRNG,
+  options?: GenerateTransferOffersOptions,
 ): TransferOffer[] {
   const { player, world, week, season } = state;
+  if (player.retired) return [];
+
+  // Free agents are handled by the dedicated free-agent trial/agent channel
+  if (player.isFreeAgent) {
+    return generateFreeAgentOffers(state, countryMap, rng);
+  }
+
   const currentClub = world.clubs[player.clubId];
-  if (!currentClub || player.retired) return [];
+  if (!currentClub) return [];
 
   const summer = isSummerWindow(week);
   const winter = isWinterWindow(week);
+  const winterExitPath = winter ? options?.winterExitPath : undefined;
   const bosmanEligible =
     player.contract.endSeason <= season && week >= 27 && !player.preSignedContract;
 
@@ -1177,20 +1499,7 @@ export function generateTransferOffers(
   const isClubOnCooldown = (clubId: string) =>
     (state.negotiationCooldowns[clubId] ?? 0) > week;
 
-  const getCountry = (code: string): CountryData =>
-    countryMap[code] ?? {
-      code,
-      name: code,
-      englishName: code,
-      confederation: 'UEFA',
-      isEU: false,
-      taxRate: 0.42,
-      nationalTeamStrength: 70,
-      commercialMarket: 60,
-      ballonDorWeight: 0.8,
-      firstNames: ['Alex'],
-      lastNames: ['Smith'],
-    };
+  const getCountry = (code: string) => getFallbackCountry(countryMap, code);
 
   // 1. PRIORITY: Mentor Summon Offer (恩师召唤通道)
   const mentorManagers = Object.values(world.managers).filter(
@@ -1238,11 +1547,83 @@ export function generateTransferOffers(
     break;
   }
 
-  // 2. Bosman pre-contract offers (overseas clubs when last season & W27+)
+  // 2. Release Clause Triggered Offers (标准 / 降级 / 欧冠专属违约金直砸)
   const candidateClubs = Object.values(world.clubs).filter(
     (c) => !usedClubIds.has(c.id) && !isClubOnCooldown(c.id) && Boolean(world.leagues[c.leagueId]),
   );
+  const sellerLeague = world.leagues[currentClub.leagueId] ?? null;
+  const sellerRank = getClubLeagueRank(state, currentClub);
+  const marketVal = Math.max(
+    player.marketValue || 0,
+    estimatePlayerMarketValue(player, sellerLeague ?? undefined),
+  );
+  const clauseAmount = player.contract.releaseClauseAmount ?? 0;
 
+  if (
+    !player.contract.isLoan &&
+    player.contract.releaseClauseType !== 'none' &&
+    clauseAmount > 0 &&
+    (summer || winter)
+  ) {
+    const clauseCandidates = candidateClubs
+      .map((buyer) => {
+        const buyerLeague = world.leagues[buyer.leagueId];
+        if (!buyerLeague) return null;
+        const buyerCountry = getCountry(buyer.countryCode);
+        const buyerInUcl = isClubInUcl(state, buyer, buyerLeague, buyerCountry);
+        const elig = resolveReleaseClauseEligibility(
+          player.contract,
+          buyer,
+          currentClub,
+          sellerRank,
+          sellerLeague,
+          buyerInUcl,
+        );
+        if (!elig.eligible || !elig.route) return null;
+
+        const buyerAvg = getClubAverageRating(buyer);
+        const wantsPlayer =
+          player.ovr >= buyerAvg - 4 &&
+          (buyer.reputation >= currentClub.reputation - 2 ||
+            elig.route === 'relegation_clause' ||
+            buyerInUcl);
+        const canAfford =
+          (marketVal >= clauseAmount * 0.9 && buyer.budgetTier >= 3) ||
+          (buyer.budgetTier >= 5 && marketVal >= clauseAmount * 0.65) ||
+          (elig.route === 'relegation_clause' && marketVal >= clauseAmount * 0.72 && buyer.budgetTier >= 2);
+        if (!wantsPlayer || !canAfford) return null;
+
+        return { buyer, buyerLeague, buyerCountry, route: elig.route };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.buyer.reputation - a.buyer.reputation);
+
+    if (clauseCandidates.length > 0) {
+      const picked = clauseCandidates[0];
+      const clauseLabel =
+        picked.route === 'relegation_clause'
+          ? '降级解约金'
+          : picked.route === 'ucl_clause'
+            ? '欧冠专属解约金'
+            : '解约金';
+      offers.push(
+        buildOfferForClub({
+          state,
+          club: picked.buyer,
+          league: picked.buyerLeague,
+          country: picked.buyerCountry,
+          offerType: 'transfer',
+          acquisitionRoute: picked.route,
+          overrideTransferFee: clauseAmount,
+          rng,
+          reasonText: `重磅炸弹！${picked.buyer.name}决定直接砸下 €${Math.round(clauseAmount / 1_000_000)}M ${clauseLabel}（原合同条款触发），${currentClub.name}无权阻拦谈判，决定权完全掌握在你手中！`,
+        }),
+      );
+      usedClubIds.add(picked.buyer.id);
+    }
+  }
+
+  // 3. Bosman pre-contract offers (overseas clubs when last season & W27+)
   const playerFitScore = (c: ClubData): number => {
     const clubAvg = getClubAverageRating(c);
     const diff = Math.abs(player.ovr - clubAvg);
@@ -1252,7 +1633,7 @@ export function generateTransferOffers(
 
   if (bosmanEligible) {
     const overseasCandidates = candidateClubs
-      .filter((c) => c.countryCode !== currentClub.countryCode)
+      .filter((c) => !usedClubIds.has(c.id) && c.countryCode !== currentClub.countryCode)
       .sort((a, b) => playerFitScore(b) - playerFitScore(a))
       .slice(0, 12);
 
@@ -1267,6 +1648,7 @@ export function generateTransferOffers(
           league,
           country: getCountry(club.countryCode),
           offerType: 'bosman',
+          acquisitionRoute: 'bosman',
           rng,
           reasonText: `看中你合同即将到期的自由身机会，${club.name}递出博斯曼免签预合同报价。`,
         }),
@@ -1275,21 +1657,41 @@ export function generateTransferOffers(
     }
   }
 
-  // 3. Regular Summer / Winter transfer & loan offers
+  // 4. Regular Summer / Winter transfer & loan offers (respecting WinterExitPath)
   if (summer || winter) {
+    const winterBonus =
+      winterExitPath === 'public_request'
+        ? 2
+        : winterExitPath === 'agent_probe'
+          ? 1
+          : 0;
     const desiredTotal = clamp(
       (player.lockerRoom.promiseTracker.justifiedTransferUnlocked ? 4 : 3) +
         (player.agent.network >= 75 ? 1 : 0) +
-        (player.ovr >= 80 ? 1 : 0),
+        (player.ovr >= 80 ? 1 : 0) +
+        winterBonus,
       2,
-      5,
+      6,
     );
 
-    const scored = candidateClubs
-      .filter((c) => !usedClubIds.has(c.id))
-      .map((club) => ({ item: club, weight: playerFitScore(club) }))
+    const currentAvg = getClubAverageRating(currentClub);
+    const filteredCandidates = candidateClubs.filter((c) => {
+      if (usedClubIds.has(c.id)) return false;
+      if (winterExitPath === 'private_loan') {
+        return getClubAverageRating(c) <= currentAvg + 1;
+      }
+      return true;
+    });
+
+    const scored = filteredCandidates
+      .map((club) => ({
+        item: club,
+        weight:
+          playerFitScore(club) +
+          (winterExitPath === 'agent_probe' && club.countryCode !== currentClub.countryCode ? 6 : 0),
+      }))
       .sort((a, b) => b.weight - a.weight)
-      .slice(0, 18);
+      .slice(0, winterExitPath === 'agent_probe' ? 24 : 18);
 
     const pool = [...scored];
     while (offers.length < desiredTotal && pool.length > 0) {
@@ -1302,19 +1704,29 @@ export function generateTransferOffers(
       const clubAvg = getClubAverageRating(picked);
       const wantsLoan =
         !bosmanEligible &&
-        ((player.age <= 21 && player.ovr < getClubAverageRating(currentClub) - 2) ||
-          (player.lockerRoom.promiseTracker.actualStartRatio < 0.35 &&
-            player.lockerRoom.promiseTracker.matchesEvaluated >= 4)) &&
-        clubAvg <= getClubAverageRating(currentClub) + 2 &&
-        rng.chance(0.45);
+        (winterExitPath === 'private_loan'
+          ? true
+          : ((player.age <= 21 && player.ovr < currentAvg - 2) ||
+              (player.lockerRoom.promiseTracker.actualStartRatio < 0.35 &&
+                player.lockerRoom.promiseTracker.matchesEvaluated >= 4)) &&
+            clubAvg <= currentAvg + 2 &&
+            rng.chance(0.45));
 
       const offerType: 'transfer' | 'loan' = wantsLoan ? 'loan' : 'transfer';
-      const reasonText =
-        offerType === 'loan'
-          ? `${picked.name}愿意提供稳定的上场锻炼机会，向你发起租借邀约。`
-          : league.rules.wagePremiumMultiplier >= 1.6
-            ? `${picked.name}开出极具吸引力的免税高薪待遇，力邀你加盟。`
-            : `${picked.name}球探部门对你长期追踪，认为你的风格非常适合球队补强计划。`;
+      let reasonText: string;
+      if (winterExitPath === 'private_loan') {
+        reasonText = `通过低调私下租借渠道，${picked.name}愿为你提供宝贵的下半程稳定首发机会。`;
+      } else if (winterExitPath === 'agent_probe') {
+        reasonText = `经由经纪人暗中试探市场，${picked.name}对你的档案产生了兴趣（但消息可能引发媒体猜测）。`;
+      } else if (winterExitPath === 'public_request') {
+        reasonText = `你公开申请离队的消息震动转会市场，${picked.name}迅速递上正式报价试图抄底挖人！`;
+      } else if (offerType === 'loan') {
+        reasonText = `${picked.name}愿意提供稳定的上场锻炼机会，向你发起租借邀约。`;
+      } else if (league.rules.wagePremiumMultiplier >= 1.6) {
+        reasonText = `${picked.name}开出极具吸引力的免税高薪待遇，力邀你加盟。`;
+      } else {
+        reasonText = `${picked.name}球探部门对你长期追踪，认为你的风格非常适合球队补强计划。`;
+      }
 
       offers.push(
         buildOfferForClub({
@@ -1323,6 +1735,7 @@ export function generateTransferOffers(
           league,
           country: getCountry(picked.countryCode),
           offerType,
+          acquisitionRoute: 'negotiated',
           rng,
           reasonText,
         }),
@@ -1335,13 +1748,220 @@ export function generateTransferOffers(
 }
 
 // ============================================================================
+// Free Agent Market Offers (Trial / Agent Pitch + Safety Net)
+// ============================================================================
+
+export function generateFreeAgentOffers(
+  state: GameState,
+  countryMap: Record<string, CountryData>,
+  rng: SeededRNG,
+  weeksUnemployed?: number,
+): TransferOffer[] {
+  const { player, world, week, season } = state;
+  if (player.retired) return [];
+  if (!player.isFreeAgent && player.contract.endSeason >= season) return [];
+
+  const unemployedWeeks = Math.max(0, weeksUnemployed ?? Math.max(0, week - 1));
+  const wageDecay = clamp(1 - unemployedWeeks * 0.035, 0.55, 1.0);
+  const isClubOnCooldown = (clubId: string) =>
+    (state.negotiationCooldowns[clubId] ?? 0) > week;
+
+  const allClubs = Object.values(world.clubs).filter(
+    (c) => !isClubOnCooldown(c.id) && Boolean(world.leagues[c.leagueId]),
+  );
+  if (allClubs.length === 0) return [];
+
+  const scoreClub = (c: ClubData) => {
+    const avg = getClubAverageRating(c);
+    const diff = Math.abs(player.ovr - avg);
+    const agePenalty = player.age >= 32 && c.reputation >= 82 ? 10 : 0;
+    return Math.max(1, 30 - diff * 2.1 - agePenalty);
+  };
+
+  const targetCount = clamp(player.ovr >= 78 ? 3 : player.ovr >= 66 ? rng.int(2, 3) : rng.int(1, 2), 1, 3);
+  const pickedClubs: ClubData[] = [];
+  const usedIds = new Set<string>();
+
+  // Guarantee at least 1 safety-net club (lower tier or lower reputation) so player never deadlocks
+  const safetyNetPool = allClubs
+    .filter((c) => {
+      const league = world.leagues[c.leagueId];
+      return league.tier === 2 || getClubAverageRating(c) <= player.ovr - 1;
+    })
+    .sort((a, b) => scoreClub(b) - scoreClub(a));
+
+  if (safetyNetPool.length > 0) {
+    const safePick = rng.pick(safetyNetPool.slice(0, Math.min(8, safetyNetPool.length)));
+    pickedClubs.push(safePick);
+    usedIds.add(safePick.id);
+  }
+
+  const remainingScored = allClubs
+    .filter((c) => !usedIds.has(c.id))
+    .map((c) => ({ item: c, weight: scoreClub(c) }))
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 16);
+
+  while (pickedClubs.length < targetCount && remainingScored.length > 0) {
+    const chosen = rng.weightedPick(remainingScored);
+    const idx = remainingScored.findIndex((x) => x.item.id === chosen.id);
+    if (idx >= 0) remainingScored.splice(idx, 1);
+    if (usedIds.has(chosen.id)) continue;
+    pickedClubs.push(chosen);
+    usedIds.add(chosen.id);
+  }
+
+  return pickedClubs.map((club, idx) => {
+    const league = world.leagues[club.leagueId];
+    const country = getFallbackCountry(countryMap, club.countryCode);
+    const fairWage = estimateFairWeeklyWage(player, club, league, country);
+    const discountedWage = roundWage(fairWage * wageDecay * rng.range(0.86, 0.98));
+    const isSafetyNet = idx === 0 && league.tier === 2;
+    const reasonText =
+      unemployedWeeks >= 4
+        ? `你已处于自由身 ${unemployedWeeks} 周，${club.name}借试训机会开出务实降薪免签合同，助你尽快重返赛场。`
+        : isSafetyNet
+          ? `${club.name}为你提供次级联赛主力保底合同，无需转会费即可火速注册复出。`
+          : `经纪人为你牵线试训成功，${club.name}决定免签递上一份正式合同！`;
+
+    return buildOfferForClub({
+      state,
+      club,
+      league,
+      country,
+      offerType: 'transfer',
+      acquisitionRoute: 'free_agent',
+      overrideTransferFee: 0,
+      overrideWageGross: discountedWage,
+      rng,
+      reasonText,
+    });
+  });
+}
+
+// ============================================================================
+// Loan Buyout Decision Evaluation (Season End)
+// ============================================================================
+
+export function evaluateLoanBuyoutDecision(
+  state: GameState,
+  rng: SeededRNG,
+): PendingLoanBuyout | null {
+  const { player, world, season } = state;
+  const contract = player.contract;
+  if (player.retired || !contract.isLoan || !contract.parentClubId) return null;
+  if (!contract.loanOptionType || contract.loanOptionType === 'pure') return null;
+
+  const borrowerClub = world.clubs[player.clubId];
+  const parentClub = world.clubs[contract.parentClubId];
+  if (!borrowerClub || !parentClub) return null;
+
+  const borrowerLeague = world.leagues[borrowerClub.leagueId];
+  if (!borrowerLeague) return null;
+  const borrowerCountry: CountryData = {
+    code: borrowerClub.countryCode,
+    name: borrowerClub.countryCode,
+    englishName: borrowerClub.countryCode,
+    confederation: 'UEFA',
+    isEU: true,
+    taxRate: contract.taxRate,
+    nationalTeamStrength: 70,
+    commercialMarket: 60,
+    ballonDorWeight: 0.8,
+    firstNames: [],
+    lastNames: [],
+  };
+
+  const ss = player.currentSeasonStats;
+  const apps = ss.appearances;
+  const mins = ss.minutes;
+  const avgRating = ss.avgRating || 6.5;
+  const marketVal = Math.max(player.marketValue || 0, estimatePlayerMarketValue(player, borrowerLeague));
+  const buyoutFee = Math.max(
+    500_000,
+    Math.round(contract.loanBuyFee && contract.loanBuyFee > 0 ? contract.loanBuyFee : marketVal),
+  );
+  const manager = Object.values(world.managers).find((m) => m.currentClubId === borrowerClub.id);
+  const trust = manager?.trustInPlayer ?? 55;
+
+  const isMandatory = contract.loanOptionType === 'mandatory_buy';
+  let trigger = false;
+  let reasonText = '';
+
+  if (isMandatory) {
+    // Mandatory buyout clause triggers automatically once basic appearance/minute threshold is met
+    if (apps >= 5 || mins >= 360) {
+      trigger = true;
+      reasonText = `本季代表${borrowerClub.name}出场 ${apps} 次（${mins} 分钟），正式触发合同中的强制买断条款（买断费 €${Math.round(buyoutFee / 1_000_000)}M）！`;
+    }
+  } else {
+    // Optional buyout: evaluate playing time, rating, value surplus, club finances & manager trust
+    const valueRatio = marketVal / Math.max(1, buyoutFee);
+    const budgetScore = borrowerClub.budgetTier * 9;
+    const perfScore = clamp((avgRating - 6.3) * 36, -18, 36);
+    const appScore = clamp(apps * 1.4, 0, 28);
+    const valueScore = clamp((valueRatio - 0.85) * 48, -22, 32);
+    const trustScore = clamp((trust - 45) * 0.45, -16, 20);
+    const totalScore = budgetScore + perfScore + appScore + valueScore + trustScore + rng.int(-6, 6);
+
+    if (totalScore >= 58 && apps >= 6) {
+      trigger = true;
+      reasonText = `${borrowerClub.name}管理层与主帅对你的租借表现（${apps}场 · 均分${avgRating.toFixed(2)}）极为满意，决定激活 €${Math.round(buyoutFee / 1_000_000)}M 选择买断条款留住你！`;
+    }
+  }
+
+  if (!trigger) return null;
+
+  const fairWage = estimateFairWeeklyWage(player, borrowerClub, borrowerLeague, borrowerCountry);
+  const years = player.age <= 23 ? 4 : player.age <= 28 ? 3 : 2;
+  const proposedTerms = buildBaselineContractTerms(player, borrowerClub, borrowerLeague, borrowerCountry, season + 1, {
+    type: 'transfer',
+    wageGross: roundWage(Math.max(contract.weeklyWageGross, fairWage * 1.02)),
+    years,
+    squadStatus: inferExpectedSquadStatus(player, borrowerClub),
+  });
+
+  return {
+    id: `buyout_${borrowerClub.id}_${season}`,
+    season,
+    borrowerClubId: borrowerClub.id,
+    borrowerClubName: borrowerClub.name,
+    parentClubId: parentClub.id,
+    parentClubName: parentClub.name,
+    buyoutFee,
+    isMandatory,
+    proposedTerms,
+    reasonText,
+  };
+}
+
+// ============================================================================
 // Squad Status Promise Tracker
 // ============================================================================
 
+export interface SquadPromiseUpdateParams {
+  started: boolean;
+  playedMinutes?: number;
+  eligible?: boolean;
+  currentWeek?: number;
+}
+
 export function updateSquadPromiseTracker(
   player: PlayerState,
-  started: boolean,
+  paramsOrStarted: boolean | SquadPromiseUpdateParams,
 ): { unlockedJustifiedTransfer: boolean; message?: string } {
+  const params: SquadPromiseUpdateParams =
+    typeof paramsOrStarted === 'boolean'
+      ? { started: paramsOrStarted, eligible: true }
+      : paramsOrStarted;
+
+  // Exclude injury, medical rest, and suspension matches from promise breach evaluation
+  if (params.eligible === false) {
+    return { unlockedJustifiedTransfer: false };
+  }
+
+  const started = Boolean(params.started);
+  const currentWeek = params.currentWeek;
   const tracker = player.lockerRoom.promiseTracker;
   const promisedMeta = SQUAD_STATUS_META[tracker.promisedStatus];
   const prevMatches = tracker.matchesEvaluated;
@@ -1350,6 +1970,7 @@ export function updateSquadPromiseTracker(
   const nextMatches = prevMatches + 1;
   const nextStarts = prevStarts + (started ? 1 : 0);
   tracker.matchesEvaluated = nextMatches;
+  tracker.eligibleMatches = (tracker.eligibleMatches ?? prevMatches) + 1;
   tracker.actualStartRatio = clamp(nextStarts / nextMatches, 0, 1);
 
   const expected = promisedMeta.expectedStartRatio;
@@ -1358,13 +1979,24 @@ export function updateSquadPromiseTracker(
     promisedMeta.rank >= SQUAD_STATUS_META.rotation.rank &&
     (tracker.actualStartRatio < expected - 0.08 || nextMatches <= 5);
 
+  const alreadyCountedThisWeek =
+    currentWeek !== undefined && tracker.lastEvaluatedWeek === currentWeek;
+
   if (isPromiseBreachedThisMatch) {
-    tracker.consecutiveWeeksBroken += 1;
+    if (!alreadyCountedThisWeek) {
+      tracker.consecutiveWeeksBroken += 1;
+      if (currentWeek !== undefined) {
+        tracker.lastEvaluatedWeek = currentWeek;
+      }
+    }
   } else if (started) {
     if (tracker.actualStartRatio >= expected - 0.05) {
       tracker.consecutiveWeeksBroken = 0;
-    } else {
+    } else if (!alreadyCountedThisWeek) {
       tracker.consecutiveWeeksBroken = Math.max(0, tracker.consecutiveWeeksBroken - 1);
+      if (currentWeek !== undefined) {
+        tracker.lastEvaluatedWeek = currentWeek;
+      }
     }
   }
 

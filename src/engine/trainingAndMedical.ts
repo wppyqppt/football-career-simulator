@@ -53,28 +53,76 @@ const DEFAULT_POSITION_WEIGHTS: Record<Position, CoreAttributes> = {
   GK: { pace: 1.35, shooting: 1.2, passing: 0.65, dribbling: 1.45, defending: 0.85, physical: 0.5 },
 };
 
+// Lightweight legacy trait alias map (mirrored from src/data/rolesAndTraits.ts without importing src/data/*)
+export const TRAIT_LEGACY_ALIAS: Record<string, string> = {
+  playmaker_vision: 'killer_pass',
+  big_game_nerve: 'ice_veins',
+  big_game_player: 'ice_veins',
+  big_game_clutch: 'ice_veins',
+  calm_composure: 'ice_veins',
+  pressing_engine: 'fierce_pressing',
+  relentless_press: 'fierce_pressing',
+  aggressive_presser: 'fierce_pressing',
+  set_piece_wizard: 'set_piece_delivery',
+  dead_ball_master: 'set_piece_delivery',
+  dead_ball_specialist: 'set_piece_delivery',
+  curled_finesse: 'curled_shot',
+  long_shot_specialist: 'shoot_on_sight',
+  poacher: 'clinical_finisher',
+  speed_burst: 'speed_demon',
+  speed_dribbler: 'dribble_wizard',
+  box_to_box: 'marathon_engine',
+  iron_lungs: 'marathon_engine',
+  leadership_aura: 'leader_voice',
+  cat_reflexes: 'reflex_cat',
+  shot_stopper: 'reflex_cat',
+  sweeper_keeper: 'sweeper_gamble',
+  reckless_tackler: 'card_magnet',
+  iron_man: 'iron_body',
+  injury_prone: 'glass_body',
+  fragile_knee: 'glass_body',
+  fragile_ankle: 'glass_body',
+};
+
+export const BUILTIN_TRAIT_MUTEX_GROUPS: Record<string, string> = {
+  ice_veins: 'big_match',
+  big_match_ghost: 'big_match',
+  clinical_finisher: 'shooting_style',
+  shoot_on_sight: 'shooting_style',
+  marathon_engine: 'stamina',
+  all_out_sprint: 'stamina',
+  weak_stamina: 'stamina',
+  iron_body: 'durability',
+  fragile_hamstring: 'durability',
+  glass_body: 'durability',
+  model_pro: 'work_ethic',
+  training_slacker: 'work_ethic',
+};
+
+export function normalizeTraitId(id: string): string {
+  return TRAIT_LEGACY_ALIAS[id] ?? id;
+}
+
 const BUILTIN_INJURY_MOD_BY_TRAIT: Record<string, number> = {
-  fragile_hamstring: 0.28,
-  fragile_knee: 0.3,
-  fragile_ankle: 0.24,
-  injury_prone: 0.22,
-  glass_body: 0.32,
-  iron_lungs: -0.1,
-  iron_man: -0.14,
-  reckless_tackler: 0.12,
+  fragile_hamstring: 0.35,
+  glass_body: 0.5,
+  iron_body: -0.28,
+  model_pro: -0.1,
+  showboat: 0.22,
+  all_out_sprint: 0.15,
 };
 
 const NEGATIVE_TRAIT_BY_BODY_PART: Record<BodyPart, { id: string; label: string }> = {
   hamstring: { id: 'fragile_hamstring', label: '脆弱腿筋' },
-  quadriceps: { id: 'injury_prone', label: '玻璃体质' },
-  groin: { id: 'injury_prone', label: '玻璃体质' },
-  calf: { id: 'injury_prone', label: '玻璃体质' },
-  knee_meniscus: { id: 'fragile_knee', label: '脆弱膝盖' },
-  knee_acl: { id: 'fragile_knee', label: '脆弱膝盖' },
-  ankle: { id: 'fragile_ankle', label: '习惯性崴脚' },
-  shoulder: { id: 'injury_prone', label: '玻璃体质' },
-  back: { id: 'injury_prone', label: '玻璃体质' },
-  foot: { id: 'fragile_ankle', label: '习惯性崴脚' },
+  quadriceps: { id: 'glass_body', label: '玻璃体质' },
+  groin: { id: 'glass_body', label: '玻璃体质' },
+  calf: { id: 'glass_body', label: '玻璃体质' },
+  knee_meniscus: { id: 'glass_body', label: '玻璃体质' },
+  knee_acl: { id: 'glass_body', label: '玻璃体质' },
+  ankle: { id: 'glass_body', label: '玻璃体质' },
+  shoulder: { id: 'glass_body', label: '玻璃体质' },
+  back: { id: 'glass_body', label: '玻璃体质' },
+  foot: { id: 'glass_body', label: '玻璃体质' },
 };
 
 const POSITION_MARKET_MULT: Record<Position, number> = {
@@ -202,6 +250,37 @@ export interface InjectionResolution {
   aggravatedInjury: ActiveInjury | null;
   chronicRiskAdded: number;
   narrativeLine: string;
+  targetBodyPart?: BodyPart;
+  riskProbability?: number;
+  injuryExposurePreset?: number;
+}
+
+export interface PostMatchMedicalExposure {
+  decision?: 'rest' | 'bench' | 'inject' | 'normal';
+  playedWithInjection?: boolean;
+  targetBodyPart?: BodyPart;
+  baseRiskProb?: number;
+  actualExposure?: number;
+  injuryExposureAccumulated?: number;
+  minutesPlayed?: number;
+}
+
+export interface PostMatchMedicalReviewResult {
+  aggravatedInjury: ActiveInjury | null;
+  chronicRiskAdded: number;
+  targetBodyPart: BodyPart;
+  reviewRiskProb: number;
+  negativeTraitAdded: string | null;
+  permanentLossNote: string | null;
+  note: string | null;
+}
+
+export interface TraitGrantResult {
+  granted: boolean;
+  convertedToXp: boolean;
+  canonicalId: string;
+  blockedByMutex: string | null;
+  evolution: TraitEvolutionResult | null;
 }
 
 export interface MatchGrowthResult {
@@ -298,9 +377,13 @@ export function createInitialMedicalProfile() {
     weeklyLoadHistory: [30, 32, 31, 32],
     activeInjury: null,
     rehabObservationWeeks: 0,
+    lastRecoveredBodyPart: null as BodyPart | null,
+    cumulativeFatigueWeeks: 0,
+    permanentLoss: {} as Partial<CoreAttributes>,
     bodyPartHistory,
     totalInjuries: 0,
     totalWeeksInjured: 0,
+    seasonWeeksInjured: 0,
     injectionsTaken: 0,
   };
 }
@@ -488,20 +571,22 @@ function createInjuryAndRecordHistory(
   let negativeTraitAdded: string | null = null;
   if (hist.count >= 3) {
     const mapped = NEGATIVE_TRAIT_BY_BODY_PART[bodyPart];
-    if (!player.traits.some((t) => t.id === mapped.id)) {
-      player.traits.push({
-        id: mapped.id,
-        stage: 1,
-        xp: 0,
-        acquiredSeason: currentSeason,
-        source: `${BODY_PART_META[bodyPart].label}反复受伤`,
-      });
-      negativeTraitAdded = mapped.id;
+    const grant = grantTraitWithMutex(
+      player,
+      mapped.id,
+      currentSeason,
+      `${BODY_PART_META[bodyPart].label}反复受伤`,
+    );
+    if (grant.granted) {
+      negativeTraitAdded = grant.canonicalId;
     }
   }
 
   // Permanent physical loss on ACL or catastrophic/serious knee injury
   let permanentLossNote: string | null = null;
+  if (!player.medical.permanentLoss) {
+    player.medical.permanentLoss = {};
+  }
   if (
     (bodyPart === 'knee_acl' && (severity === 'catastrophic' || severity === 'serious')) ||
     (bodyPart === 'knee_meniscus' && severity === 'catastrophic')
@@ -512,20 +597,29 @@ function createInjuryAndRecordHistory(
     player.attributes.physical = clamp(player.attributes.physical - physLoss, 20, 99);
     hist.permanentPenalty.pace = (hist.permanentPenalty.pace ?? 0) - paceLoss;
     hist.permanentPenalty.physical = (hist.permanentPenalty.physical ?? 0) - physLoss;
-    permanentLossNote = `${name}造成永久性身体机能折损（速度 -${paceLoss}，身体 -${physLoss}）`;
+    player.medical.permanentLoss.pace = (player.medical.permanentLoss.pace ?? 0) + paceLoss;
+    player.medical.permanentLoss.physical = (player.medical.permanentLoss.physical ?? 0) + physLoss;
+    permanentLossNote = `${name}造成永久性身体机能折损（速度 -${paceLoss}，身体 -${physLoss}，成长上限永久降低）`;
   } else if (bodyPart === 'knee_meniscus' && severity === 'serious') {
     const paceLoss = rng.int(1, 2);
     const physLoss = rng.int(0, 2);
     player.attributes.pace = clamp(player.attributes.pace - paceLoss, 20, 99);
     player.attributes.physical = clamp(player.attributes.physical - physLoss, 20, 99);
-    if (paceLoss > 0) hist.permanentPenalty.pace = (hist.permanentPenalty.pace ?? 0) - paceLoss;
-    if (physLoss > 0) hist.permanentPenalty.physical = (hist.permanentPenalty.physical ?? 0) - physLoss;
-    permanentLossNote = `${name}留下长期影响（速度 -${paceLoss}${physLoss > 0 ? `，身体 -${physLoss}` : ''}）`;
+    if (paceLoss > 0) {
+      hist.permanentPenalty.pace = (hist.permanentPenalty.pace ?? 0) - paceLoss;
+      player.medical.permanentLoss.pace = (player.medical.permanentLoss.pace ?? 0) + paceLoss;
+    }
+    if (physLoss > 0) {
+      hist.permanentPenalty.physical = (hist.permanentPenalty.physical ?? 0) - physLoss;
+      player.medical.permanentLoss.physical = (player.medical.permanentLoss.physical ?? 0) + physLoss;
+    }
+    permanentLossNote = `${name}留下长期影响（速度 -${paceLoss}${physLoss > 0 ? `，身体 -${physLoss}` : ''}，成长上限永久降低）`;
   }
 
   player.medical.activeInjury = injury;
   player.medical.totalInjuries += 1;
-  player.medical.totalWeeksInjured += weeks;
+  // Do NOT pre-inflate totalWeeksInjured / seasonWeeksInjured at injury creation;
+  // increment per actual injured week inside processWeeklyTrainingAndLoad.
   player.medical.rehabObservationWeeks = 0;
 
   return { injury, negativeTraitAdded, permanentLossNote };
@@ -556,6 +650,11 @@ export function processWeeklyTrainingAndLoad(
   // Case A: Player currently injured — rehab progression
   if (med.activeInjury) {
     const active = med.activeInjury;
+    // Track actual weeks missed separately for lifetime & current season
+    med.totalWeeksInjured += 1;
+    med.seasonWeeksInjured = (med.seasonWeeksInjured ?? 0) + 1;
+    med.cumulativeFatigueWeeks = Math.max(0, (med.cumulativeFatigueWeeks ?? 0) - 1);
+
     const rehabLoad = Math.round(10 + physioLevel * 1.5);
     med.acuteLoad7d = rehabLoad;
     med.chronicLoad28d = clamp(
@@ -586,6 +685,7 @@ export function processWeeklyTrainingAndLoad(
     let recoveredFromInjury: ActiveInjury | null = null;
     if (active.weeksRemaining <= 0) {
       recoveredFromInjury = { ...active };
+      med.lastRecoveredBodyPart = active.bodyPart;
       med.activeInjury = null;
       med.rehabObservationWeeks = active.severity === 'minor' ? 1 : 2;
       // 75%-85% return window
@@ -636,6 +736,16 @@ export function processWeeklyTrainingAndLoad(
 
   const acwrZone = classifyAcwrZone(med.acwr);
 
+  // Track consecutive high-load weeks so chronic load catch-up cannot mask grinding fatigue
+  const isHighLoadWeek =
+    totalLoad >= 75 || player.trainingIntensity === 'extreme' || med.acwr >= 1.35;
+  if (isHighLoadWeek) {
+    med.cumulativeFatigueWeeks = clamp((med.cumulativeFatigueWeeks ?? 0) + 1, 0, 20);
+  } else {
+    med.cumulativeFatigueWeeks = Math.max(0, (med.cumulativeFatigueWeeks ?? 0) - 1);
+  }
+  const cumFatigueWeeks = med.cumulativeFatigueWeeks ?? 0;
+
   // Condition & Sharpness updates
   const recoveryFocusBonus = player.trainingFocus === 'recovery' ? 11 : 0;
   const matchFatigue = safeMatchLoad * 0.28;
@@ -655,6 +765,9 @@ export function processWeeklyTrainingAndLoad(
   } else if (acwrZone === 'caution') {
     warnings.push(`负荷偏高：ACWR 为 ${med.acwr.toFixed(2)}，请警惕连续高强度训练。`);
   }
+  if (cumFatigueWeeks >= 3) {
+    warnings.push(`连续 ${cumFatigueWeeks} 周高负荷累积疲劳！即使 ACWR 趋缓，隐性过劳伤病风险仍在攀升。`);
+  }
   if (med.condition < 55) {
     warnings.push('体能濒临透支，疲劳状态下对抗极易拉伤。');
   }
@@ -663,6 +776,8 @@ export function processWeeklyTrainingAndLoad(
   const baseRisk = computeBaseAcwrInjuryRisk(med.acwr);
   const pronenessMult = 0.55 + (clamp(player.hidden.injuryProneness, 1, 20) / 20) * 1.15;
   const fatigueMult = med.condition < 65 ? 1 + ((65 - med.condition) / 65) * 1.2 : 1.0;
+  const cumulativeFatigueMult =
+    cumFatigueWeeks >= 2 ? 1 + Math.min(0.75, (cumFatigueWeeks - 1) * 0.15) : 1.0;
   const rehabMult = med.rehabObservationWeeks > 0 ? 1.75 : 1.0;
   const ageMult = player.age >= 29 ? 1 + (player.age - 28) * 0.045 : 1.0;
   const physioMult = [1.0, 0.84, 0.7, 0.56][physioLevel] ?? 1.0;
@@ -678,7 +793,8 @@ export function processWeeklyTrainingAndLoad(
 
   let traitRiskMod = 0;
   for (const t of player.traits) {
-    const mod = BUILTIN_INJURY_MOD_BY_TRAIT[t.id];
+    const canonical = normalizeTraitId(t.id);
+    const mod = BUILTIN_INJURY_MOD_BY_TRAIT[canonical];
     if (mod) {
       traitRiskMod += mod * getTraitStageMultiplier(t.stage);
     }
@@ -686,7 +802,16 @@ export function processWeeklyTrainingAndLoad(
   const traitMult = clamp(1 + traitRiskMod, 0.65, 1.85);
 
   const finalRisk = clamp(
-    baseRisk * pronenessMult * fatigueMult * rehabMult * ageMult * physioMult * facilityMult * chronicMult * traitMult,
+    baseRisk *
+      pronenessMult *
+      fatigueMult *
+      cumulativeFatigueMult *
+      rehabMult *
+      ageMult *
+      physioMult *
+      facilityMult *
+      chronicMult *
+      traitMult,
     0.002,
     0.72,
   );
@@ -740,8 +865,9 @@ export function processWeeklyTrainingAndLoad(
     const headroom = Math.max(0, player.hidden.pa - player.ovr);
     const facilityFactor = 0.7 + (clamp(clubYouthFacility, 20, 100) / 100) * 0.55;
     const rawTick = 0.035 * intensityMeta.growthMult * facilityFactor * youngBonus * clamp(headroom / 15, 0.1, 1.2);
-    if (rawTick > 0.005 && player.attributes[focusKey] < Math.min(99, player.hidden.pa + 5)) {
-      const nextVal = clamp(player.attributes[focusKey] + rawTick, 20, 99);
+    if (rawTick > 0.005 && player.attributes[focusKey] < Math.min(99 - Math.max(0, med.permanentLoss?.[focusKey] ?? 0), player.hidden.pa + 5)) {
+      const cap = Math.min(99 - Math.max(0, med.permanentLoss?.[focusKey] ?? 0), player.hidden.pa + 5);
+      const nextVal = clamp(player.attributes[focusKey] + rawTick, 20, cap);
       attributeDeltaSummary[focusKey] = Number((nextVal - player.attributes[focusKey]).toFixed(3));
       player.attributes[focusKey] = nextVal;
       player.ovr = computeOvr(player.attributes, player.position, roleWeights);
@@ -770,8 +896,44 @@ export function processWeeklyTrainingAndLoad(
 }
 
 // ============================================================================
-// 5. Pre-Match Medical Dilemma ("打封闭" Risk/Reward)
+// 5. Pre-Match Medical Dilemma & Post-Match Review (Single-Source Probability)
 // ============================================================================
+
+/**
+ * Single authoritative probability source for aggravation/relapse risk.
+ * Used identically by pre-match qualitative labels and post-match medical review.
+ */
+export function computeInjectionRiskProbability(
+  player: PlayerState,
+  bodyPart: BodyPart,
+  decision: 'rest' | 'bench' | 'inject',
+): number {
+  if (decision === 'rest') return 0;
+
+  const med = player.medical;
+  const active = med.activeInjury;
+  const hist = med.bodyPartHistory[bodyPart];
+  const chronicRisk = hist?.chronicRisk ?? 0;
+  const proneness = clamp(player.hidden.injuryProneness, 1, 20) / 20;
+  const physioMitigation = [1.0, 0.9, 0.8, 0.7][player.finance.privateStaff.physioLevel] ?? 1.0;
+  const cumFatigueBoost = Math.min(0.14, Math.max(0, (med.cumulativeFatigueWeeks ?? 0) - 1) * 0.035);
+
+  if (decision === 'bench') {
+    const base = active ? 0.14 : 0.07;
+    const raw =
+      (base + proneness * (active ? 0.14 : 0.08) + chronicRisk * 0.12 + cumFatigueBoost * 0.5) *
+      physioMitigation;
+    return clamp(Number(raw.toFixed(3)), 0.05, 0.42);
+  }
+
+  // decision === 'inject'
+  const injMult = active ? active.injectionRiskMultiplier : 1.7;
+  const base = active ? 0.3 : 0.2;
+  const raw =
+    (base + proneness * 0.2 + (injMult - 1.5) * 0.11 + chronicRisk * 0.18 + cumFatigueBoost) *
+    physioMitigation;
+  return clamp(Number(raw.toFixed(3)), 0.18, 0.85);
+}
 
 export function checkPreMatchMedicalDilemma(
   player: PlayerState,
@@ -784,73 +946,74 @@ export function checkPreMatchMedicalDilemma(
   const inRehab = player.medical.rehabObservationWeeks > 0;
 
   if (active && active.canPlayWithInjection) {
-    const injectProb = clamp(
-      0.52 - (player.hidden.injuryProneness / 20) * 0.2 - active.injectionRiskMultiplier * 0.05,
-      0.22,
-      0.58,
-    );
+    const benchRisk = computeInjectionRiskProbability(player, active.bodyPart, 'bench');
+    const injectRisk = computeInjectionRiskProbability(player, active.bodyPart, 'inject');
     return {
       fixtureId: fixture.id,
       matchLabel: `${fixture.competitionName} · vs ${fixture.opponentName}`,
       injuryName: active.name,
       bodyPart: active.bodyPart,
       isRehabWindow: false,
-      doctorAdvice: `队医警告：你的「${active.name}」尚未痊愈。强行打封闭出战可能导致伤势加重并留下长期隐患。`,
+      doctorAdvice: `队医警告：你的「${active.name}」尚未痊愈。强行打封闭出战将在赛后由医疗组复查，可能导致伤势加重并留下长期隐患。`,
       options: [
         {
           id: 'rest',
           label: '听从队医休战',
           description: '彻底保护身体，在看台上为队友助威，加速康复。',
-          oddsLabel: probabilityToQualitativeOdds(0.92),
+          oddsLabel: probabilityToQualitativeOdds(1 - computeInjectionRiskProbability(player, active.bodyPart, 'rest')),
           riskText: '无复发风险 · 错过关键战役，可能小幅影响出场印象',
         },
         {
           id: 'bench',
-          label: '替补待命',
+          label: '替补待命（限时30分钟）',
           description: '进入大名单，仅在球队危急时最后 20~30 分钟登场。',
-          oddsLabel: probabilityToQualitativeOdds(0.68),
-          riskText: '中等风险 · 上场负荷有限，仍有轻微加重可能',
+          oddsLabel: probabilityToQualitativeOdds(1 - benchRisk),
+          riskText: '中等风险 · 严格限制上场时间，赛后复查评估旧伤',
         },
         {
           id: 'inject',
           label: '打封闭针强行首发',
           description: '注射止痛封闭针燃血出战，短时掩盖痛觉拼满全场。',
-          oddsLabel: probabilityToQualitativeOdds(injectProb),
-          riskText: '高风险高回报 · 士气大振，但赛后极易二次加重并提高慢性隐患',
+          oddsLabel: probabilityToQualitativeOdds(1 - injectRisk),
+          riskText: '高风险高回报 · 士气大振，但赛后复查极易二次加重并提高慢性隐患',
         },
       ],
     };
   }
 
   if (!active && inRehab) {
+    const rehabPart: BodyPart = player.medical.lastRecoveredBodyPart ?? 'hamstring';
+    const rehabPartLabel = BODY_PART_META[rehabPart].label;
+    const benchRisk = computeInjectionRiskProbability(player, rehabPart, 'bench');
+    const injectRisk = computeInjectionRiskProbability(player, rehabPart, 'inject');
     return {
       fixtureId: fixture.id,
       matchLabel: `${fixture.competitionName} · vs ${fixture.opponentName}`,
-      injuryName: '复出观察期（身体机能约 75%~85%）',
-      bodyPart: 'hamstring',
+      injuryName: `复出观察期 · ${rehabPartLabel}（身体机能约 75%~85%）`,
+      bodyPart: rehabPart,
       isRehabWindow: true,
-      doctorAdvice: '队医建议：刚伤愈仍处于复出观察期，肌肉尚未完全恢复抗冲击能力，建议限制出场时间。',
+      doctorAdvice: `队医建议：你的${rehabPartLabel}刚伤愈仍处于复出观察期，组织尚未完全恢复抗冲击能力，建议限制出场时间。`,
       options: [
         {
           id: 'rest',
           label: '谨慎休战一周',
           description: '按计划完成恢复训练，确保后续赛程万无一失。',
-          oddsLabel: probabilityToQualitativeOdds(0.94),
+          oddsLabel: probabilityToQualitativeOdds(1 - computeInjectionRiskProbability(player, rehabPart, 'rest')),
           riskText: '安全稳妥 · 观察期顺利推进',
         },
         {
           id: 'bench',
-          label: '替补控制时间',
+          label: '替补控制时间（限时30分钟）',
           description: '作为奇兵下半场登场找节奏，控制冲刺强度。',
-          oddsLabel: probabilityToQualitativeOdds(0.76),
-          riskText: '较低风险 · 找回比赛状态',
+          oddsLabel: probabilityToQualitativeOdds(1 - benchRisk),
+          riskText: '较低风险 · 找回比赛状态，赛后进行例行复查',
         },
         {
           id: 'inject',
           label: '主动请缨首发',
           description: '打一针止痛/强化肌贴硬顶首发，回应球队与球迷期待。',
-          oddsLabel: probabilityToQualitativeOdds(0.5),
-          riskText: '较高风险 · 存在旧伤复发与慢性风险上升隐患',
+          oddsLabel: probabilityToQualitativeOdds(1 - injectRisk),
+          riskText: '较高风险 · 存在旧伤复发与慢性风险上升隐患（赛后复查判定）',
         },
       ],
     };
@@ -859,16 +1022,21 @@ export function checkPreMatchMedicalDilemma(
   return null;
 }
 
+/**
+ * Records the pre-match medical decision WITHOUT prematurely rolling post-match injury aggravation.
+ * Actual aggravation / chronic scar is deferred to evaluatePostMatchMedicalReview() after FT.
+ */
 export function resolvePreMatchInjection(
   player: PlayerState,
   decision: 'rest' | 'bench' | 'inject',
-  rng: SeededRNG,
-  currentSeason = 2025,
-  currentWeek = 1,
+  _rng: SeededRNG,
+  _currentSeason = 2025,
+  _currentWeek = 1,
 ): InjectionResolution {
   const med = player.medical;
   const active = med.activeInjury;
-  const targetPart: BodyPart = active?.bodyPart ?? 'hamstring';
+  const targetPart: BodyPart = active?.bodyPart ?? med.lastRecoveredBodyPart ?? 'hamstring';
+  const riskProbability = computeInjectionRiskProbability(player, targetPart, decision);
 
   if (decision === 'rest') {
     player.morale = clamp(player.morale - 2, 0, 100);
@@ -880,92 +1048,160 @@ export function resolvePreMatchInjection(
       moraleDelta: -2,
       aggravatedInjury: null,
       chronicRiskAdded: 0,
+      targetBodyPart: targetPart,
+      riskProbability: 0,
+      injuryExposurePreset: 0,
       narrativeLine: '你选择听从队医建议，本场安心休战保护身体。',
     };
   }
 
   if (decision === 'bench') {
-    const relapseProb = active
-      ? clamp(0.16 + (player.hidden.injuryProneness / 20) * 0.14, 0.12, 0.35)
-      : clamp(0.08 + (player.hidden.injuryProneness / 20) * 0.08, 0.06, 0.2);
-
-    let aggravatedInjury: ActiveInjury | null = null;
-    let chronicRiskAdded = 0;
-    if (rng.chance(relapseProb)) {
-      const created = createInjuryAndRecordHistory(
-        player,
-        targetPart,
-        Math.max(1.4, med.acwr),
-        rng,
-        currentSeason,
-        currentWeek,
-        'minor',
-      );
-      aggravatedInjury = created.injury;
-      chronicRiskAdded = 0.08;
-    }
-
+    player.morale = clamp(player.morale + 2, 0, 100);
     return {
       decision,
       canStart: false,
       maxMinutes: 30,
       moraleDelta: 2,
-      aggravatedInjury,
-      chronicRiskAdded,
-      narrativeLine: aggravatedInjury
-        ? `替补登场仍不幸牵动旧伤，赛后确诊「${aggravatedInjury.name}」。`
-        : '你以替补身份谨慎出战，未加重伤势。',
+      aggravatedInjury: null,
+      chronicRiskAdded: 0,
+      targetBodyPart: targetPart,
+      riskProbability,
+      injuryExposurePreset: 0.35,
+      narrativeLine: `你接受替补限时方案（最多 30 分钟），${BODY_PART_META[targetPart].label}将在赛后接受医疗组复查。`,
     };
   }
 
   // decision === 'inject'
   med.injectionsTaken += 1;
   player.morale = clamp(player.morale + 6, 0, 100);
-  const injMult = active ? active.injectionRiskMultiplier : 1.7;
-  const aggravationProb = clamp(
-    0.34 + (player.hidden.injuryProneness / 20) * 0.22 + (injMult - 1.5) * 0.12,
-    0.38,
-    0.78,
+  return {
+    decision,
+    canStart: true,
+    maxMinutes: 90,
+    moraleDelta: 6,
+    aggravatedInjury: null,
+    chronicRiskAdded: 0,
+    targetBodyPart: targetPart,
+    riskProbability,
+    injuryExposurePreset: 1.0,
+    narrativeLine: `你打下封闭针燃血请缨首发！药效将暂缓${BODY_PART_META[targetPart].label}痛感，真实伤情将在赛后复查揭晓。`,
+  };
+}
+
+/**
+ * Post-match medical review using the SAME probability source as pre-match check,
+ * combined with actual match minutes and accumulated live-match injury exposure.
+ */
+export function evaluatePostMatchMedicalReview(
+  player: PlayerState,
+  exposure: PostMatchMedicalExposure,
+  rng: SeededRNG,
+  currentSeason = 2025,
+  currentWeek = 1,
+): PostMatchMedicalReviewResult {
+  const med = player.medical;
+  const active = med.activeInjury;
+  const targetPart: BodyPart =
+    exposure.targetBodyPart ?? active?.bodyPart ?? med.lastRecoveredBodyPart ?? 'hamstring';
+  const partLabel = BODY_PART_META[targetPart].label;
+  const decision =
+    exposure.decision ?? (exposure.playedWithInjection ? 'inject' : 'normal');
+  const minutesPlayed = Math.max(0, exposure.minutesPlayed ?? 0);
+
+  if (decision === 'rest' || minutesPlayed <= 0) {
+    return {
+      aggravatedInjury: null,
+      chronicRiskAdded: 0,
+      targetBodyPart: targetPart,
+      reviewRiskProb: 0,
+      negativeTraitAdded: null,
+      permanentLossNote: null,
+      note: null,
+    };
+  }
+
+  const extraExposure =
+    Math.max(0, exposure.actualExposure ?? 0) +
+    Math.max(0, exposure.injuryExposureAccumulated ?? 0);
+
+  if (decision === 'normal' && extraExposure <= 0) {
+    return {
+      aggravatedInjury: null,
+      chronicRiskAdded: 0,
+      targetBodyPart: targetPart,
+      reviewRiskProb: 0,
+      negativeTraitAdded: null,
+      permanentLossNote: null,
+      note: null,
+    };
+  }
+
+  const baseProb =
+    decision === 'normal'
+      ? 0.04
+      : typeof exposure.baseRiskProb === 'number'
+        ? clamp(exposure.baseRiskProb, 0, 0.85)
+        : computeInjectionRiskProbability(player, targetPart, decision);
+
+  const minutesFactor =
+    decision === 'bench'
+      ? clamp(minutesPlayed / 30, 0.3, 1.2)
+      : clamp(minutesPlayed / 90, 0.25, 1.0);
+  const reviewRiskProb = clamp(
+    Number((baseProb * minutesFactor + Math.min(0.28, extraExposure * 0.18)).toFixed(3)),
+    0.01,
+    0.9,
   );
 
   let aggravatedInjury: ActiveInjury | null = null;
   let chronicRiskAdded = 0;
+  let negativeTraitAdded: string | null = null;
+  let permanentLossNote: string | null = null;
+  let note: string | null = null;
 
-  if (rng.chance(aggravationProb)) {
-    const severeStep = active && rng.chance(0.55) ? 'moderate' : 'minor';
+  if (rng.chance(reviewRiskProb)) {
+    const severeStep =
+      decision === 'inject' && active && rng.chance(0.55) ? 'moderate' : 'minor';
     const created = createInjuryAndRecordHistory(
       player,
       targetPart,
-      Math.max(1.65, med.acwr),
+      Math.max(decision === 'inject' ? 1.65 : 1.4, med.acwr),
       rng,
       currentSeason,
       currentWeek,
       severeStep,
     );
     aggravatedInjury = created.injury;
-    // Extra chronic scar penalty from playing through pain with injection
-    const bonusChronic = rng.range(0.14, 0.24);
+    negativeTraitAdded = created.negativeTraitAdded;
+    permanentLossNote = created.permanentLossNote;
+
+    const bonusChronic =
+      decision === 'inject' ? rng.range(0.14, 0.24) : 0.08;
     const hist = med.bodyPartHistory[targetPart];
     hist.chronicRisk = clamp(Number((hist.chronicRisk + bonusChronic).toFixed(2)), 0, 1);
     chronicRiskAdded = Number(bonusChronic.toFixed(2));
-  } else {
-    // Even if it holds up during the match, injection leaves a subtle chronic warning
+    note =
+      decision === 'inject'
+        ? `赛后复查警报：封闭药效退去后，${partLabel}伤情恶化为「${aggravatedInjury.name}」，慢性隐患显著上升。`
+        : `赛后复查：本场对抗牵动了${partLabel}，确诊「${aggravatedInjury.name}」。`;
+  } else if (decision === 'inject') {
     const minorScar = 0.06;
     const hist = med.bodyPartHistory[targetPart];
     hist.chronicRisk = clamp(Number((hist.chronicRisk + minorScar).toFixed(2)), 0, 1);
     chronicRiskAdded = minorScar;
+    note = `赛后复查：你的${partLabel}扛住了封闭比赛，未立即加重，但留下了轻微慢性劳损隐患。`;
+  } else if (decision === 'bench') {
+    note = `赛后复查：你的${partLabel}反应良好，限时替补方案奏效。`;
   }
 
   return {
-    decision,
-    canStart: true,
-    maxMinutes: 90,
-    moraleDelta: 6,
     aggravatedInjury,
     chronicRiskAdded,
-    narrativeLine: aggravatedInjury
-      ? `你咬牙打封闭首发拼满全场，但赛后药效退去，伤情恶化为「${aggravatedInjury.name}」，该部位慢性隐患显著上升。`
-      : '你打下封闭强行首发，用燃血表现扛住了全场，但身体也悄悄记下了这次透支。',
+    targetBodyPart: targetPart,
+    reviewRiskProb,
+    negativeTraitAdded,
+    permanentLossNote,
+    note,
   };
 }
 
@@ -1040,7 +1276,8 @@ export function applyMatchAndTrainingGrowth(
       player.trainingFocus !== 'recovery' && player.trainingFocus !== 'tactical'
         ? (player.trainingFocus as keyof CoreAttributes)
         : rng.pick(ATTR_KEYS);
-    const nextVal = clamp(player.attributes[key] + trickle, 25, Math.min(99, player.hidden.pa + 5));
+    const permLoss = Math.max(0, player.medical.permanentLoss?.[key] ?? 0);
+    const nextVal = clamp(player.attributes[key] + trickle, 25, Math.min(99 - permLoss, player.hidden.pa + 5));
     const actual = Number((nextVal - player.attributes[key]).toFixed(3));
     player.attributes[key] = nextVal;
     attributeDeltas[key] = actual;
@@ -1081,12 +1318,13 @@ export function applyMatchAndTrainingGrowth(
   const sumW = attrWeights.reduce((acc, x) => acc + x.w, 0);
 
   let totalDelta = 0;
-  const attrCap = Math.min(99, player.hidden.pa + 6);
   for (const { key, w } of attrWeights) {
     const share = w / Math.max(0.01, sumW);
     const noise = rng.range(0.75, 1.25);
     const delta = growthBudget * share * 6 * noise * 0.22;
     const prev = player.attributes[key];
+    const permLoss = Math.max(0, player.medical.permanentLoss?.[key] ?? 0);
+    const attrCap = Math.min(99 - permLoss, player.hidden.pa + 6);
     const next = clamp(prev + delta, 20, attrCap);
     const actual = Number((next - prev).toFixed(3));
     if (actual > 0) {
@@ -1262,15 +1500,71 @@ export function applySeasonalAging(
 // 8. Trait Three-Stage Evolution
 // ============================================================================
 
+export function grantTraitWithMutex(
+  player: PlayerState,
+  traitId: string,
+  season: number,
+  source: string,
+  mutexMap?: Record<string, string>,
+): TraitGrantResult {
+  const canonicalId = normalizeTraitId(traitId);
+  const existing = player.traits.find((t) => normalizeTraitId(t.id) === canonicalId);
+  if (existing) {
+    const evo = awardTraitXp(player, canonicalId, 35);
+    return {
+      granted: false,
+      convertedToXp: true,
+      canonicalId,
+      blockedByMutex: null,
+      evolution: evo,
+    };
+  }
+
+  const targetGroup = mutexMap?.[canonicalId] ?? BUILTIN_TRAIT_MUTEX_GROUPS[canonicalId];
+  if (targetGroup) {
+    const conflict = player.traits.find((t) => {
+      const cId = normalizeTraitId(t.id);
+      const grp = mutexMap?.[cId] ?? BUILTIN_TRAIT_MUTEX_GROUPS[cId];
+      return grp === targetGroup;
+    });
+    if (conflict) {
+      return {
+        granted: false,
+        convertedToXp: false,
+        canonicalId,
+        blockedByMutex: conflict.id,
+        evolution: null,
+      };
+    }
+  }
+
+  player.traits.push({
+    id: canonicalId,
+    stage: 1,
+    xp: 0,
+    acquiredSeason: season,
+    source,
+  });
+
+  return {
+    granted: true,
+    convertedToXp: false,
+    canonicalId,
+    blockedByMutex: null,
+    evolution: null,
+  };
+}
+
 export function awardTraitXp(
   player: PlayerState,
   traitId: string,
   xpAmount: number,
 ): TraitEvolutionResult {
-  const trait = player.traits.find((t) => t.id === traitId);
+  const canonicalId = normalizeTraitId(traitId);
+  const trait = player.traits.find((t) => normalizeTraitId(t.id) === canonicalId);
   if (!trait) {
     return {
-      traitId,
+      traitId: canonicalId,
       found: false,
       oldStage: 1,
       newStage: 1,
@@ -1296,11 +1590,11 @@ export function awardTraitXp(
   const evolved = newStage > oldStage;
   const mult = getTraitStageMultiplier(newStage);
   const notification = evolved
-    ? `特性进化！[${traitId}] 从「${getTraitStageLabel(oldStage)}」晋升为「${getTraitStageLabel(newStage)}」(${mult.toFixed(1)}x)！`
+    ? `特性进化！[${canonicalId}] 从「${getTraitStageLabel(oldStage)}」晋升为「${getTraitStageLabel(newStage)}」(${mult.toFixed(1)}x)！`
     : null;
 
   return {
-    traitId,
+    traitId: canonicalId,
     found: true,
     oldStage,
     newStage,

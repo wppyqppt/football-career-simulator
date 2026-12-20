@@ -902,6 +902,56 @@ export const TRAITS_MAP: Record<string, TraitDefinition> = Object.fromEntries(
   TRAIT_CATALOG.map((t) => [t.id, t]),
 );
 
+// Unified legacy/alias -> canonical TRAIT_CATALOG ID registry.
+// Every target value MUST exist in TRAITS_MAP (zero orphan IDs).
+export const LEGACY_TRAIT_ID_MAP: Record<string, string> = {
+  // Playmaking / Passing
+  playmaker_vision: 'killer_pass',
+  // Big-game / Composure
+  big_game_nerve: 'ice_veins',
+  big_game_player: 'ice_veins',
+  big_game_clutch: 'ice_veins',
+  calm_composure: 'ice_veins',
+  // Pressing / Work ethic
+  pressing_engine: 'fierce_pressing',
+  relentless_press: 'fierce_pressing',
+  aggressive_presser: 'fierce_pressing',
+  // Set pieces / Shooting
+  set_piece_wizard: 'set_piece_delivery',
+  dead_ball_master: 'set_piece_delivery',
+  dead_ball_specialist: 'set_piece_delivery',
+  curled_finesse: 'curled_shot',
+  long_shot_specialist: 'shoot_on_sight',
+  poacher: 'clinical_finisher',
+  // Pace / Dribbling
+  speed_burst: 'speed_demon',
+  speed_dribbler: 'dribble_wizard',
+  // Stamina / B2B / Leadership
+  box_to_box: 'marathon_engine',
+  iron_lungs: 'marathon_engine',
+  leadership_aura: 'leader_voice',
+  // Goalkeeping
+  cat_reflexes: 'reflex_cat',
+  shot_stopper: 'reflex_cat',
+  sweeper_keeper: 'sweeper_gamble',
+  // Discipline / Durability
+  reckless_tackler: 'card_magnet',
+  iron_man: 'iron_body',
+  injury_prone: 'glass_body',
+  fragile_knee: 'glass_body',
+  fragile_ankle: 'glass_body',
+};
+
+export const TRAIT_MUTEX_MAP: Record<string, string> = Object.fromEntries(
+  TRAIT_CATALOG.filter((t): t is TraitDefinition & { mutexGroup: string } => Boolean(t.mutexGroup)).map(
+    (t) => [t.id, t.mutexGroup],
+  ),
+);
+
+export function canonicalizeTraitId(id: string): string {
+  return LEGACY_TRAIT_ID_MAP[id] ?? id;
+}
+
 // ============================================================================
 // 12 Career Imprints Metadata
 // ============================================================================

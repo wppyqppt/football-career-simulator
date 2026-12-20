@@ -56,6 +56,20 @@ export function computeManagerTacticalFit(
   return clamp(Math.round(bestScore), 35, 98);
 }
 
+export function createUniqueAutoManagerId(
+  clubId: string,
+  season: number,
+  existingManagers: Record<string, ManagerEntity>,
+): string {
+  const base = `mgr_auto_${clubId}_s${season}`;
+  if (!existingManagers[base]) return base;
+  let seq = 2;
+  while (existingManagers[`${base}_${seq}`]) {
+    seq += 1;
+  }
+  return `${base}_${seq}`;
+}
+
 export function deriveManagerRelationTag(
   trust: number,
   seasonsWorkedTogether = 0,
@@ -275,7 +289,20 @@ export function simulateManagerCarousel(
 // Persistent Club & League Relationships (Internal Rival / Mentor / Ally / Rival)
 // ============================================================================
 
-const TEACHABLE_TRAITS = ['clinical_finisher', 'calm_composure', 'pressing_engine', 'big_game_nerve', 'set_piece_wizard'];
+const TEACHABLE_TRAITS = [
+  'clinical_finisher',
+  'ice_veins',
+  'killer_pass',
+  'curled_shot',
+  'marathon_engine',
+  'dribble_wizard',
+  'anticipation',
+  'leader_voice',
+  'first_time_pass',
+  'set_piece_delivery',
+  'penalty_specialist',
+  'model_pro',
+];
 
 function makeRandomNpcName(
   namePool: { firstNames: string[]; lastNames: string[] },
@@ -433,28 +460,111 @@ export function syncClubRelationships(
   return relationships;
 }
 
+export interface RivalHeadToHeadParams {
+  opponentClubId: string;
+  playerGoals: number;
+  opponentTeamGoals?: number;
+  matchOutcome?: 'win' | 'draw' | 'loss';
+  playerMinutes?: number;
+  playerWon?: boolean;
+}
+
 export function recordRivalHeadToHead(
   relationships: NpcRelationship[],
   opponentClubId: string,
   playerWon: boolean,
   playerGoals: number,
   rng: SeededRNG,
+): NpcRelationship[];
+export function recordRivalHeadToHead(
+  relationships: NpcRelationship[],
+  params: RivalHeadToHeadParams,
+  rng: SeededRNG,
+): NpcRelationship[];
+export function recordRivalHeadToHead(
+  relationships: NpcRelationship[],
+  opponentOrParams: string | RivalHeadToHeadParams,
+  playerWonOrRng: boolean | SeededRNG,
+  playerGoalsMaybe?: number,
+  rngMaybe?: SeededRNG,
 ): NpcRelationship[] {
+  let opponentClubId: string;
+  let playerGoals: number;
+  let opponentTeamGoals: number | undefined;
+  let outcome: 'win' | 'draw' | 'loss';
+  let playerMinutes: number | undefined;
+  let rng: SeededRNG;
+
+  if (typeof opponentOrParams === 'string') {
+    opponentClubId = opponentOrParams;
+    const won = Boolean(playerWonOrRng);
+    outcome = won ? 'win' : 'loss';
+    playerGoals = playerGoalsMaybe ?? 0;
+    rng = rngMaybe!;
+  } else {
+    opponentClubId = opponentOrParams.opponentClubId;
+    playerGoals = opponentOrParams.playerGoals;
+    opponentTeamGoals = opponentOrParams.opponentTeamGoals;
+    playerMinutes = opponentOrParams.playerMinutes;
+    if (opponentOrParams.matchOutcome) {
+      outcome = opponentOrParams.matchOutcome;
+    } else if (opponentOrParams.playerWon !== undefined) {
+      outcome = opponentOrParams.playerWon ? 'win' : 'loss';
+    } else {
+      outcome = 'draw';
+    }
+    rng = playerWonOrRng as SeededRNG;
+  }
+
+  // Player did not step onto the pitch — do not record head-to-head encounter
+  if (playerMinutes !== undefined && playerMinutes <= 0) {
+    return relationships;
+  }
+
+  const safePlayerGoals = Math.max(0, Math.round(playerGoals));
+
   return relationships.map((npc) => {
-    if (npc.clubId !== opponentClubId) return npc;
+    if (npc.type !== 'rival_league' || npc.clubId !== opponentClubId) return npc;
 
-    const npcGoals = rng.chance(playerWon ? 0.25 : 0.55) ? rng.int(1, 2) : 0;
+    let rolledGoals: number;
+    if (opponentTeamGoals !== undefined) {
+      const cap = Math.max(0, Math.round(opponentTeamGoals));
+      if (cap === 0) {
+        rolledGoals = 0;
+      } else {
+        const scoreChance = outcome === 'win' ? 0.35 : outcome === 'draw' ? 0.5 : 0.65;
+        rolledGoals = rng.chance(scoreChance) ? Math.min(cap, rng.int(1, Math.min(2, cap))) : 0;
+      }
+    } else {
+      rolledGoals = rng.chance(outcome === 'win' ? 0.25 : outcome === 'draw' ? 0.4 : 0.55)
+        ? rng.int(1, 2)
+        : 0;
+    }
+
+    const npcGoals =
+      opponentTeamGoals !== undefined
+        ? Math.min(Math.max(0, Math.round(opponentTeamGoals)), rolledGoals)
+        : rolledGoals;
+
     const headToHeadMatches = npc.headToHeadMatches + 1;
-    const playerWins = npc.playerWins + (playerWon ? 1 : 0);
-    const npcWins = npc.npcWins + (playerWon ? 0 : 1);
-    const playerGoalsAgainst = npc.playerGoalsAgainst + Math.max(0, playerGoals);
+    const playerWins = npc.playerWins + (outcome === 'win' ? 1 : 0);
+    const npcWins = npc.npcWins + (outcome === 'loss' ? 1 : 0);
+    const draws = (npc.draws ?? 0) + (outcome === 'draw' ? 1 : 0);
+    const playerGoalsAgainst = npc.playerGoalsAgainst + safePlayerGoals;
     const npcGoalsAgainst = npc.npcGoalsAgainst + npcGoals;
-    const intensity = clamp(npc.intensity + (playerGoals > 0 || npcGoals > 0 ? 6 : 3), 0, 100);
-    const affinity = clamp(npc.affinity - (playerWon ? 3 : 2), -100, 100);
+    const intensity = clamp(npc.intensity + (safePlayerGoals > 0 || npcGoals > 0 ? 6 : 3), 0, 100);
+    const affinity = clamp(
+      npc.affinity - (outcome === 'win' ? 3 : outcome === 'draw' ? 1 : 2),
+      -100,
+      100,
+    );
 
-    const note = playerWon
-      ? `第${headToHeadMatches}次直接对话你带队胜出（你打入${playerGoals}球，对手${npcGoals}球）。`
-      : `第${headToHeadMatches}次直接对话落败（你打入${playerGoals}球，对手${npcGoals}球）。`;
+    const note =
+      outcome === 'win'
+        ? `第${headToHeadMatches}次直接对话你带队胜出（你打入${safePlayerGoals}球，对手${npcGoals}球）。`
+        : outcome === 'draw'
+          ? `第${headToHeadMatches}次直接对话双方握手言和（你打入${safePlayerGoals}球，对手${npcGoals}球）。`
+          : `第${headToHeadMatches}次直接对话落败（你打入${safePlayerGoals}球，对手${npcGoals}球）。`;
 
     const historyNotes = [...npc.historyNotes, note].slice(-12);
 
@@ -463,6 +573,7 @@ export function recordRivalHeadToHead(
       headToHeadMatches,
       playerWins,
       npcWins,
+      draws,
       playerGoalsAgainst,
       npcGoalsAgainst,
       intensity,
