@@ -30,7 +30,12 @@ import type {
 } from './types';
 import { clamp, formatSeasonLabel, getRegisteredClubId } from './constants';
 import { hashSeedString, SeededRNG } from './prng';
-import { COUNTRIES, COUNTRIES_MAP } from '../data/countries';
+import { COUNTRIES_MAP } from '../data/countries';
+import {
+  createInternationalTournament,
+  finishInternationalTournamentFast,
+  getScheduledTournamentForCountry,
+} from './internationalTournament';
 import {
   simulateManagerCarousel,
   updateMediaPersonaAndImprints,
@@ -1382,64 +1387,23 @@ function buildInternationalTournamentForSeason(
   playerCountryCode: string,
 ): InternationalTournamentState | null {
   const tournamentYear = season + 1;
-  const conf = getCountrySafe(playerCountryCode).confederation;
+  const scheduled = getScheduledTournamentForCountry(tournamentYear, playerCountryCode);
+  if (!scheduled) return null;
 
-  if (tournamentYear % 4 === 2) {
-    return {
-      name: `${tournamentYear} 国际足联世界杯`,
-      type: 'world_cup',
-      year: tournamentYear,
-      calledUp: false,
-      stageReached: '未参赛',
-      championCountryCode: null,
-      playerMatches: 0,
-      playerGoals: 0,
-      playerAssists: 0,
-    };
-  }
-
-  if (tournamentYear % 4 === 0) {
-    if (conf === 'CONMEBOL') {
-      return {
-        name: `${tournamentYear} 美洲杯`,
-        type: 'copa_america',
-        year: tournamentYear,
-        calledUp: false,
-        stageReached: '未参赛',
-        championCountryCode: null,
-        playerMatches: 0,
-        playerGoals: 0,
-        playerAssists: 0,
-      };
-    }
-    return {
-      name: `${tournamentYear} 欧洲杯`,
-      type: 'euro',
-      year: tournamentYear,
-      calledUp: false,
-      stageReached: '未参赛',
-      championCountryCode: null,
-      playerMatches: 0,
-      playerGoals: 0,
-      playerAssists: 0,
-    };
-  }
-
-  if (tournamentYear % 4 === 3 && (conf === 'AFC' || conf === 'CAF')) {
-    return {
-      name: conf === 'AFC' ? `${tournamentYear} 亚洲杯` : `${tournamentYear} 非洲国家杯`,
-      type: conf === 'AFC' ? 'asian_cup' : 'afcon',
-      year: tournamentYear,
-      calledUp: false,
-      stageReached: '未参赛',
-      championCountryCode: null,
-      playerMatches: 0,
-      playerGoals: 0,
-      playerAssists: 0,
-    };
-  }
-
-  return null;
+  return {
+    tournamentId: `intl_${scheduled.type}_${tournamentYear}`,
+    name: scheduled.name,
+    type: scheduled.type,
+    confederation: scheduled.confederation,
+    year: tournamentYear,
+    calledUp: false,
+    stageReached: '未参赛',
+    championCountryCode: null,
+    playerMatches: 0,
+    playerGoals: 0,
+    playerAssists: 0,
+    completed: false,
+  };
 }
 
 export function initializeWorldSeason(
@@ -2550,40 +2514,6 @@ function executePromotionAndRelegation(
   return { playerNote, headlines, seasonNote: playerNote ?? '' };
 }
 
-function buildTournamentCandidateCodes(
-  tourType: InternationalTournamentState['type'],
-  playerNationality: string,
-): string[] {
-  const poolSet = new Set<string>();
-  const addByConf = (conf: CountryData['confederation']) => {
-    for (const c of COUNTRIES) {
-      if (c.confederation === conf) poolSet.add(c.code);
-    }
-  };
-
-  if (tourType === 'euro') {
-    addByConf('UEFA');
-  } else if (tourType === 'copa_america') {
-    addByConf('CONMEBOL');
-  } else if (tourType === 'asian_cup') {
-    addByConf('AFC');
-  } else if (tourType === 'afcon') {
-    addByConf('CAF');
-  } else {
-    // World Cup: dynamic pool covering every confederation in COUNTRIES
-    for (const c of COUNTRIES) {
-      poolSet.add(c.code);
-    }
-  }
-
-  // Always include the player's national team if present in COUNTRIES
-  if (COUNTRIES_MAP[playerNationality]) {
-    poolSet.add(playerNationality);
-  }
-
-  return [...poolSet];
-}
-
 function simulateInternationalTournament(
   state: GameState,
   rng: SeededRNG,
@@ -2595,99 +2525,76 @@ function simulateInternationalTournament(
   const trophiesWon: string[] = [];
   const registeredClubId = getRegisteredClubId(player);
   const country = getCountrySafe(player.nationality);
-  const strength = country.nationalTeamStrength;
+  const wasCompleted = Boolean(tour.completed && tour.championCountryCode);
+  const prevMatches = tour.playerMatches ?? 0;
+  const prevGoals = tour.playerGoals ?? 0;
+  const prevAssists = tour.playerAssists ?? 0;
 
-  const threshold = clamp(strength - 16, 56, 79);
-  const formBonus = player.currentSeasonStats.avgRating >= 7.1 ? 4 : 0;
-  const calledUp = !player.medical.activeInjury && player.ovr + formBonus >= threshold;
+  let activeTour: InternationalTournamentState | null = tour;
+  if (!wasCompleted) {
+    if (!activeTour.matches || activeTour.matches.length === 0) {
+      activeTour = createInternationalTournament({
+        year: tour.year,
+        season,
+        player,
+        rng,
+      });
+      if (!activeTour) {
+        world.internationalTournament = null;
+        player.nationalTeamCallUp = false;
+        return { trophiesWon };
+      }
+    }
+    activeTour = finishInternationalTournamentFast(activeTour, player, rng);
+    world.internationalTournament = activeTour;
+  }
 
-  tour.calledUp = calledUp;
+  const calledUp = activeTour.calledUp;
   player.nationalTeamCallUp = calledUp;
 
-  const candidateCodes = buildTournamentCandidateCodes(tour.type, player.nationality);
-  const bigMatch = player.hidden?.bigMatchTendency ?? 10;
-
-  const weighted = candidateCodes.map((code) => {
-    const c = getCountrySafe(code);
-    let playerBoost = 0;
-    if (code === player.nationality && calledUp) {
-      const ovrLift = Math.max(0, (player.ovr - 74) * 0.9);
-      const bigMatchLift = Math.max(0, (bigMatch - 10) * 0.45);
-      const formLift = Math.max(0, (player.currentSeasonStats.avgRating - 6.8) * 2.5);
-      playerBoost = clamp(ovrLift + bigMatchLift + formLift, 0, 22);
-    }
-    const effective = Math.max(4, c.nationalTeamStrength - 64 + playerBoost);
-    return { item: code, weight: Math.pow(effective, 4.5) };
-  });
-
-  const champCode = rng.weightedPick(weighted);
-  tour.championCountryCode = champCode;
+  const champCode = activeTour.championCountryCode;
+  if (!champCode) {
+    return { trophiesWon };
+  }
 
   if (!calledUp) {
-    tour.stageReached = '未获征召';
+    activeTour.stageReached = '未获征召';
     return {
-      summary: `${tour.name}落幕，冠军为 ${getCountrySafe(champCode).name}（你本期遗憾落选大名单）。`,
+      summary: `${activeTour.name}落幕，冠军为 ${getCountrySafe(champCode).name}（你本期遗憾落选大名单）。`,
       trophiesWon,
     };
   }
 
-  const isChamp = champCode === player.nationality;
-  let stage: string;
-  let matches: number;
-  if (isChamp) {
-    stage = '冠军！';
-    matches = 6;
-  } else {
-    const strengthDiff = strength - 74;
-    const roll = rng.next() + strengthDiff * 0.015;
-    if (roll > 0.85) {
-      stage = '亚军（决赛惜败）';
-      matches = 6;
-    } else if (roll > 0.65) {
-      stage = '四强';
-      matches = 5;
-    } else if (roll > 0.38) {
-      stage = '八强';
-      matches = 4;
-    } else if (roll > 0.18) {
-      stage = '十六强';
-      matches = 4;
-    } else {
-      stage = '小组赛出局';
-      matches = 3;
-    }
+  // Only credit stats deltas for matches newly simulated here (never double-count live matches)
+  if (!wasCompleted) {
+    const deltaMatches = Math.max(0, activeTour.playerMatches - prevMatches);
+    const deltaGoals = Math.max(0, activeTour.playerGoals - prevGoals);
+    const deltaAssists = Math.max(0, activeTour.playerAssists - prevAssists);
+
+    player.nationalTeamCaps += deltaMatches;
+    player.nationalTeamGoals += deltaGoals;
+    player.nationalTeamAssists += deltaAssists;
+    player.currentSeasonStats.nationalCaps += deltaMatches;
+    player.currentSeasonStats.nationalGoals += deltaGoals;
   }
 
-  const posGoalRate =
-    player.position === 'ST' ? 0.45 : player.position === 'LW' || player.position === 'RW' || player.position === 'CAM' ? 0.28 : player.position === 'GK' ? 0 : 0.1;
-  const posAssistRate =
-    player.position === 'CAM' || player.position === 'LW' || player.position === 'RW' ? 0.26 : player.position === 'GK' ? 0 : 0.12;
-
-  const goals = samplePoisson(matches * posGoalRate * clamp(player.ovr / 78, 0.7, 1.35), rng);
-  const assists = samplePoisson(matches * posAssistRate * clamp(player.ovr / 78, 0.7, 1.35), rng);
-
-  tour.stageReached = stage;
-  tour.playerMatches = matches;
-  tour.playerGoals = goals;
-  tour.playerAssists = assists;
-
-  player.nationalTeamCaps += matches;
-  player.nationalTeamGoals += goals;
-  player.nationalTeamAssists += assists;
-  player.currentSeasonStats.nationalCaps += matches;
-  player.currentSeasonStats.nationalGoals += goals;
+  const isChamp = champCode === player.nationality;
+  const stage = activeTour.stageReached;
+  const matches = activeTour.playerMatches;
+  const goals = activeTour.playerGoals;
+  const assists = activeTour.playerAssists;
 
   if (isChamp) {
     const added = grantPlayerTrophyOnce(state, {
-      id: `tr_nt_${tour.type}_${season}`,
+      id: `tr_nt_${activeTour.type}_${season}`,
       season,
-      name: tour.name,
-      competitionType: tour.type === 'world_cup' ? 'world_cup' : 'continental_cup',
+      name: activeTour.name,
+      competitionType: activeTour.type === 'world_cup' ? 'world_cup' : 'continental_cup',
       clubName: country.name,
-      tier: tour.type === 'world_cup' ? 'legendary' : 'major',
+      tier: activeTour.type === 'world_cup' ? 'legendary' : 'major',
     });
     if (added) {
-      trophiesWon.push(tour.name);
+      trophiesWon.push(activeTour.name);
       updateMediaPersonaAndImprints(player, {
         type: 'national_hero',
         season,
@@ -2697,7 +2604,7 @@ function simulateInternationalTournament(
       state.milestones.push({
         season,
         week: 52,
-        title: `率领${country.name}夺得 ${tour.name}`,
+        title: `率领${country.name}夺得 ${activeTour.name}`,
         detail: `大赛出场 ${matches} 次，贡献 ${goals} 球 ${assists} 助攻，站上国际足坛之巅！`,
         category: 'international',
       });
@@ -2705,7 +2612,7 @@ function simulateInternationalTournament(
   }
 
   return {
-    summary: `${tour.name}：${country.name}止步「${stage}」，你出战 ${matches} 场（${goals}球${assists}助）；最终冠军：${getCountrySafe(champCode).name}。`,
+    summary: `${activeTour.name}：${country.name}止步「${stage}」，你出战 ${matches} 场（${goals}球${assists}助）；最终冠军：${getCountrySafe(champCode).name}。`,
     trophiesWon,
   };
 }

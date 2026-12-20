@@ -8,6 +8,7 @@ import type {
   CustomWorldPack,
   GameState,
   HallOfFameEntry,
+  SaveReceipt,
   SaveSlotSummary,
 } from '../engine/types';
 
@@ -94,27 +95,33 @@ function deepClone<T>(val: T): T {
 // Save Slots CRUD
 // ============================================================================
 
-export async function saveGameSlot(state: GameState): Promise<SaveSlotSummary> {
-  const stampedState: GameState = {
-    ...deepClone(state),
-    lastUpdatedAt: Date.now(),
-  };
-  const summary = buildSaveSummary(stampedState);
-  const record: StoredSaveRecord = {
-    saveId: stampedState.saveId,
-    lastUpdatedAt: stampedState.lastUpdatedAt,
-    retired: stampedState.player.retired ? 1 : 0,
-    summary,
-    state: stampedState,
-  };
+export async function saveGameSlot(state: GameState): Promise<SaveReceipt> {
+  try {
+    const savedAt = Date.now();
+    const stampedState: GameState = {
+      ...deepClone(state),
+      lastUpdatedAt: savedAt,
+    };
+    const summary = buildSaveSummary(stampedState);
+    const record: StoredSaveRecord = {
+      saveId: stampedState.saveId,
+      lastUpdatedAt: savedAt,
+      retired: stampedState.player.retired ? 1 : 0,
+      summary,
+      state: stampedState,
+    };
 
-  const db = getDb();
-  if (db) {
-    await db.saves.put(record);
-  } else {
+    const db = getDb();
+    if (db) {
+      await db.saves.put(record);
+      return { kind: 'persistent', savedAt, revision: 0 };
+    }
     memorySaves.set(record.saveId, record);
+    return { kind: 'memory', savedAt, revision: 0 };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err ?? '本地存储写入失败');
+    return { kind: 'failed', error, revision: 0 };
   }
-  return summary;
 }
 
 export async function loadGameSlot(saveId: string): Promise<GameState | null> {
@@ -176,32 +183,38 @@ export async function listHallOfFame(): Promise<HallOfFameEntry[]> {
 export async function saveRetirementAtomically(
   state: GameState,
   hofEntry: HallOfFameEntry,
-): Promise<{ summary: SaveSlotSummary; entry: HallOfFameEntry }> {
-  const stampedState: GameState = {
-    ...deepClone(state),
-    lastUpdatedAt: Date.now(),
-  };
-  const summary = buildSaveSummary(stampedState);
-  const record: StoredSaveRecord = {
-    saveId: stampedState.saveId,
-    lastUpdatedAt: stampedState.lastUpdatedAt,
-    retired: stampedState.player.retired ? 1 : 0,
-    summary,
-    state: stampedState,
-  };
-  const entryCloned = deepClone(hofEntry);
+): Promise<SaveReceipt> {
+  try {
+    const savedAt = Date.now();
+    const stampedState: GameState = {
+      ...deepClone(state),
+      lastUpdatedAt: savedAt,
+    };
+    const summary = buildSaveSummary(stampedState);
+    const record: StoredSaveRecord = {
+      saveId: stampedState.saveId,
+      lastUpdatedAt: savedAt,
+      retired: stampedState.player.retired ? 1 : 0,
+      summary,
+      state: stampedState,
+    };
+    const entryCloned = deepClone(hofEntry);
 
-  const db = getDb();
-  if (db) {
-    await db.transaction('rw', db.saves, db.hallOfFame, async () => {
-      await db.saves.put(record);
-      await db.hallOfFame.put(entryCloned);
-    });
-  } else {
+    const db = getDb();
+    if (db) {
+      await db.transaction('rw', db.saves, db.hallOfFame, async () => {
+        await db.saves.put(record);
+        await db.hallOfFame.put(entryCloned);
+      });
+      return { kind: 'persistent', savedAt, revision: 0 };
+    }
     memorySaves.set(record.saveId, record);
     memoryHallOfFame.set(entryCloned.id, entryCloned);
+    return { kind: 'memory', savedAt, revision: 0 };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err ?? '退役存档写入失败');
+    return { kind: 'failed', error, revision: 0 };
   }
-  return { summary, entry: entryCloned };
 }
 
 // ============================================================================

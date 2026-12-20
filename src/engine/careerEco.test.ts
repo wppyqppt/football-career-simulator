@@ -1019,9 +1019,11 @@ describe('Relationships, Manager Carousel & Career Imprints', () => {
 describe('saveDb Persistence (Node Fallback)', () => {
   it('saves, lists, loads, exports, imports, and deletes game slots', async () => {
     const state = makeGameState({ saveId: 'slot_eco_test' });
-    const summary = await saveGameSlot(state);
-    expect(summary.saveId).toBe('slot_eco_test');
-    expect(summary.clubName).toBe('布莱顿');
+    const receipt = await saveGameSlot(state);
+    expect(receipt.kind).toBe('memory');
+    if (receipt.kind !== 'failed') {
+      expect(receipt.savedAt).toBeGreaterThan(0);
+    }
 
     const loaded = await loadGameSlot('slot_eco_test');
     expect(loaded).not.toBeNull();

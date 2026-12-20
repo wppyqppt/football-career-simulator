@@ -6,6 +6,7 @@ import {
 } from '../engine/constants';
 import { SeededRNG } from '../engine/prng';
 import type {
+  CareerMatchMemory,
   GameState,
   MatchFixture,
   MatchResult,
@@ -135,6 +136,153 @@ function hasImprint(state: GameState, id: string): boolean {
   return state.player.imprints.some((im) => im.id === id);
 }
 
+function isValidMemory(mem: CareerMatchMemory | undefined | null): mem is CareerMatchMemory {
+  return Boolean(
+    mem &&
+      typeof mem.season === 'number' &&
+      Number.isFinite(mem.season) &&
+      typeof mem.opponentName === 'string' &&
+      mem.opponentName.trim().length > 0 &&
+      typeof mem.competitionName === 'string' &&
+      mem.competitionName.trim().length > 0 &&
+      typeof mem.scoreline === 'string' &&
+      mem.scoreline.trim().length > 0,
+  );
+}
+
+function getValidCareerMemories(state: GameState): CareerMatchMemory[] {
+  const raw = state.player.careerMemories;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  return raw.filter(isValidMemory);
+}
+
+function findRelevantMatchMemory(
+  state: GameState,
+  fixture: MatchFixture,
+  result: MatchResult,
+): CareerMatchMemory | null {
+  const prior = getValidCareerMemories(state).filter((m) => m.fixtureId !== fixture.id);
+  if (prior.length === 0) return null;
+
+  const sorted = [...prior].sort((a, b) => b.importance - a.importance || b.season - a.season);
+  const playerScore = fixture.isHome ? result.homeGoals : result.awayGoals;
+  const oppScore = fixture.isHome ? result.awayGoals : result.homeGoals;
+  const won = playerScore > oppScore;
+
+  const opponentId = fixture.isHome ? fixture.awayClubId : fixture.homeClubId;
+
+  // 1. Direct grudge / reunion against the same opponent (especially former_club_away)
+  const sameOppFormer = sorted.find(
+    (m) => m.opponentId === opponentId && m.tag === 'former_club_away',
+  );
+  if (sameOppFormer) return sameOppFormer;
+
+  const sameOppAny = sorted.find((m) => m.opponentId === opponentId);
+  if (sameOppAny) return sameOppAny;
+
+  // 2. Penalty redemption / lingering penalty heartbreak
+  const penaltyMiss = sorted.find((m) => m.tag === 'penalty_miss');
+  if (
+    penaltyMiss &&
+    (won ||
+      result.manOfTheMatch ||
+      safeNum(result.playerStats.goals, 0) > 0 ||
+      fixture.isKeyMatch ||
+      fixture.importance >= 4)
+  ) {
+    return penaltyMiss;
+  }
+
+  // 3. Injured trophy grit echoed on injection or big night
+  const injuredTrophy = sorted.find((m) => m.tag === 'injured_trophy');
+  if (injuredTrophy && (result.playerStats.playedWithInjection || fixture.importance >= 4)) {
+    return injuredTrophy;
+  }
+
+  // 4. Red card heartbreak recalled on another card/drama night
+  const redHeartbreak = sorted.find((m) => m.tag === 'red_card_heartbreak');
+  if (redHeartbreak && result.playerStats.redCard) {
+    return redHeartbreak;
+  }
+
+  // 5. Final winner / international glory / penalty redemption on major fixtures
+  if (fixture.importance >= 4 || fixture.isKeyMatch) {
+    const bigMoment = sorted.find(
+      (m) =>
+        m.tag === 'final_winner' ||
+        m.tag === 'international_glory' ||
+        m.tag === 'penalty_redemption',
+    );
+    if (bigMoment) return bigMoment;
+  }
+
+  return null;
+}
+
+function formatMemoryCallbackSentence(
+  state: GameState,
+  memory: CareerMatchMemory,
+  fixture: MatchFixture,
+  result: MatchResult,
+): string {
+  const p = state.player;
+  const sLabel = formatSeasonLabel(memory.season);
+  const playerScore = fixture.isHome ? result.homeGoals : result.awayGoals;
+  const oppScore = fixture.isHome ? result.awayGoals : result.homeGoals;
+  const won = playerScore > oppScore;
+
+  switch (memory.tag) {
+    case 'former_club_away':
+      return `球迷显然没有忘记 ${sLabel} 赛季 ${memory.competitionName} 客战旧主 ${memory.opponentName}（${memory.scoreline}）的那场恩怨对决，此役重逢让场内外张力再度拉满。`;
+    case 'penalty_miss':
+      return won || result.manOfTheMatch || safeNum(result.playerStats.goals, 0) > 0
+        ? `对于 ${p.name} 而言，这一夜颇具救赎意味——人们仍记得 ${sLabel} 赛季 ${memory.competitionName} 对阵 ${memory.opponentName}（${memory.scoreline}）那次罚失点球的苦涩瞬间，而今晚他用实打实的表现给出了回应。`
+        : `赛后舆论也再度提及 ${sLabel} 赛季 ${memory.competitionName} 对阵 ${memory.opponentName}（${memory.scoreline}）罚失点球的往事，那道心结仍有待一次真正的强硬回应去彻底抹平。`;
+    case 'penalty_redemption':
+      return `正如 ${sLabel} 赛季 ${memory.competitionName} 面对 ${memory.opponentName}（${memory.scoreline}）完成自我救赎的那一夜，他在关键节点展现出的抗压能力早已得到验证。`;
+    case 'injured_trophy':
+      return `熟悉他的老球迷清楚，这份硬汉底色早在 ${sLabel} 赛季 ${memory.competitionName} 力战 ${memory.opponentName}（${memory.scoreline}）的带伤捧杯之夜就已刻进骨血。`;
+    case 'red_card_heartbreak':
+      return `这一幕也不免让人联想到 ${sLabel} 赛季 ${memory.competitionName} 对阵 ${memory.opponentName}（${memory.scoreline}）时染红离场的惨痛教训。`;
+    case 'final_winner':
+    case 'international_glory':
+      return `经历过 ${sLabel} 赛季 ${memory.competitionName} 对阵 ${memory.opponentName}（${memory.scoreline}）的大场面洗礼后，${p.name} 面对高压舞台显得愈发从容。`;
+    case 'loyalty_stand':
+      return `看台横幅也在呼应他在 ${sLabel} 赛季 ${memory.competitionName} 对阵 ${memory.opponentName}（${memory.scoreline}）时坚守诺言的往事。`;
+  }
+}
+
+function pickBiographyMemories(state: GameState): {
+  greatestNight: CareerMatchMemory | null;
+  biggestRegret: CareerMatchMemory | null;
+  extraMemory: CareerMatchMemory | null;
+} {
+  const memories = getValidCareerMemories(state);
+  if (memories.length === 0) {
+    return { greatestNight: null, biggestRegret: null, extraMemory: null };
+  }
+
+  const byImportance = [...memories].sort(
+    (a, b) => b.importance - a.importance || a.season - b.season,
+  );
+  const gloryTags: CareerMatchMemory['tag'][] = [
+    'final_winner',
+    'international_glory',
+    'penalty_redemption',
+    'injured_trophy',
+    'loyalty_stand',
+  ];
+  const regretTags: CareerMatchMemory['tag'][] = ['penalty_miss', 'red_card_heartbreak'];
+
+  const greatestNight = byImportance.find((m) => gloryTags.includes(m.tag)) ?? null;
+  const biggestRegret =
+    byImportance.find((m) => regretTags.includes(m.tag) && m.id !== greatestNight?.id) ?? null;
+  const extraMemory =
+    byImportance.find((m) => m.id !== greatestNight?.id && m.id !== biggestRegret?.id) ?? null;
+
+  return { greatestNight, biggestRegret, extraMemory };
+}
+
 // ============================================================================
 // 1. Match Press Articles (2~4 distinct voices per match)
 // ============================================================================
@@ -202,6 +350,11 @@ export function composeMatchPressArticles(
           ? `送出 ${assists} 次助攻`
           : `送出 ${keyPasses} 次关键传球与 ${tackles} 次抢断拦截`;
 
+  const relevantMemory = findRelevantMatchMemory(state, fixture, result);
+  const memorySentence = relevantMemory
+    ? formatMemoryCallbackSentence(state, relevantMemory, fixture, result)
+    : '';
+
   const offBody = [
     `在刚刚结束的 ${fixture.competitionName}${fixture.roundName}较量中，${fullClub}${venueWord} ${scoreline} ${outcomeText}${opp}。`,
     mins > 0
@@ -213,10 +366,14 @@ export function composeMatchPressArticles(
     stats.redCard
       ? `第 ${rng.int(58, 87)} 分钟，${p.name} 领到红牌离场，成为本场比赛的重要转折点。`
       : '',
+    memorySentence,
     result.summaryLine || '',
   ]
     .filter(Boolean)
     .join('');
+
+  const offTags = ['赛报', fixture.isDerby ? '德比' : '联赛'];
+  if (relevantMemory) offTags.push('记忆');
 
   articles.push(
     makeArticle(
@@ -224,8 +381,8 @@ export function composeMatchPressArticles(
       'official',
       rng.pick(offHeadlinePool),
       offBody,
-      ['赛报', fixture.isDerby ? '德比' : '联赛'],
-      isImportant,
+      offTags,
+      isImportant || Boolean(relevantMemory),
       rng,
       'off',
     ),
@@ -844,7 +1001,30 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
         ? `一路走来，${imprintNames.join('、')} 这些鲜明的生涯印记忠实记录了他每一次艰难抉择的代价与荣光。`
         : `他或许没有刻意追逐浮夸的人设标签，却用日复一日的训练与比赛，在懂球人心中留下了无法替代的清晰轮廓。`;
 
-  const part3 = `\n\n【低谷、抉择与印记】\n${injuryParagraph}${relationNote}${imprintParagraph}`;
+  const { greatestNight, biggestRegret, extraMemory } = pickBiographyMemories(state);
+  const memoryParts: string[] = [];
+  if (greatestNight) {
+    const minNote =
+      greatestNight.minute > 0 && Number.isFinite(greatestNight.minute)
+        ? `第 ${greatestNight.minute} 分钟`
+        : '';
+    memoryParts.push(
+      `提起生涯最高光之夜，必然绕不开 ${formatSeasonLabel(greatestNight.season)} 赛季 ${greatestNight.competitionName} 对阵 ${greatestNight.opponentName}（${greatestNight.scoreline}）${minNote ? `，他在${minNote}写下「${greatestNight.headline || '关键一击'}」的难忘瞬间` : `的「${greatestNight.headline || '辉煌时刻'}」`}。`,
+    );
+  }
+  if (biggestRegret) {
+    memoryParts.push(
+      `而 ${formatSeasonLabel(biggestRegret.season)} 赛季 ${biggestRegret.competitionName} 面对 ${biggestRegret.opponentName}（${biggestRegret.scoreline}）的「${biggestRegret.headline || '苦涩时刻'}」，则成了他午夜梦回仍会反复提起的生涯遗憾。`,
+    );
+  }
+  if (extraMemory) {
+    memoryParts.push(
+      `此外，${formatSeasonLabel(extraMemory.season)} 赛季 ${extraMemory.competitionName} 与 ${extraMemory.opponentName}（${extraMemory.scoreline}）一役，同样被郑重铭刻在他不可磨灭的绿茵档案里。`,
+    );
+  }
+  const memoryParagraph = memoryParts.join('');
+
+  const part3 = `\n\n【低谷、抉择与印记】\n${injuryParagraph}${memoryParagraph}${relationNote}${imprintParagraph}`;
 
   const legacyTierText =
     ballonDors >= 2 || peakOvr >= 92
