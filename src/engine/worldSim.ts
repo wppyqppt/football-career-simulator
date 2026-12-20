@@ -1111,6 +1111,7 @@ function applyContinentalFixtureResult(
   season: number,
   clubs: Record<string, ClubData>,
   penRng?: SeededRNG,
+  preferredWinnerClubId?: string,
 ): { winnerClubId?: string; decidedByPenalties?: boolean; createdFixtures: ContinentalFixture[] } {
   cf.played = true;
   cf.homeScore = homeGoals;
@@ -1141,14 +1142,21 @@ function applyContinentalFixtureResult(
       cf.winnerClubId = cf.awayClubId;
       decidedByPenalties = false;
     } else {
-      const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.id}`));
-      cf.winnerClubId = resolvePenaltyWinner(
-        clubs[cf.homeClubId],
-        clubs[cf.awayClubId],
-        cf.homeClubId,
-        cf.awayClubId,
-        rng,
-      );
+      if (
+        preferredWinnerClubId &&
+        (preferredWinnerClubId === cf.homeClubId || preferredWinnerClubId === cf.awayClubId)
+      ) {
+        cf.winnerClubId = preferredWinnerClubId;
+      } else {
+        const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.id}`));
+        cf.winnerClubId = resolvePenaltyWinner(
+          clubs[cf.homeClubId],
+          clubs[cf.awayClubId],
+          cf.homeClubId,
+          cf.awayClubId,
+          rng,
+        );
+      }
       decidedByPenalties = true;
     }
     cf.decidedByPenalties = decidedByPenalties;
@@ -1196,14 +1204,21 @@ function applyContinentalFixtureResult(
           tieWinner = clubB;
           decidedByPenalties = false;
         } else {
-          const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.tieId ?? cf.id}`));
-          tieWinner = resolvePenaltyWinner(
-            clubs[leg2.homeClubId],
-            clubs[leg2.awayClubId],
-            leg2.homeClubId,
-            leg2.awayClubId,
-            rng,
-          );
+          if (
+            preferredWinnerClubId &&
+            (preferredWinnerClubId === clubA || preferredWinnerClubId === clubB)
+          ) {
+            tieWinner = preferredWinnerClubId;
+          } else {
+            const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.tieId ?? cf.id}`));
+            tieWinner = resolvePenaltyWinner(
+              clubs[leg2.homeClubId],
+              clubs[leg2.awayClubId],
+              leg2.homeClubId,
+              leg2.awayClubId,
+              rng,
+            );
+          }
           decidedByPenalties = true;
         }
 
@@ -1530,6 +1545,8 @@ function makePlayerMatchFixture(params: {
   importance: 1 | 2 | 3 | 4 | 5;
   forceKey?: boolean;
   keyReason?: string;
+  tieLeg?: 1 | 2;
+  firstLegScore?: MatchFixture['firstLegScore'];
 }): MatchFixture {
   const rivalsSet = new Set(params.club.rivals);
   const isDerby = rivalsSet.has(params.opponent.id);
@@ -1553,6 +1570,8 @@ function makePlayerMatchFixture(params: {
     competitionName: params.competitionName,
     roundName: params.roundName,
     roundIndex: params.roundIndex,
+    ...(params.tieLeg ? { tieLeg: params.tieLeg } : {}),
+    ...(params.firstLegScore ? { firstLegScore: params.firstLegScore } : {}),
     homeClubId: params.isHome ? params.club.id : params.opponent.id,
     awayClubId: params.isHome ? params.opponent.id : params.club.id,
     opponentName: params.opponent.name,
@@ -1628,6 +1647,20 @@ function deriveContinentalMatchFixture(
           ? `${comp.name}${cf.roundName}`
           : undefined;
 
+  const pairedLeg1 =
+    cf.leg === 2 && cf.tieId && comp.fixtures
+      ? comp.fixtures.find((f) => f.tieId === cf.tieId && f.leg === 1 && f.played)
+      : undefined;
+  const firstLegScore =
+    pairedLeg1 && pairedLeg1.homeScore !== undefined && pairedLeg1.awayScore !== undefined
+      ? {
+          homeClubId: pairedLeg1.homeClubId,
+          awayClubId: pairedLeg1.awayClubId,
+          homeGoals: pairedLeg1.homeScore,
+          awayGoals: pairedLeg1.awayScore,
+        }
+      : undefined;
+
   return makePlayerMatchFixture({
     id: cf.id,
     season,
@@ -1643,6 +1676,8 @@ function deriveContinentalMatchFixture(
     importance,
     forceKey: isKo,
     keyReason,
+    tieLeg: cf.leg,
+    firstLegScore,
   });
 }
 
@@ -1863,6 +1898,7 @@ export function settleWorldMatchResult(
   homeGoals: number,
   awayGoals: number,
   rng?: SeededRNG,
+  preferredWinnerClubId?: string,
 ): WorldMatchSettlementResult {
   const { world, player, season } = state;
 
@@ -1970,7 +2006,32 @@ export function settleWorldMatchResult(
       };
     }
 
-    const res = applyContinentalFixtureResult(comp, cf, homeGoals, awayGoals, season, world.clubs, rng);
+    const res = applyContinentalFixtureResult(
+      comp,
+      cf,
+      homeGoals,
+      awayGoals,
+      season,
+      world.clubs,
+      rng,
+      preferredWinnerClubId,
+    );
+    // Propagate leg 1 score onto the player's matching leg 2 fixture for aggregate-aware ET/pens (#66)
+    if (cf.leg === 1 && cf.tieId) {
+      const pairedLeg2 = comp.fixtures.find((f) => f.tieId === cf.tieId && f.leg === 2);
+      if (pairedLeg2) {
+        const leg2PlayerFx = state.fixtures.find((f) => f.id === pairedLeg2.id);
+        if (leg2PlayerFx) {
+          leg2PlayerFx.tieLeg = 2;
+          leg2PlayerFx.firstLegScore = {
+            homeClubId: cf.homeClubId,
+            awayClubId: cf.awayClubId,
+            homeGoals,
+            awayGoals,
+          };
+        }
+      }
+    }
     const derived: MatchFixture[] = [];
     const registeredClubId = getRegisteredClubId(player);
     const playerClub = registeredClubId ? world.clubs[registeredClubId] : undefined;

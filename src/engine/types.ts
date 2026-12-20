@@ -799,6 +799,13 @@ export interface MatchFixture {
   competitionName: string;
   roundName: string;
   roundIndex?: number;
+  tieLeg?: 1 | 2;
+  firstLegScore?: {
+    homeClubId: string;
+    awayClubId: string;
+    homeGoals: number;
+    awayGoals: number;
+  };
   matchContext?: MatchContext;
   opponentTacticalProfile?: OpponentTacticalProfile;
   homeClubId: string;

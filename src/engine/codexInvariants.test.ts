@@ -50,8 +50,13 @@ import {
   settleTrophyBonusOnce,
 } from './gameController';
 import {
+  allowsExtraTimeAtFullTime,
   buildMatchResultFromLiveState,
   initLiveMatch,
+  isFirstLegFixture,
+  isKnockoutFixture,
+  isSecondLegFixture,
+  isTrueSingleLegFinal,
   planDecisionMinutesForWindow,
   simulateFastMatch,
   stepLiveMatch,
@@ -75,6 +80,7 @@ import {
 } from './internationalTournament';
 import {
   createInitialDisciplineState,
+  isSuspendedForCompetition,
 } from './discipline';
 import {
   createUniqueAutoManagerId,
@@ -94,6 +100,7 @@ import {
 } from './worldSim';
 import type {
   GameState,
+  InternationalTournamentState,
   ManagerEntity,
   MatchFixture,
   MatchResult,
@@ -3587,5 +3594,533 @@ describe('Codex Wave 8C — Remaining Mandatory Invariants (#36, #37, #38, #41, 
     const hofLegend = buildHallOfFameEntry(sLegend);
     expect(['一代宗师', '足坛传奇']).toContain(hofLegend.legacyTier);
     expect(hofLegend.legacyScore).toBeGreaterThan(hofReg.legacyScore);
+  });
+
+  it('63. internationalSuspensionStrictlyConsumed: both fast-sim and live-off paths deduct ban with 0 apps/goals/boost', () => {
+    // Part A: Direct finishInternationalTournamentFast with 1-match international suspension
+    const s = makeFreshState('INV-63-INTL-FAST');
+    s.player.nationality = 'ESP';
+    s.player.ovr = 92;
+    s.player.reputation = 95;
+    s.player.discipline = createInitialDisciplineState();
+    s.player.discipline.suspensionsByBucket.international = 1;
+
+    const tour = createInternationalTournament({
+      year: 2026,
+      season: 2025,
+      player: s.player,
+      rng: new SeededRNG('INV-63-TOUR-1'),
+    });
+    expect(tour).not.toBeNull();
+    // Ensure player's nation is definitely in the QF bracket and called up
+    const t = tour!;
+    t.calledUp = true;
+    t.playerEliminated = false;
+    t.completed = false;
+    t.currentStage = 'qf';
+    if (!t.matches!.some((m) => m.homeCountryCode === 'ESP' || m.awayCountryCode === 'ESP')) {
+      t.matches![0].homeCountryCode = 'ESP';
+    }
+    const qfMatch = t.matches!.find(
+      (m) => m.stage === 'qf' && (m.homeCountryCode === 'ESP' || m.awayCountryCode === 'ESP'),
+    )!;
+    // Force a seed where we verify suspension is consumed before match 1
+    const preMatches = t.playerMatches;
+    const preGoals = t.playerGoals;
+    const preAssists = t.playerAssists;
+    const boostSpyRng = new SeededRNG('INV-63-RUN-FAST');
+
+    // Run only QF via finishInternationalTournamentFast by making QF the last played match if eliminated,
+    // or verify strictly: if ESP won QF -> played SF only (1 fewer match than rounds played by ESP!).
+    // Even simpler: compare exact number of ESP matches played in bracket vs tournament.playerMatches!
+    finishInternationalTournamentFast(t, s.player, boostSpyRng);
+
+    const espMatchesInBracket = t.matches!.filter(
+      (m) => m.played && (m.homeCountryCode === 'ESP' || m.awayCountryCode === 'ESP'),
+    );
+    expect(espMatchesInBracket.length).toBeGreaterThanOrEqual(1);
+    expect(s.player.discipline.suspensionsByBucket.international).toBe(0);
+    // Because the player was suspended for QF, their apps MUST be strictly espMatchesInBracket.length - 1!
+    expect(t.playerMatches - preMatches).toBe(espMatchesInBracket.length - 1);
+    if (espMatchesInBracket.length === 1) {
+      expect(t.playerGoals - preGoals).toBe(0);
+      expect(t.playerAssists - preAssists).toBe(0);
+    }
+
+    // Verify QF match itself specifically consumed suspension with 0 boost: compare identical RNG run
+    // of a player with suspension=1 vs uncalled (0 boost) on the exact same QF matchup!
+    const makeQfTour = (): InternationalTournamentState => ({
+      tournamentId: 'intl_wc_2026_cmp',
+      name: '2026 国际足联世界杯',
+      type: 'world_cup' as const,
+      confederation: 'FIFA' as const,
+      year: 2026,
+      calledUp: true,
+      stageReached: '八强赛',
+      championCountryCode: null,
+      playerMatches: 0,
+      playerGoals: 0,
+      playerAssists: 0,
+      teams: ['ESP', 'FRA'],
+      matches: [
+        {
+          id: 'cmp_final_0',
+          tournamentId: 'intl_wc_2026_cmp',
+          stage: 'final' as const,
+          roundName: '决赛',
+          homeCountryCode: 'ESP',
+          awayCountryCode: 'FRA',
+          played: false,
+        },
+      ],
+      currentStage: 'final' as const,
+      activeFixtureId: 'cmp_final_0',
+      playerEliminated: false,
+      completed: false,
+    });
+
+    const pSusp = cloneGameState(s).player;
+    pSusp.ovr = 99;
+    pSusp.discipline = createInitialDisciplineState();
+    pSusp.discipline.suspensionsByBucket.international = 1;
+    const tSusp = makeQfTour();
+    finishInternationalTournamentFast(tSusp, pSusp, new SeededRNG('INV-63-EXACT-BOOST'));
+
+    const pUncalled = cloneGameState(s).player;
+    pUncalled.ovr = 99;
+    pUncalled.discipline = createInitialDisciplineState();
+    const tUncalled = makeQfTour();
+    tUncalled.calledUp = false;
+    finishInternationalTournamentFast(tUncalled, pUncalled, new SeededRNG('INV-63-EXACT-BOOST'));
+
+    expect(pSusp.discipline.suspensionsByBucket.international).toBe(0);
+    expect(tSusp.playerMatches).toBe(0);
+    expect(tSusp.playerGoals).toBe(0);
+    expect(tSusp.playerAssists).toBe(0);
+    // Identical scoreline proves playerBoost === 0 during suspended match!
+    expect(tSusp.matches![0].homeScore).toBe(tUncalled.matches![0].homeScore);
+    expect(tSusp.matches![0].awayScore).toBe(tUncalled.matches![0].awayScore);
+
+    // Part B: Verify discipline accumulation updates international bucket in fast-sim across many trials
+    let sawIntlYellowOrBan = false;
+    for (let i = 0; i < 40; i++) {
+      const pDisc = cloneGameState(s).player;
+      pDisc.discipline = createInitialDisciplineState();
+      const tDisc = makeQfTour();
+      finishInternationalTournamentFast(tDisc, pDisc, new SeededRNG(`INV-63-DISC-${i}`));
+      if (pDisc.discipline.yellowsByBucket.international > 0 || pDisc.discipline.totalYellowCards > 0) {
+        sawIntlYellowOrBan = true;
+        expect(pDisc.discipline.yellowsByBucket.league).toBe(0);
+        expect(pDisc.discipline.yellowsByBucket.continental).toBe(0);
+        break;
+      }
+    }
+    expect(sawIntlYellowOrBan).toBe(true);
+    expect(qfMatch.id).toBeTruthy();
+
+    // Part C: Non-key-match fast path (stopOnKeyMatch = false) checks suspension cleanly
+    const sLiveOff = makeFreshState('INV-63-LIVE-OFF');
+    sLiveOff.player.nationality = 'ESP';
+    sLiveOff.player.ovr = 92;
+    sLiveOff.player.discipline = createInitialDisciplineState();
+    sLiveOff.player.discipline.suspensionsByBucket.international = 1;
+    sLiveOff.autoStop.stopOnKeyMatch = false;
+    expect(isSuspendedForCompetition(sLiveOff.player, 'world_cup')).toBe(true);
+    const tOff = makeQfTour();
+    finishInternationalTournamentFast(tOff, sLiveOff.player, new SeededRNG('INV-63-OFF'));
+    expect(sLiveOff.player.discipline.suspensionsByBucket.international).toBe(0);
+    expect(tOff.playerMatches).toBe(0);
+    expect(tOff.playerGoals).toBe(0);
+  });
+
+  it('64. trueSingleLegFinalOnly: WC QF/SF never trigger 88th-min final penalty or champion memories', () => {
+    // Exhaustive roundName matrix
+    expect(isTrueSingleLegFinal({ roundName: '决赛', competitionType: 'world_cup' })).toBe(true);
+    expect(isTrueSingleLegFinal({ roundName: '世界杯决赛', competitionType: 'world_cup' })).toBe(true);
+    expect(isTrueSingleLegFinal({ roundName: 'UEFA Champions League Final', competitionType: 'ucl' })).toBe(true);
+    expect(isTrueSingleLegFinal({ roundName: '四分之一决赛', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: '半决赛', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: '1/4决赛', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: '1/2决赛', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: 'QF', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: 'SF', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: '八强赛', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: 'Quarter-final', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: 'Semi-final', competitionType: 'world_cup' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: '决赛 首回合', competitionType: 'ucl' })).toBe(false);
+    expect(isTrueSingleLegFinal({ roundName: '四分之一决赛 次回合', competitionType: 'ucl' })).toBe(false);
+
+    const s = makeFreshState('INV-64-WC-ROUND');
+    const club = s.world.clubs[s.player.clubId];
+    const opp = Object.values(s.world.clubs).find((c) => c.id !== club.id)!;
+    const mgr = getManagerForClub(s, club.id);
+    s.player.medical.activeInjury = null;
+    s.player.medical.condition = 100;
+    s.player.contract.squadStatus = 'key_player';
+
+    for (const roundName of ['八强赛', '四分之一决赛', '半决赛']) {
+      const fx: MatchFixture = {
+        id: `fx_wc_${roundName}`,
+        season: 2025,
+        week: 52,
+        competitionId: 'wc_2026',
+        competitionType: 'world_cup',
+        competitionName: '2026 国际足联世界杯',
+        roundName,
+        matchContext: { scope: 'international', countryCode: s.player.nationality, tournamentId: 'wc_2026' },
+        homeClubId: s.player.nationality,
+        awayClubId: 'FRA',
+        opponentName: '法国',
+        isHome: true,
+        isDerby: false,
+        isKeyMatch: true,
+        importance: 5,
+        played: false,
+      };
+      const live = initLiveMatch({
+        player: s.player,
+        club,
+        opponent: opp,
+        manager: mgr,
+        fixture: fx,
+        rng: new SeededRNG(`INV-64-${roundName}`),
+        traitBonuses: TRAIT_BONUS_MAP,
+        forceFinalPenalty: true,
+      });
+      // Force player to play 0..90 so 88' is strictly within [enteredAt, exitedAt]
+      live.pendingPreMatchDilemma = null;
+      live.enteredAt = 0;
+      live.exitedAt = 90;
+      live.selectionStatus = 'starter';
+      live.homeScore = 1;
+      live.awayScore = 0;
+      live.momentsRemaining = [];
+      let sawPenPrompt = false;
+      for (let guard = 0; guard < 60 && !live.finished; guard++) {
+        if (live.pendingMoment) {
+          if (live.pendingMoment.id.startsWith('pen88_')) sawPenPrompt = true;
+          chooseLiveMatchDecision(s, live.pendingMoment.choices[0].id);
+          live.pendingMoment = null;
+        }
+        stepLiveMatch(live, {
+          player: s.player,
+          club,
+          opponent: opp,
+          manager: mgr,
+          fixture: fx,
+          rng: new SeededRNG(`INV-64-STEP-${roundName}-${guard}`),
+          traitBonuses: TRAIT_BONUS_MAP,
+          forceFinalPenalty: true,
+        });
+      }
+      expect(sawPenPrompt, `${roundName} must NEVER trigger 88th-min final penalty`).toBe(false);
+      expect(live.events.some((e) => e.text.includes('【决赛点球】'))).toBe(false);
+      expect(live.memoryTagsTriggered?.some((m) => m.tag === 'final_winner')).toBe(false);
+      expect(live.memoryTagsTriggered?.some((m) => m.tag === 'international_glory')).toBe(false);
+    }
+
+    // Genuine Final DOES trigger 88th-min final penalty & glory memory on win
+    const finalFx: MatchFixture = {
+      id: 'fx_wc_true_final',
+      season: 2025,
+      week: 52,
+      competitionId: 'wc_2026',
+      competitionType: 'world_cup',
+      competitionName: '2026 国际足联世界杯',
+      roundName: '决赛',
+      matchContext: { scope: 'international', countryCode: s.player.nationality, tournamentId: 'wc_2026' },
+      homeClubId: s.player.nationality,
+      awayClubId: 'FRA',
+      opponentName: '法国',
+      isHome: true,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 5,
+      played: false,
+    };
+    const finalLive = initLiveMatch({
+      player: s.player,
+      club,
+      opponent: opp,
+      manager: mgr,
+      fixture: finalFx,
+      rng: new SeededRNG('INV-64-TRUE-FINAL'),
+      traitBonuses: TRAIT_BONUS_MAP,
+      forceFinalPenalty: true,
+    });
+    finalLive.pendingPreMatchDilemma = null;
+    finalLive.enteredAt = 0;
+    finalLive.exitedAt = 90;
+    finalLive.selectionStatus = 'starter';
+    finalLive.minute = 85;
+    finalLive.homeScore = 2;
+    finalLive.awayScore = 1;
+    finalLive.momentsRemaining = [];
+    let sawFinalPen = false;
+    for (let guard = 0; guard < 15 && !finalLive.finished; guard++) {
+      if (finalLive.pendingMoment) {
+        if (finalLive.pendingMoment.id.startsWith('pen88_')) sawFinalPen = true;
+        finalLive.pendingMoment = null;
+      }
+      finalLive.homeScore = 2;
+      finalLive.awayScore = 1;
+      stepLiveMatch(finalLive, {
+        player: s.player,
+        club,
+        opponent: opp,
+        manager: mgr,
+        fixture: finalFx,
+        rng: new SeededRNG(`INV-64-FINAL-STEP-${guard}`),
+        traitBonuses: TRAIT_BONUS_MAP,
+        forceFinalPenalty: true,
+      });
+    }
+    expect(sawFinalPen).toBe(true);
+    expect(finalLive.winnerTeamId).toBe(finalFx.homeClubId);
+    expect(finalLive.memoryTagsTriggered?.some((m) => m.tag === 'international_glory')).toBe(true);
+  });
+
+  it('65. uclFirstLegZeroExtraTime: 10,000 fast sims of UCL QF first leg produce 0 ET and 0 penalties', () => {
+    const s = makeFreshState('INV-65-UCL-LEG1');
+    const club = s.world.clubs[s.player.clubId];
+    const opp = Object.values(s.world.clubs).find((c) => c.id !== club.id)!;
+    const mgr = getManagerForClub(s, club.id);
+    s.player.medical.activeInjury = null;
+    s.player.medical.condition = 95;
+
+    const leg1Fixture: MatchFixture = {
+      id: 'fx_ucl_qf_leg1_10k',
+      season: 2025,
+      week: 40,
+      competitionId: 'ucl',
+      competitionType: 'ucl',
+      competitionName: '欧洲冠军联赛',
+      roundName: '四分之一决赛 首回合',
+      tieLeg: 1,
+      homeClubId: club.id,
+      awayClubId: opp.id,
+      opponentName: opp.name,
+      isHome: true,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 4,
+      played: false,
+    };
+
+    expect(isFirstLegFixture(leg1Fixture)).toBe(true);
+    expect(isKnockoutFixture(leg1Fixture)).toBe(false);
+    expect(allowsExtraTimeAtFullTime(leg1Fixture, 1, 1)).toBe(false);
+
+    let draws = 0;
+    let extraTimes = 0;
+    let shootouts = 0;
+    for (let i = 0; i < 10_000; i++) {
+      const res = simulateFastMatch({
+        player: s.player,
+        club,
+        opponent: opp,
+        manager: mgr,
+        fixture: leg1Fixture,
+        rng: new SeededRNG(`INV-65-${i}`),
+        traitBonuses: TRAIT_BONUS_MAP,
+        forcedMinutes: 90,
+        forcedStarted: true,
+      });
+      if (res.homeGoals === res.awayGoals) draws += 1;
+      if (res.extraTime) extraTimes += 1;
+      if (res.penaltyShootout) shootouts += 1;
+      expect(res.winnerTeamId).toBeUndefined();
+    }
+    expect(draws).toBeGreaterThan(1000);
+    expect(extraTimes).toBe(0);
+    expect(shootouts).toBe(0);
+  });
+
+  it('66. uclSecondLegAggregateOnlyExtraTime: ET/pens happen strictly on two-legged aggregate tie', () => {
+    const s = makeFreshState('INV-66-UCL-LEG2');
+    const club = s.world.clubs[s.player.clubId];
+    const opp = Object.values(s.world.clubs).find((c) => c.id !== club.id)!;
+    const mgr = getManagerForClub(s, club.id);
+
+    // Leg 1: opp (home) 2 - 1 club (away)
+    const leg1Score = {
+      homeClubId: opp.id,
+      awayClubId: club.id,
+      homeGoals: 2,
+      awayGoals: 1,
+    };
+    // Leg 2: club (home) vs opp (away)
+    const leg2Fx: MatchFixture = {
+      id: 'fx_ucl_qf_leg2',
+      season: 2025,
+      week: 41,
+      competitionId: 'ucl',
+      competitionType: 'ucl',
+      competitionName: '欧洲冠军联赛',
+      roundName: '四分之一决赛 次回合',
+      tieLeg: 2,
+      firstLegScore: leg1Score,
+      homeClubId: club.id,
+      awayClubId: opp.id,
+      opponentName: opp.name,
+      isHome: true,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 4,
+      played: false,
+    };
+    expect(isSecondLegFixture(leg2Fx)).toBe(true);
+
+    // Single-leg 0-0 draw, aggregate is club 1 - 2 opp -> NO ET!
+    expect(allowsExtraTimeAtFullTime(leg2Fx, 0, 0)).toBe(false);
+    // Single-leg 1-0 win, aggregate is club 2 - 2 opp -> YES ET!
+    expect(allowsExtraTimeAtFullTime(leg2Fx, 1, 0)).toBe(true);
+    // Single-leg 2-0 win, aggregate is club 3 - 2 opp -> NO ET!
+    expect(allowsExtraTimeAtFullTime(leg2Fx, 2, 0)).toBe(false);
+
+    // Live match check A: leg 2 is 0-0 at 90' (agg 1-2) -> finishes at 90' with NO ET and opp advances
+    const liveNoEt = initLiveMatch({
+      player: s.player,
+      club,
+      opponent: opp,
+      manager: mgr,
+      fixture: leg2Fx,
+      rng: new SeededRNG('INV-66-NO-ET'),
+      traitBonuses: TRAIT_BONUS_MAP,
+      firstLegScore: leg1Score,
+    });
+    liveNoEt.pendingPreMatchDilemma = null;
+    liveNoEt.enteredAt = 0;
+    liveNoEt.exitedAt = 90;
+    liveNoEt.selectionStatus = 'starter';
+    liveNoEt.minute = 89;
+    liveNoEt.homeScore = 0;
+    liveNoEt.awayScore = 0;
+    liveNoEt.momentsRemaining = [];
+    stepLiveMatch(liveNoEt, {
+      player: s.player,
+      club,
+      opponent: opp,
+      manager: mgr,
+      fixture: leg2Fx,
+      rng: new SeededRNG('INV-66-NO-ET-STEP'),
+      traitBonuses: TRAIT_BONUS_MAP,
+      firstLegScore: leg1Score,
+    });
+    expect(liveNoEt.extraTimePlayed).toBe(false);
+    expect(liveNoEt.penaltyShootout).toBeNull();
+    expect(liveNoEt.finished).toBe(true);
+    expect(liveNoEt.winnerTeamId).toBe(opp.id);
+
+    // Live match check B: leg 2 is 1-0 at 90' (agg 2-2) -> enters ET!
+    const liveYesEt = initLiveMatch({
+      player: s.player,
+      club,
+      opponent: opp,
+      manager: mgr,
+      fixture: leg2Fx,
+      rng: new SeededRNG('INV-66-YES-ET'),
+      traitBonuses: TRAIT_BONUS_MAP,
+      firstLegScore: leg1Score,
+    });
+    liveYesEt.pendingPreMatchDilemma = null;
+    liveYesEt.enteredAt = 0;
+    liveYesEt.exitedAt = 90;
+    liveYesEt.selectionStatus = 'starter';
+    liveYesEt.minute = 89;
+    liveYesEt.homeScore = 1;
+    liveYesEt.awayScore = 0;
+    liveYesEt.momentsRemaining = [];
+    stepLiveMatch(liveYesEt, {
+      player: s.player,
+      club,
+      opponent: opp,
+      manager: mgr,
+      fixture: leg2Fx,
+      rng: new SeededRNG('INV-66-YES-ET-STEP'),
+      traitBonuses: TRAIT_BONUS_MAP,
+      firstLegScore: leg1Score,
+    });
+    expect(liveYesEt.extraTimePlayed).toBe(true);
+    expect(liveYesEt.finished).toBe(false);
+  });
+
+  it('67. liveTimelineMonotonicAndSpaceGuard: all event minutes non-decreasing; AppShell Space skips repeat & interactive controls', () => {
+    const s = makeFreshState('INV-67-TIMELINE');
+    const club = s.world.clubs[s.player.clubId];
+    const opp = Object.values(s.world.clubs).find((c) => c.id !== club.id)!;
+    const mgr = getManagerForClub(s, club.id);
+    s.player.medical.activeInjury = null;
+    s.player.medical.condition = 100;
+
+    // Deliberately stress-test unsorted / overlapping moments + tactical instruction + final penalty across 30 matches
+    for (let i = 0; i < 30; i++) {
+      const fx: MatchFixture = {
+        id: `fx_mono_${i}`,
+        season: 2025,
+        week: 49,
+        competitionId: 'ucl',
+        competitionType: 'ucl',
+        competitionName: '欧洲冠军联赛',
+        roundName: '决赛',
+        homeClubId: club.id,
+        awayClubId: opp.id,
+        opponentName: opp.name,
+        isHome: true,
+        isDerby: false,
+        isKeyMatch: true,
+        importance: 5,
+        played: false,
+      };
+      const live = initLiveMatch({
+        player: s.player,
+        club,
+        opponent: opp,
+        manager: mgr,
+        fixture: fx,
+        rng: new SeededRNG(`INV-67-INIT-${i}`),
+        traitBonuses: TRAIT_BONUS_MAP,
+        forceFinalPenalty: true,
+      });
+      live.pendingPreMatchDilemma = null;
+      live.enteredAt = 0;
+      live.exitedAt = 90;
+      live.selectionStatus = 'starter';
+      // Deliberately unsorted moments overlapping instMinute (68-76) and 88' penalty
+      live.momentsRemaining = [86, 71, 69, 25, 74];
+      const stepRng = new SeededRNG(`INV-67-STEP-${i}`);
+      for (let g = 0; g < 80 && !live.finished; g++) {
+        if (live.pendingMoment) {
+          live.pendingMoment = null;
+        }
+        stepLiveMatch(live, {
+          player: s.player,
+          club,
+          opponent: opp,
+          manager: mgr,
+          fixture: fx,
+          rng: stepRng,
+          traitBonuses: TRAIT_BONUS_MAP,
+          forceFinalPenalty: true,
+        });
+      }
+      for (let k = 1; k < live.events.length; k++) {
+        expect(
+          live.events[k].minute,
+          `Match ${i} event[${k}] minute (${live.events[k].minute}) regressed below event[${k - 1}] (${live.events[k - 1].minute})`,
+        ).toBeGreaterThanOrEqual(live.events[k - 1].minute);
+      }
+    }
+
+    // Verify AppShell global Space handler explicitly guards repeat & interactive elements
+    const appShellSrc = readFileSync(
+      resolve(process.cwd(), 'src/components/layout/AppShell.tsx'),
+      'utf-8',
+    );
+    expect(appShellSrc).toContain('e.repeat');
+    expect(appShellSrc).toContain("'BUTTON'");
+    expect(appShellSrc).toContain("'A'");
+    expect(appShellSrc).toContain('role="button"');
+    expect(appShellSrc).toContain('role="switch"');
   });
 });

@@ -11,6 +11,7 @@ import type {
   InternationalKnockoutMatch,
   InternationalTournamentState,
   InternationalTournamentType,
+  MatchCompetitionType,
   MatchFixture,
   MatchResult,
   PlayerState,
@@ -18,6 +19,11 @@ import type {
 import { clamp } from './constants';
 import { SeededRNG } from './prng';
 import { COUNTRIES, COUNTRIES_MAP } from '../data/countries';
+import {
+  consumeSuspensionForMatch,
+  isSuspendedForCompetition,
+  recordMatchDiscipline,
+} from './discipline';
 
 // ============================================================================
 // Calibrated Probability Constants (Codex #55 — 50,000 WC Simulations)
@@ -797,83 +803,143 @@ export function finishInternationalTournamentFast(
   }
 
   const playerCode = player.nationality;
-  const playerBoost = tournament.calledUp ? computePlayerNationalBoost(player) : 0;
-  const boostMap: Partial<Record<string, number>> =
-    tournament.calledUp && playerBoost > 0 ? { [playerCode]: playerBoost } : {};
+  const compType: MatchCompetitionType =
+    tournament.type === 'world_cup' ? 'world_cup' : 'continental_cup';
+  const basePlayerBoost = tournament.calledUp ? computePlayerNationalBoost(player) : 0;
 
   let safety = 0;
   while (!tournament.completed && tournament.currentStage !== 'completed' && safety < 5) {
     safety += 1;
 
+    let roundPlayerBoost = basePlayerBoost;
+
     // Fast-simulate player's own unplayed match first to capture goals/assists (excluding pens!)
     if (tournament.calledUp && !tournament.playerEliminated) {
       const playerMatch = findUnplayedPlayerMatchInCurrentStage(tournament, playerCode);
       if (playerMatch) {
+        // Strictly enforce & consume international suspensions per knockout match (#63)
+        const suspended = isSuspendedForCompetition(player, compType);
+        if (suspended) {
+          consumeSuspensionForMatch(player, compType);
+          roundPlayerBoost = 0;
+        }
+        const matchBoostMap: Partial<Record<string, number>> =
+          !suspended && roundPlayerBoost > 0 ? { [playerCode]: roundPlayerBoost } : {};
+
         const sim = simulateNationalMatchScore(
           playerMatch.homeCountryCode,
           playerMatch.awayCountryCode,
-          boostMap,
+          matchBoostMap,
           rng,
         );
-        const playerIsHome = playerMatch.homeCountryCode === playerCode;
-        const teamScore = playerIsHome ? sim.homeScore : sim.awayScore;
-        const posGoalShare =
-          player.position === 'ST'
-            ? 0.38
-            : player.position === 'LW' || player.position === 'RW' || player.position === 'CAM'
-              ? 0.24
+
+        if (suspended) {
+          const suspendedResult: MatchResult = {
+            homeGoals: sim.homeScore,
+            awayGoals: sim.awayScore,
+            extraTime: sim.extraTime,
+            penaltyShootout: sim.penaltyShootout,
+            winnerTeamId: sim.winnerCountryCode,
+            manOfTheMatch: false,
+            summaryLine: `${playerMatch.roundName} ${sim.homeScore}-${sim.awayScore}（停赛缺席）`,
+            playerStats: {
+              minutes: 0,
+              started: false,
+              rating: 6.0,
+              goals: 0,
+              assists: 0,
+              xg: 0,
+              xa: 0,
+              keyPasses: 0,
+              dribbles: 0,
+              tackles: 0,
+              saves: 0,
+              yellowCards: 0,
+              redCard: false,
+              fatigueCost: 0,
+              playedWithInjection: false,
+            },
+          };
+          settleInternationalPlayerMatch(
+            tournament,
+            playerMatch.id,
+            suspendedResult,
+            rng,
+            playerCode,
+          );
+        } else {
+          const playerIsHome = playerMatch.homeCountryCode === playerCode;
+          const teamScore = playerIsHome ? sim.homeScore : sim.awayScore;
+          const posGoalShare =
+            player.position === 'ST'
+              ? 0.38
+              : player.position === 'LW' || player.position === 'RW' || player.position === 'CAM'
+                ? 0.24
+                : player.position === 'GK'
+                  ? 0
+                  : 0.08;
+          const posAssistShare =
+            player.position === 'CAM' || player.position === 'LW' || player.position === 'RW'
+              ? 0.22
               : player.position === 'GK'
                 ? 0
-                : 0.08;
-        const posAssistShare =
-          player.position === 'CAM' || player.position === 'LW' || player.position === 'RW'
-            ? 0.22
-            : player.position === 'GK'
-              ? 0
-              : 0.10;
-        const ovrMult = clamp(player.ovr / 80, 0.7, 1.35);
+                : 0.10;
+          const ovrMult = clamp(player.ovr / 80, 0.7, 1.35);
 
-        let goals = 0;
-        let assists = 0;
-        if (teamScore > 0) {
-          goals = samplePoisson(teamScore * posGoalShare * ovrMult, rng);
-          if (goals > teamScore) goals = teamScore;
-          assists = samplePoisson(Math.max(0, teamScore - goals) * posAssistShare * ovrMult, rng);
-          if (goals + assists > teamScore) assists = Math.max(0, teamScore - goals);
+          let goals = 0;
+          let assists = 0;
+          if (teamScore > 0) {
+            goals = samplePoisson(teamScore * posGoalShare * ovrMult, rng);
+            if (goals > teamScore) goals = teamScore;
+            assists = samplePoisson(Math.max(0, teamScore - goals) * posAssistShare * ovrMult, rng);
+            if (goals + assists > teamScore) assists = Math.max(0, teamScore - goals);
+          }
+
+          const yellowCards = rng.chance(0.14) ? 1 : 0;
+          const redCard = false;
+
+          const fastResult: MatchResult = {
+            homeGoals: sim.homeScore,
+            awayGoals: sim.awayScore,
+            extraTime: sim.extraTime,
+            penaltyShootout: sim.penaltyShootout,
+            winnerTeamId: sim.winnerCountryCode,
+            manOfTheMatch: goals >= 2,
+            summaryLine: `${playerMatch.roundName} ${sim.homeScore}-${sim.awayScore}`,
+            playerStats: {
+              minutes: sim.extraTime ? 120 : 90,
+              started: true,
+              rating: clamp(6.6 + goals * 0.8 + assists * 0.45, 5.5, 9.8),
+              goals,
+              assists,
+              xg: goals * 0.7,
+              xa: assists * 0.6,
+              keyPasses: assists + (rng.chance(0.45) ? 1 : 0),
+              dribbles: player.position === 'GK' ? 0 : rng.int(1, 4),
+              tackles: player.position === 'GK' ? 0 : rng.int(0, 3),
+              saves: player.position === 'GK' ? rng.int(2, 6) : 0,
+              yellowCards,
+              redCard,
+              fatigueCost: sim.extraTime ? 20 : 14,
+              playedWithInjection: false,
+            },
+          };
+
+          if (yellowCards > 0 || redCard) {
+            recordMatchDiscipline(
+              player,
+              compType,
+              { yellowCards, redCard },
+              `${tournament.name} ${playerMatch.roundName}`,
+            );
+          }
+
+          settleInternationalPlayerMatch(tournament, playerMatch.id, fastResult, rng, playerCode);
         }
-
-        const fastResult: MatchResult = {
-          homeGoals: sim.homeScore,
-          awayGoals: sim.awayScore,
-          extraTime: sim.extraTime,
-          penaltyShootout: sim.penaltyShootout,
-          winnerTeamId: sim.winnerCountryCode,
-          manOfTheMatch: goals >= 2,
-          summaryLine: `${playerMatch.roundName} ${sim.homeScore}-${sim.awayScore}`,
-          playerStats: {
-            minutes: sim.extraTime ? 120 : 90,
-            started: true,
-            rating: clamp(6.6 + goals * 0.8 + assists * 0.45, 5.5, 9.8),
-            goals,
-            assists,
-            xg: goals * 0.7,
-            xa: assists * 0.6,
-            keyPasses: assists + (rng.chance(0.45) ? 1 : 0),
-            dribbles: player.position === 'GK' ? 0 : rng.int(1, 4),
-            tackles: player.position === 'GK' ? 0 : rng.int(0, 3),
-            saves: player.position === 'GK' ? rng.int(2, 6) : 0,
-            yellowCards: rng.chance(0.14) ? 1 : 0,
-            redCard: false,
-            fatigueCost: sim.extraTime ? 20 : 14,
-            playedWithInjection: false,
-          },
-        };
-
-        settleInternationalPlayerMatch(tournament, playerMatch.id, fastResult, rng, playerCode);
       }
     }
 
-    advanceInternationalTournamentRound(tournament, playerCode, playerBoost, rng);
+    advanceInternationalTournamentRound(tournament, playerCode, roundPlayerBoost, rng);
   }
 
   return tournament;

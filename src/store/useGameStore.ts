@@ -291,6 +291,10 @@ function clearAutoSaveTimer(): void {
 function scheduleAutoSave(stateToSave: GameState | null): void {
   if (!stateToSave) return;
   const targetSaveId = stateToSave.saveId;
+  const currentGame = useGameStore.getState().game;
+  if (!stateToSave.player.retired && currentGame?.saveId === targetSaveId && currentGame.player.retired) {
+    return;
+  }
   const snap = stagePendingSave(stateToSave);
   useGameStore.setState((draft) => {
     if (draft.game?.saveId === targetSaveId) {
@@ -667,12 +671,36 @@ export const useGameStore = create<GameStoreState>()(
           const canExit = await get().guardCareerExit();
           if (!canExit) return false;
         }
+        const expectedGameRef = get().game;
+        const expectedSaveId = expectedGameRef?.saveId ?? null;
+        const expectedRev = get().pendingSaveRevision;
+        const expectedTargetRev = getPersistenceSnapshot(saveId).pendingRevision;
+
         const loaded = await loadGameSlot(saveId);
         if (!loaded) {
           get().pushToast('未找到指定存档。', 'danger');
           return false;
         }
+
+        // Final async concurrency check before replacing active game (#68)
+        const nowGame = get().game;
+        const nowRev = get().pendingSaveRevision;
         const snap = getPersistenceSnapshot(loaded.saveId);
+        if (
+          nowGame !== expectedGameRef ||
+          (nowGame?.saveId ?? null) !== expectedSaveId ||
+          nowRev !== expectedRev ||
+          snap.pendingRevision !== expectedTargetRev
+        ) {
+          set((s) => {
+            s.toasts = [
+              ...s.toasts.slice(-4),
+              makeToast('读档期间检测到并发状态修改，已取消切换以防覆盖最新进度。', 'warning'),
+            ];
+          });
+          return false;
+        }
+
         set((s) => {
           s.game = loaded;
           s.creationDraft = null;
@@ -733,8 +761,11 @@ export const useGameStore = create<GameStoreState>()(
               return { ok: false, message: '当前生涯尚未安全保存，已取消导入切换。' };
             }
           }
+          const expectedGameRef = get().game;
+          const expectedSaveId = expectedGameRef?.saveId ?? null;
+          const expectedRev = get().pendingSaveRevision;
+
           const receipt = await enqueueSave(parsed);
-          const snap = getPersistenceSnapshot(parsed.saveId);
           if (receipt.kind === 'failed') {
             set((s) => {
               s.lastSaveError = receipt.error;
@@ -746,6 +777,24 @@ export const useGameStore = create<GameStoreState>()(
             return { ok: false, message: receipt.error };
           }
           const slots = await listSaveSlots().catch(() => get().saveSlots);
+          const latestTargetSnap = getPersistenceSnapshot(parsed.saveId);
+          const nowGame = get().game;
+          const nowRev = get().pendingSaveRevision;
+          // Final async concurrency check before replacing active game (#68)
+          if (
+            nowGame !== expectedGameRef ||
+            (nowGame?.saveId ?? null) !== expectedSaveId ||
+            nowRev !== expectedRev ||
+            latestTargetSnap.pendingRevision !== receipt.revision
+          ) {
+            const msg = '导入期间检测到并发状态修改，已取消切换以防覆盖最新进度。';
+            set((s) => {
+              s.saveSlots = slots;
+              s.toasts = [...s.toasts.slice(-4), makeToast(msg, 'warning')];
+            });
+            return { ok: false, message: msg };
+          }
+
           const persistent = isStoragePersistentNow(get().storagePersistent);
           const isMemoryOnlyWarning = receipt.kind === 'memory' && !persistent;
           set((s) => {
@@ -753,9 +802,9 @@ export const useGameStore = create<GameStoreState>()(
             s.saveSlots = slots;
             s.creationDraft = null;
             s.activeTab = parsed.activeLiveMatch ? 'match' : 'hub';
-            s.pendingSaveRevision = snap.pendingRevision;
-            s.persistedSaveRevision = snap.persistedRevision;
-            s.lastSuccessfulSaveAt = snap.lastPersistentSaveAt;
+            s.pendingSaveRevision = latestTargetSnap.pendingRevision;
+            s.persistedSaveRevision = latestTargetSnap.persistedRevision;
+            s.lastSuccessfulSaveAt = latestTargetSnap.lastPersistentSaveAt;
             s.storagePersistent = receipt.kind === 'persistent' ? true : persistent;
             s.lastSaveError = isMemoryOnlyWarning ? NON_PERSISTENT_STORAGE_MSG : null;
             s.toasts = [
@@ -891,8 +940,10 @@ export const useGameStore = create<GameStoreState>()(
         const draft = createInitialCreationDraft(mode, startYear, seed);
         set((s) => {
           s.creationDraft = draft;
-          s.game = null;
-          s.lastHallOfFameEntry = null;
+          // Preserve active game until guardCareerExit() succeeds in confirmCreateCareer / returnToTitle (#68)
+          if (!s.game) {
+            s.lastHallOfFameEntry = null;
+          }
         });
       },
 
@@ -944,7 +995,6 @@ export const useGameStore = create<GameStoreState>()(
       selectQuickCandidate: (draft) => {
         set((s) => {
           s.creationDraft = draft;
-          s.game = null;
         });
       },
 
@@ -999,7 +1049,7 @@ export const useGameStore = create<GameStoreState>()(
       // ---- Time Progression & Auto-Stop ----
       advanceWeek: () => {
         const cur = get().game;
-        if (!cur) return;
+        if (!cur || cur.player.retired) return;
         const res = advanceOneWeek(cur);
         const autoTab = applyAutoTabOnStop(res.state, res.stopReason);
         set((s) => {
@@ -1017,7 +1067,7 @@ export const useGameStore = create<GameStoreState>()(
 
       smartAdvanceWeeks: (maxWeeks = 16) => {
         const cur = get().game;
-        if (!cur) return;
+        if (!cur || cur.player.retired) return;
         const res = smartAdvance(cur, maxWeeks);
         const autoTab = applyAutoTabOnStop(res.state, res.stopReason);
         set((s) => {
@@ -1337,12 +1387,28 @@ export const useGameStore = create<GameStoreState>()(
       retireCareer: async (reason) => {
         const cur = get().game;
         if (!cur) return null;
-        await flushStagedSaveIfAny(cur.saveId);
-        const latest = get().game;
-        if (!latest) return null;
-        const res = retirePlayerCareer(latest, reason);
-        const receipt = await enqueueRetirement(res.state, res.hallOfFameEntry);
-        const snap = getPersistenceSnapshot(res.state.saveId);
+        if (cur.player.retired) {
+          return get().lastHallOfFameEntry ?? retirePlayerCareer(cur, reason).hallOfFameEntry;
+        }
+
+        // 0ms synchronous lock: cancel any pending autosave timer and commit retired state BEFORE any await (#62)
+        if (saveTimer && (!scheduledSaveId || scheduledSaveId === cur.saveId)) {
+          clearAutoSaveTimer();
+        }
+        const res = retirePlayerCareer(cur, reason);
+        const targetSaveId = res.state.saveId;
+        const retirementTask = enqueueRetirement(res.state, res.hallOfFameEntry);
+        const queuedSnap = getPersistenceSnapshot(targetSaveId);
+
+        set((s) => {
+          s.game = res.state;
+          s.lastHallOfFameEntry = res.hallOfFameEntry;
+          s.activeTab = 'archive';
+          s.pendingSaveRevision = Math.max(s.pendingSaveRevision, queuedSnap.pendingRevision);
+        });
+
+        const receipt = await retirementTask;
+        const snap = getPersistenceSnapshot(targetSaveId);
         const [slots, hof] = await Promise.all([
           listSaveSlots().catch(() => get().saveSlots),
           listHallOfFame().catch(() => get().hallOfFame),
@@ -1350,22 +1416,24 @@ export const useGameStore = create<GameStoreState>()(
         const persistent = isStoragePersistentNow(get().storagePersistent);
         const isMemoryOnlyWarning = receipt.kind === 'memory' && !persistent;
         set((s) => {
-          s.game = res.state;
           s.saveSlots = slots;
           s.hallOfFame = hof;
-          s.lastHallOfFameEntry = res.hallOfFameEntry;
-          s.activeTab = 'archive';
-          s.pendingSaveRevision = snap.pendingRevision;
-          // Strictly NEVER advance persistedSaveRevision or lastSuccessfulSaveAt on memory fallback!
-          s.persistedSaveRevision = snap.persistedRevision;
-          s.lastSuccessfulSaveAt = snap.lastPersistentSaveAt;
-          s.storagePersistent = receipt.kind === 'persistent' ? true : persistent;
-          s.lastSaveError =
-            receipt.kind === 'failed'
-              ? receipt.error
-              : isMemoryOnlyWarning
-                ? NON_PERSISTENT_STORAGE_MSG
-                : null;
+          if (s.game?.saveId === targetSaveId) {
+            s.game = res.state;
+            s.lastHallOfFameEntry = res.hallOfFameEntry;
+            s.activeTab = 'archive';
+            s.pendingSaveRevision = Math.max(s.pendingSaveRevision, snap.pendingRevision);
+            // Strictly NEVER advance persistedSaveRevision or lastSuccessfulSaveAt on memory fallback!
+            s.persistedSaveRevision = snap.persistedRevision;
+            s.lastSuccessfulSaveAt = snap.lastPersistentSaveAt;
+            s.storagePersistent = receipt.kind === 'persistent' ? true : persistent;
+            s.lastSaveError =
+              receipt.kind === 'failed'
+                ? receipt.error
+                : isMemoryOnlyWarning
+                  ? NON_PERSISTENT_STORAGE_MSG
+                  : null;
+          }
           s.toasts = [
             ...s.toasts.slice(-4),
             receipt.kind === 'failed'

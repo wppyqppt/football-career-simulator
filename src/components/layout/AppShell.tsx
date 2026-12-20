@@ -158,8 +158,21 @@ export const AppShell: React.FC = () => {
       const curGame = store.game;
       if (!curGame) return;
 
-      // Space: smart advance only when zero blocking modals / live match / retired
+      // Space: smart advance only when zero blocking modals / live match / retired / interactive focus
       if (e.code === 'Space' || e.key === ' ') {
+        if (e.repeat) return;
+        const activeEl =
+          typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+        const focusCandidates = [target, activeEl].filter(Boolean) as HTMLElement[];
+        const onInteractive = focusCandidates.some((el) => {
+          const elTag = el.tagName;
+          if (elTag === 'BUTTON' || elTag === 'A') return true;
+          const role = el.getAttribute?.('role');
+          if (role === 'button' || role === 'switch') return true;
+          return Boolean(el.closest?.('button, a, [role="button"], [role="switch"]'));
+        });
+        if (onInteractive) return;
+
         const blocked =
           curGame.activeLiveMatch !== null ||
           Boolean(curGame.pendingLoanBuyout) ||

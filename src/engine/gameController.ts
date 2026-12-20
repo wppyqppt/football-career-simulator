@@ -85,9 +85,11 @@ import {
   buildMatchResultFromLiveState,
   finishLiveMatchImmediately,
   initLiveMatch,
+  isTrueSingleLegFinal,
   resolveKeyMomentChoice,
   simulateFastMatch,
   stepLiveMatch,
+  type FirstLegScore,
   type MatchTraitBonusMap,
 } from './matchEngine';
 import {
@@ -681,13 +683,32 @@ function advancePendingInternationalTournament(
   return 'completed';
 }
 
-function isFinalRoundName(roundName: string): boolean {
-  return (
-    roundName.includes('决赛') &&
-    !roundName.includes('半决赛') &&
-    !roundName.includes('1/4') &&
-    !roundName.includes('四分之一')
-  );
+function resolveFirstLegScoreForFixture(
+  state: GameState,
+  fixture: MatchFixture,
+): FirstLegScore | null {
+  if (fixture.firstLegScore) return fixture.firstLegScore;
+  const ct = fixture.competitionType;
+  if (
+    ct !== 'ucl' &&
+    ct !== 'uel' &&
+    ct !== 'uecl' &&
+    ct !== 'libertadores' &&
+    ct !== 'afc_cl'
+  ) {
+    return null;
+  }
+  const comp = state.world.continental?.[ct];
+  const cf = comp?.fixtures?.find((f) => f.id === fixture.id);
+  if (!cf || cf.leg !== 2 || !cf.tieId) return null;
+  const leg1 = comp?.fixtures?.find((f) => f.tieId === cf.tieId && f.leg === 1 && f.played);
+  if (!leg1 || leg1.homeScore === undefined || leg1.awayScore === undefined) return null;
+  return {
+    homeClubId: leg1.homeClubId,
+    awayClubId: leg1.awayClubId,
+    homeGoals: leg1.homeScore,
+    awayGoals: leg1.awayScore,
+  };
 }
 
 function getKeyMatchBudgetMax(preset: PacingPreset): number {
@@ -734,7 +755,7 @@ function isTitleOrRelegationDecider(state: GameState, clubId: string): boolean {
 function isMandatorySTierKeyMatch(state: GameState, fixture: MatchFixture): boolean {
   const { player } = state;
   // 1. Finals (domestic cup / continental / national)
-  if (isFinalRoundName(fixture.roundName)) return true;
+  if (isTrueSingleLegFinal(fixture)) return true;
 
   // 2. European / continental semifinals or 2nd-leg knockouts
   const isContinental =
@@ -1195,7 +1216,7 @@ export function settleFixture(
         });
       }
     }
-    const isFinalIntl = isFinalRoundName(fixture.roundName);
+    const isFinalIntl = isTrueSingleLegFinal(fixture);
     const intlWinnerCode = result.winnerTeamId;
     const playerCountryWon =
       intlWinnerCode === player.nationality ||
@@ -1276,6 +1297,7 @@ export function settleFixture(
     result.homeGoals,
     result.awayGoals,
     rng,
+    result.winnerTeamId,
   );
 
   // 2. Ensure week context and record fixture completion & ACWR match load
@@ -1507,7 +1529,7 @@ export function settleFixture(
   }
 
   // 7. Cup / Continental Final instant victory fact, milestone & news (unified eligibility!)
-  const isFinalMatch = isFinalRoundName(fixture.roundName);
+  const isFinalMatch = isTrueSingleLegFinal(fixture);
   if (
     isFinalMatch &&
     worldSettle.winnerClubId === club.id &&
@@ -2611,6 +2633,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
       consumeSuspensionForMatch(player, nextKeyMatch.competitionType);
       const opp = getOpponentClub(state, nextKeyMatch);
       const mgr = getOrCreateClubManager(state, club, rng);
+      const firstLegScore = resolveFirstLegScoreForFixture(state, nextKeyMatch);
       const fast = simulateFastMatch({
         player,
         club,
@@ -2622,6 +2645,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
         rolePreferredStyles: role?.preferredStyles,
         forcedMinutes: 0,
         forcedStarted: false,
+        firstLegScore,
       });
       const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
         decision: 'normal',
@@ -2638,6 +2662,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
       if (!hasHardInjury) {
         const opp = getOpponentClub(state, nextKeyMatch);
         const mgr = getOrCreateClubManager(state, club, rng);
+        const firstLegScore = resolveFirstLegScoreForFixture(state, nextKeyMatch);
         const live = initLiveMatch({
           player,
           club,
@@ -2647,6 +2672,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
           rng,
           traitBonuses: TRAIT_BONUS_MAP,
           rolePreferredStyles: role?.preferredStyles,
+          firstLegScore,
         });
 
         const isUnavailableForLive =
@@ -2669,6 +2695,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
             rolePreferredStyles: role?.preferredStyles,
             forcedMinutes: 0,
             forcedStarted: false,
+            firstLegScore,
           });
           const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
             decision: live.selectionStatus === 'injured_out' ? 'rest' : 'normal',
@@ -2685,7 +2712,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
           );
           messages.push(...settled.messages);
 
-          const isFinal = isFinalRoundName(nextKeyMatch.roundName);
+          const isFinal = isTrueSingleLegFinal(nextKeyMatch);
           if (isFinal) {
             pushNewsArticles(state, [
               {
@@ -2739,6 +2766,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
       rolePreferredStyles: role?.preferredStyles,
       forcedMinutes: forceZero ? 0 : undefined,
       forcedStarted: forceZero ? false : undefined,
+      firstLegScore: resolveFirstLegScoreForFixture(state, fixture),
     });
     const settled = settleFixture(state, fixture.id, result, rng, {
       wasSuspended: isSusp,
@@ -3105,6 +3133,7 @@ export function advanceLiveMatchTick(inputState: GameState): GameState {
     rng,
     traitBonuses: TRAIT_BONUS_MAP,
     rolePreferredStyles: role?.preferredStyles,
+    firstLegScore: resolveFirstLegScoreForFixture(state, live.fixture),
   });
 
   state.prngState = rng.getState();
@@ -3160,6 +3189,7 @@ export function skipRestOfLiveMatch(inputState: GameState): {
       rng,
       traitBonuses: TRAIT_BONUS_MAP,
       rolePreferredStyles: role?.preferredStyles,
+      firstLegScore: resolveFirstLegScoreForFixture(state, live.fixture),
     },
     autoPlayStyle,
   );

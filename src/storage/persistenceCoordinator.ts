@@ -156,6 +156,7 @@ export function createPersistenceCoordinator(
   customDeps?: Partial<PersistenceDeps>,
 ): PersistenceCoordinator {
   const slots = new Map<string, SlotPersistenceState>();
+  const retiredSlots = new Set<string>();
 
   const getDeps = (): PersistenceDeps => ({
     saveGameSlot: customDeps?.saveGameSlot ?? ((state) => saveDb.saveGameSlot(state)),
@@ -220,6 +221,19 @@ export function createPersistenceCoordinator(
             ? slot.pendingRetirementHof
             : null);
 
+        // Strictly refuse non-retired normal snapshot overwrite on a retired slot (#62)
+        if (!retirementHof && retiredSlots.has(slot.saveId) && !stateSnapshot.player.retired) {
+          return {
+            kind: 'failed',
+            error: '存档已进入退役锁定，已拒绝未退役快照覆写',
+            revision: slot.pendingRevision,
+          };
+        }
+
+        if (stateSnapshot.player.retired) {
+          retiredSlots.add(slot.saveId);
+        }
+
         let raw: SaveReceipt;
         try {
           if (retirementHof) {
@@ -256,6 +270,13 @@ export function createPersistenceCoordinator(
 
   const stagePendingSave = (state: GameState): PersistenceSnapshot => {
     const slot = getOrCreateSlot(state.saveId);
+    // Strictly refuse staging a non-retired snapshot for a slot already marked retired (#62)
+    if (retiredSlots.has(state.saveId) && !state.player.retired) {
+      return toSnapshot(slot);
+    }
+    if (state.player.retired) {
+      retiredSlots.add(state.saveId);
+    }
     const cloned = deepClone(state);
     slot.pendingRevision += 1;
     slot.latestState = cloned;
@@ -271,11 +292,26 @@ export function createPersistenceCoordinator(
     if (!slot || !slot.staged) return null;
     const { revision, state } = slot.staged;
     slot.staged = null;
+    // Discard any staged non-retired snapshot if the slot retired before commit (#62)
+    if (retiredSlots.has(saveId) && !state.player.retired) {
+      return null;
+    }
     return scheduleOnChain(slot, revision, state);
   };
 
   const enqueueSave = (state: GameState): Promise<SaveReceipt> => {
     const slot = getOrCreateSlot(state.saveId);
+    // Strictly refuse overwriting a retired slot with a non-retired snapshot (#62)
+    if (retiredSlots.has(state.saveId) && !state.player.retired) {
+      return Promise.resolve({
+        kind: 'failed',
+        error: '存档已进入退役锁定，已拒绝未退役快照覆写',
+        revision: slot.pendingRevision,
+      });
+    }
+    if (state.player.retired) {
+      retiredSlots.add(state.saveId);
+    }
     const cloned = deepClone(state);
     slot.staged = null;
     slot.pendingRevision += 1;
@@ -288,6 +324,7 @@ export function createPersistenceCoordinator(
     hofEntry: HallOfFameEntry,
   ): Promise<SaveReceipt> => {
     const slot = getOrCreateSlot(state.saveId);
+    retiredSlots.add(state.saveId);
     const clonedState = deepClone(state);
     const clonedHof = deepClone(hofEntry);
     slot.staged = null;
@@ -473,10 +510,12 @@ export function createPersistenceCoordinator(
 
   const clearSlot = (saveId: string): void => {
     slots.delete(saveId);
+    retiredSlots.delete(saveId);
   };
 
   const resetAll = (): void => {
     slots.clear();
+    retiredSlots.clear();
   };
 
   return {

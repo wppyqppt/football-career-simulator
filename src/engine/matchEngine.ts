@@ -64,6 +64,13 @@ export interface PlayerSelectionDecision {
   reason: string;
 }
 
+export interface FirstLegScore {
+  homeClubId: string;
+  awayClubId: string;
+  homeGoals: number;
+  awayGoals: number;
+}
+
 export interface FastMatchParams {
   player: PlayerState;
   club: ClubData;
@@ -78,6 +85,7 @@ export interface FastMatchParams {
   playedWithInjection?: boolean;
   forcedMinutes?: number;
   forcedStarted?: boolean;
+  firstLegScore?: FirstLegScore | null;
 }
 
 export interface LiveMatchParams {
@@ -92,6 +100,7 @@ export interface LiveMatchParams {
   opponentManager?: ManagerEntity | null;
   opponentTacticalProfile?: OpponentTacticalProfile;
   forceFinalPenalty?: boolean;
+  firstLegScore?: FirstLegScore | null;
 }
 
 export interface TacticalCounterModifiers {
@@ -312,7 +321,73 @@ function simpleDeterministicHash(str: string): number {
   return h >>> 0;
 }
 
-function isKnockoutFixture(fixture: MatchFixture): boolean {
+export function isFirstLegFixture(
+  fixture: Pick<MatchFixture, 'roundName' | 'tieLeg'>,
+): boolean {
+  if (fixture.tieLeg === 1) return true;
+  return /首回合|Leg\s*1|First\s*Leg/i.test(fixture.roundName ?? '');
+}
+
+export function isSecondLegFixture(
+  fixture: Pick<MatchFixture, 'roundName' | 'tieLeg'>,
+): boolean {
+  if (fixture.tieLeg === 2) return true;
+  return /次回合|Leg\s*2|Second\s*Leg/i.test(fixture.roundName ?? '');
+}
+
+/**
+ * Strictly returns true ONLY for an actual single-leg Final match.
+ * Excludes QF, SF, 1/4, 1/2, two-legged ties, group/swiss/playoff rounds, and league matchdays (#64).
+ */
+export function isTrueSingleLegFinal(
+  fixture: Pick<MatchFixture, 'roundName' | 'competitionType'>,
+): boolean {
+  const round = (fixture.roundName ?? '').trim();
+  if (!round) return false;
+  if (
+    /四分之一|半决赛|1\/4|1\/2|\bQF\b|\bSF\b|Quarter|Semi|八强|四强|十六强|首回合|次回合|First\s*Leg|Second\s*Leg|Leg\s*1|Leg\s*2|小组|瑞士|附加赛|Playoff|第\d+轮|联赛阶段/i.test(
+      round,
+    )
+  ) {
+    return false;
+  }
+  return /决赛|Final/i.test(round);
+}
+
+/**
+ * Computes two-legged aggregate goals mapped onto the current 2nd-leg fixture's
+ * (homeClubId, awayClubId). Returns null if no valid 1st-leg score is available.
+ */
+export function computeAggregateScoreForFixture(
+  fixture: Pick<MatchFixture, 'homeClubId' | 'awayClubId' | 'firstLegScore'>,
+  currentHomeGoals: number,
+  currentAwayGoals: number,
+  firstLegOverride?: FirstLegScore | null,
+): { aggHome: number; aggAway: number } | null {
+  const leg1 = firstLegOverride ?? fixture.firstLegScore;
+  if (!leg1) return null;
+  if (leg1.homeClubId === fixture.homeClubId && leg1.awayClubId === fixture.awayClubId) {
+    return {
+      aggHome: currentHomeGoals + leg1.homeGoals,
+      aggAway: currentAwayGoals + leg1.awayGoals,
+    };
+  }
+  if (leg1.homeClubId === fixture.awayClubId && leg1.awayClubId === fixture.homeClubId) {
+    return {
+      aggHome: currentHomeGoals + leg1.awayGoals,
+      aggAway: currentAwayGoals + leg1.homeGoals,
+    };
+  }
+  return null;
+}
+
+export function isKnockoutFixture(
+  fixture: Pick<MatchFixture, 'roundName' | 'competitionType' | 'matchContext' | 'tieLeg'>,
+): boolean {
+  // Two-legged first legs strictly NEVER allow extra time or penalties (#65)
+  if (isFirstLegFixture(fixture)) {
+    return false;
+  }
   if (
     fixture.matchContext?.scope === 'international' ||
     fixture.competitionType === 'world_cup' ||
@@ -328,19 +403,46 @@ function isKnockoutFixture(fixture: MatchFixture): boolean {
     fixture.competitionType === 'libertadores' ||
     fixture.competitionType === 'afc_cl'
   ) {
-    return /决赛|Final/i.test(fixture.roundName);
+    return isTrueSingleLegFinal(fixture) || isSecondLegFixture(fixture);
   }
   return false;
 }
 
+export function allowsExtraTimeAtFullTime(
+  fixture: Pick<
+    MatchFixture,
+    'roundName' | 'competitionType' | 'matchContext' | 'tieLeg' | 'homeClubId' | 'awayClubId' | 'firstLegScore'
+  >,
+  currentHomeGoals: number,
+  currentAwayGoals: number,
+  firstLegOverride?: FirstLegScore | null,
+): boolean {
+  if (isFirstLegFixture(fixture)) return false;
+  if (!isKnockoutFixture(fixture)) return false;
+  if (isSecondLegFixture(fixture)) {
+    const agg = computeAggregateScoreForFixture(
+      fixture,
+      currentHomeGoals,
+      currentAwayGoals,
+      firstLegOverride,
+    );
+    // Only go to extra time on the 2nd leg when the two-legged AGGREGATE score is level (#66)
+    return agg !== null && agg.aggHome === agg.aggAway;
+  }
+  return currentHomeGoals === currentAwayGoals;
+}
+
 function isMajorFinalFixture(fixture: MatchFixture): boolean {
   if (fixture.importance < 5) return false;
-  return (
-    fixture.competitionType === 'world_cup' ||
-    fixture.competitionType === 'continental_cup' ||
-    fixture.matchContext?.scope === 'international' ||
-    /决赛|Final/i.test(fixture.roundName)
-  );
+  return isTrueSingleLegFinal(fixture);
+}
+
+function getLastEventMinute(liveState: LiveMatchState): number {
+  let maxMin = liveState.minute;
+  for (const ev of liveState.events) {
+    if (ev.minute > maxMin) maxMin = ev.minute;
+  }
+  return maxMin;
 }
 
 function recordLiveMemory(
@@ -915,12 +1017,15 @@ export function simulateFastMatch(params: FastMatchParams): MatchResult {
   let playerTeamGoals = clamp(samplePoisson(playerTeamLambda, rng), 0, 7);
   let oppTeamGoals = clamp(samplePoisson(oppTeamLambda, rng), 0, 7);
 
-  // Knockout extra-time & shootout handling for fast simulation
+  // Knockout extra-time & shootout handling for fast simulation (#65, #66)
+  const firstLeg = params.firstLegScore ?? fixture.firstLegScore ?? null;
+  const homeGoals90 = fixture.isHome ? playerTeamGoals : oppTeamGoals;
+  const awayGoals90 = fixture.isHome ? oppTeamGoals : playerTeamGoals;
   let extraTime = false;
   let penaltyShootout: { homePen: number; awayPen: number } | undefined;
   let winnerTeamId: string | undefined;
-  const knockout = isKnockoutFixture(fixture);
-  if (knockout && playerTeamGoals === oppTeamGoals) {
+  const canExtraTime = allowsExtraTimeAtFullTime(fixture, homeGoals90, awayGoals90, firstLeg);
+  if (canExtraTime) {
     extraTime = true;
     const etPlayerGoals = samplePoisson(playerTeamLambda * 0.33, rng);
     const etOppGoals = samplePoisson(oppTeamLambda * 0.33, rng);
@@ -934,7 +1039,23 @@ export function simulateFastMatch(params: FastMatchParams): MatchResult {
   const homeGoals = fixture.isHome ? playerTeamGoals : oppTeamGoals;
   const awayGoals = fixture.isHome ? oppTeamGoals : playerTeamGoals;
 
-  if (knockout) {
+  if (isFirstLegFixture(fixture)) {
+    // First leg strictly ends at 90' without extra time, shootout, or tie winner
+    winnerTeamId = undefined;
+  } else if (isSecondLegFixture(fixture)) {
+    const agg = computeAggregateScoreForFixture(fixture, homeGoals, awayGoals, firstLeg);
+    if (agg) {
+      if (agg.aggHome === agg.aggAway) {
+        penaltyShootout = simulatePenaltyShootout(rng);
+        winnerTeamId =
+          penaltyShootout.homePen > penaltyShootout.awayPen
+            ? fixture.homeClubId
+            : fixture.awayClubId;
+      } else {
+        winnerTeamId = agg.aggHome > agg.aggAway ? fixture.homeClubId : fixture.awayClubId;
+      }
+    }
+  } else if (isKnockoutFixture(fixture)) {
     if (homeGoals === awayGoals) {
       penaltyShootout = simulatePenaltyShootout(rng);
       winnerTeamId =
@@ -2898,37 +3019,52 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
   const { rng, player, manager, traitBonuses, opponent } = params;
   const matchEndMin = liveState.extraTimePlayed ? 120 : 90;
   const isDismissed = liveState.dismissedAtMinute != null;
+  const lastEventMin = getLastEventMinute(liveState);
 
   const enteredAt = liveState.enteredAt === undefined ? (liveState.startedAsSub ? 60 : 0) : liveState.enteredAt;
   const exitedAt = liveState.exitedAt === undefined ? (enteredAt === null ? null : 90) : liveState.exitedAt;
 
-  // Determine target minute for this tick
-  const nextMomentMin =
-    !isDismissed && enteredAt !== null && liveState.momentsRemaining.length > 0
-      ? liveState.momentsRemaining[0]
-      : null;
-  let targetMin = Math.min(matchEndMin, liveState.minute + rng.int(4, 8));
+  // Keep queued moments strictly sorted ascending so timeline never jumps backwards (#67)
+  if (liveState.momentsRemaining.length > 1) {
+    liveState.momentsRemaining.sort((a, b) => a - b);
+  }
+  while (
+    liveState.momentsRemaining.length > 0 &&
+    liveState.momentsRemaining[0] < Math.max(liveState.minute, lastEventMin)
+  ) {
+    liveState.momentsRemaining.shift();
+  }
+
+  // Determine target minute for this tick (never regress below last recorded minute)
+  const floorMin = Math.max(liveState.minute, lastEventMin);
+  let targetMin = Math.max(floorMin, Math.min(matchEndMin, liveState.minute + rng.int(4, 8)));
 
   // Always pause briefly at halftime milestone
-  if (liveState.minute < 45 && targetMin > 45) {
+  if (floorMin < 45 && targetMin > 45) {
     targetMin = 45;
   }
-  // Sub appearance notice strictly at planned enteredAt
-  if (!isDismissed && enteredAt !== null && enteredAt > 0 && liveState.minute < enteredAt && targetMin >= enteredAt) {
-    targetMin = enteredAt;
-    liveState.minute = enteredAt;
-    liveState.events.push({
-      minute: enteredAt,
-      type: 'sub',
-      isKey: true,
-      team: 'player',
-      text: `场边换人牌亮起（第 ${enteredAt} 分钟）！你脱下替补背心迎着掌声登场，主帅嘱咐你用活力改写战局！`,
-      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
-    });
-    return liveState;
+
+  // Gather eligible stop candidates in (floorMin, targetMin] sorted ascending by minute
+  // so tactical instruction, key moment, final penalty, and sub events NEVER go backwards (#67).
+  type StopCandidate =
+    | { kind: 'sub_in'; minute: number }
+    | { kind: 'instruction'; minute: number }
+    | { kind: 'final_pen'; minute: number }
+    | { kind: 'moment'; minute: number }
+    | { kind: 'sub_out'; minute: number };
+
+  const candidates: StopCandidate[] = [];
+
+  if (
+    !isDismissed &&
+    enteredAt !== null &&
+    enteredAt > 0 &&
+    floorMin < enteredAt &&
+    targetMin >= enteredAt
+  ) {
+    candidates.push({ kind: 'sub_in', minute: enteredAt });
   }
 
-  // Mid-match manager tactical instruction (minutes 68–76, deterministic from fixture.id)
   const instMinute = 68 + (simpleDeterministicHash(liveState.fixtureId) % 9);
   const instAlreadyPrompted =
     liveState.activeInstruction != null ||
@@ -2940,26 +3076,12 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
     enteredAt <= 70 &&
     exitedAt !== null &&
     exitedAt >= instMinute &&
-    liveState.minute < instMinute &&
+    floorMin < instMinute &&
     targetMin >= instMinute
   ) {
-    // Discard/defer nothing; simply pause cleanly at instMinute
-    targetMin = instMinute;
-    liveState.minute = instMinute;
-    const instPrompt = buildTacticalInstructionPrompt(instMinute, liveState, params);
-    liveState.pendingMoment = instPrompt;
-    liveState.events.push({
-      minute: instMinute,
-      type: 'decision',
-      isKey: true,
-      team: 'player',
-      text: `【临场指令】${instPrompt.title} — ${instPrompt.situation}`,
-      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
-    });
-    return liveState;
+    candidates.push({ kind: 'instruction', minute: instMinute });
   }
 
-  // Major final 88th-minute penalty moment
   const penAlreadyPrompted = liveState.events.some((e) => e.text.includes('【决赛点球】'));
   if (
     !isDismissed &&
@@ -2969,68 +3091,125 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
     exitedAt !== null &&
     exitedAt >= 88 &&
     Math.abs(liveState.homeScore - liveState.awayScore) <= 1 &&
-    liveState.minute < 88 &&
+    floorMin < 88 &&
     targetMin >= 88
   ) {
-    const triggerPenalty = Boolean(params.forceFinalPenalty) || rng.chance(0.55);
-    if (triggerPenalty) {
-      targetMin = 88;
-      liveState.minute = 88;
-      const penPrompt = buildFinalPenaltyPrompt(liveState, params);
-      liveState.pendingMoment = penPrompt;
-      liveState.events.push({
-        minute: 88,
-        type: 'decision',
-        isKey: true,
-        team: 'player',
-        text: `【决赛点球】${penPrompt.title} — ${penPrompt.situation}`,
-        scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
-      });
-      return liveState;
-    }
+    candidates.push({ kind: 'final_pen', minute: 88 });
   }
 
-  // Stop right on the key moment minute (strictly guard [enteredAt, exitedAt])
+  const nextMomentMin =
+    !isDismissed && enteredAt !== null && liveState.momentsRemaining.length > 0
+      ? liveState.momentsRemaining[0]
+      : null;
   if (nextMomentMin !== null && targetMin >= nextMomentMin) {
-    targetMin = nextMomentMin;
-    liveState.momentsRemaining.shift();
-    if (enteredAt !== null && exitedAt !== null && targetMin >= enteredAt && targetMin <= exitedAt) {
-      liveState.minute = targetMin;
-      const prompt = buildKeyMomentPrompt(targetMin, liveState, params);
-      liveState.pendingMoment = prompt;
-      liveState.events.push({
-        minute: targetMin,
-        type: 'decision',
-        isKey: true,
-        team: 'player',
-        text: `【关键瞬间】${prompt.title} — ${prompt.situation}`,
-        scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
-      });
-      return liveState;
-    }
+    candidates.push({ kind: 'moment', minute: Math.max(floorMin, nextMomentMin) });
   }
-  // Sub-off notice if exited before 90' (NOT when dismissed with a red card!)
+
   if (
     !isDismissed &&
     enteredAt !== null &&
     exitedAt !== null &&
     exitedAt < 90 &&
-    liveState.minute < exitedAt &&
+    floorMin < exitedAt &&
     targetMin >= exitedAt
   ) {
-    targetMin = exitedAt;
-    liveState.minute = exitedAt;
-    liveState.events.push({
-      minute: exitedAt,
-      type: 'sub',
-      isKey: true,
-      team: 'player',
-      text: `第 ${exitedAt} 分钟，第四官员举起你的号码牌！在全场掌声中你被换下场休息。`,
-      scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
-    });
-    return liveState;
+    candidates.push({ kind: 'sub_out', minute: exitedAt });
   }
 
+  if (candidates.length > 0) {
+    const kindOrder: Record<StopCandidate['kind'], number> = {
+      sub_in: 0,
+      moment: 1,
+      instruction: 2,
+      final_pen: 3,
+      sub_out: 4,
+    };
+    candidates.sort((a, b) => a.minute - b.minute || kindOrder[a.kind] - kindOrder[b.kind]);
+
+    for (const cand of candidates) {
+      const evMin = Math.max(floorMin, cand.minute);
+      if (cand.kind === 'sub_in') {
+        liveState.minute = evMin;
+        liveState.events.push({
+          minute: evMin,
+          type: 'sub',
+          isKey: true,
+          team: 'player',
+          text: `场边换人牌亮起（第 ${evMin} 分钟）！你脱下替补背心迎着掌声登场，主帅嘱咐你用活力改写战局！`,
+          scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+        });
+        return liveState;
+      }
+
+      if (cand.kind === 'instruction') {
+        liveState.minute = evMin;
+        const instPrompt = buildTacticalInstructionPrompt(evMin, liveState, params);
+        liveState.pendingMoment = instPrompt;
+        liveState.events.push({
+          minute: evMin,
+          type: 'decision',
+          isKey: true,
+          team: 'player',
+          text: `【临场指令】${instPrompt.title} — ${instPrompt.situation}`,
+          scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+        });
+        return liveState;
+      }
+
+      if (cand.kind === 'final_pen') {
+        const triggerPenalty = Boolean(params.forceFinalPenalty) || rng.chance(0.55);
+        if (triggerPenalty) {
+          liveState.minute = evMin;
+          const penPrompt = buildFinalPenaltyPrompt(liveState, params);
+          liveState.pendingMoment = penPrompt;
+          liveState.events.push({
+            minute: evMin,
+            type: 'decision',
+            isKey: true,
+            team: 'player',
+            text: `【决赛点球】${penPrompt.title} — ${penPrompt.situation}`,
+            scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+          });
+          return liveState;
+        }
+        continue;
+      }
+
+      if (cand.kind === 'moment') {
+        liveState.momentsRemaining.shift();
+        if (enteredAt !== null && exitedAt !== null && evMin >= enteredAt && evMin <= exitedAt) {
+          liveState.minute = evMin;
+          const prompt = buildKeyMomentPrompt(evMin, liveState, params);
+          liveState.pendingMoment = prompt;
+          liveState.events.push({
+            minute: evMin,
+            type: 'decision',
+            isKey: true,
+            team: 'player',
+            text: `【关键瞬间】${prompt.title} — ${prompt.situation}`,
+            scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+          });
+          return liveState;
+        }
+        continue;
+      }
+
+      if (cand.kind === 'sub_out') {
+        liveState.minute = evMin;
+        liveState.events.push({
+          minute: evMin,
+          type: 'sub',
+          isKey: true,
+          team: 'player',
+          text: `第 ${evMin} 分钟，第四官员举起你的号码牌！在全场掌声中你被换下场休息。`,
+          scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+        });
+        return liveState;
+      }
+    }
+  }
+
+  targetMin = Math.max(floorMin, targetMin);
   liveState.minute = targetMin;
 
   if (targetMin === 45) {
@@ -3045,21 +3224,39 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
     return liveState;
   }
 
-  // Knockout 90' draw -> enter Extra Time (90'–120')
-  if (targetMin === 90 && !liveState.extraTimePlayed && isKnockoutFixture(liveState.fixture) && liveState.homeScore === liveState.awayScore) {
+  // Knockout 90' draw (or 2nd-leg aggregate draw) -> enter Extra Time (90'–120') (#65, #66)
+  const firstLeg = params.firstLegScore ?? liveState.fixture.firstLegScore ?? null;
+  if (
+    targetMin === 90 &&
+    !liveState.extraTimePlayed &&
+    allowsExtraTimeAtFullTime(liveState.fixture, liveState.homeScore, liveState.awayScore, firstLeg)
+  ) {
     liveState.extraTimePlayed = true;
+    const isLeg2 = isSecondLegFixture(liveState.fixture);
+    const agg = isLeg2
+      ? computeAggregateScoreForFixture(
+          liveState.fixture,
+          liveState.homeScore,
+          liveState.awayScore,
+          firstLeg,
+        )
+      : null;
     liveState.events.push({
       minute: 90,
       type: 'whistle',
       isKey: true,
       team: 'neutral',
-      text: `90 分钟常规时间战成 ${liveState.homeScore}-${liveState.awayScore} 平局！淘汰赛进入 30 分钟加时赛！`,
+      text:
+        isLeg2 && agg
+          ? `90 分钟常规时间结束，两回合总比分战成 ${agg.aggHome}-${agg.aggAway} 平！比赛进入 30 分钟加时赛！`
+          : `90 分钟常规时间战成 ${liveState.homeScore}-${liveState.awayScore} 平局！淘汰赛进入 30 分钟加时赛！`,
       scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
     });
     if (!isDismissed && enteredAt !== null && exitedAt === 90) {
       liveState.exitedAt = 120;
       const etMin = rng.int(104, 116);
       liveState.momentsRemaining.push(etMin);
+      liveState.momentsRemaining.sort((a, b) => a - b);
     }
     return liveState;
   }
@@ -3071,7 +3268,47 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
 
   // Full time (90' or 120' after extra time)
   const fixture = liveState.fixture;
-  if (isKnockoutFixture(fixture)) {
+  if (isFirstLegFixture(fixture)) {
+    liveState.winnerTeamId =
+      liveState.homeScore > liveState.awayScore
+        ? fixture.homeClubId
+        : liveState.awayScore > liveState.homeScore
+          ? fixture.awayClubId
+          : null;
+  } else if (isSecondLegFixture(fixture)) {
+    const agg = computeAggregateScoreForFixture(
+      fixture,
+      liveState.homeScore,
+      liveState.awayScore,
+      firstLeg,
+    );
+    if (agg) {
+      if (agg.aggHome === agg.aggAway) {
+        const shootout = simulatePenaltyShootout(rng);
+        liveState.penaltyShootout = shootout;
+        liveState.winnerTeamId =
+          shootout.homePen > shootout.awayPen ? fixture.homeClubId : fixture.awayClubId;
+        liveState.events.push({
+          minute: matchEndMin,
+          type: 'whistle',
+          isKey: true,
+          team: 'neutral',
+          text: `加时赛结束总比分仍为 ${agg.aggHome}-${agg.aggAway}，比赛进入点球大战！最终点球比分 ${shootout.homePen}-${shootout.awayPen}！`,
+          scoreSnapshot: formatScoreSnapshot(liveState.homeScore, liveState.awayScore),
+        });
+      } else {
+        liveState.winnerTeamId =
+          agg.aggHome > agg.aggAway ? fixture.homeClubId : fixture.awayClubId;
+      }
+    } else {
+      liveState.winnerTeamId =
+        liveState.homeScore > liveState.awayScore
+          ? fixture.homeClubId
+          : liveState.awayScore > liveState.homeScore
+            ? fixture.awayClubId
+            : null;
+    }
+  } else if (isKnockoutFixture(fixture)) {
     if (liveState.homeScore === liveState.awayScore) {
       const shootout = simulatePenaltyShootout(rng);
       liveState.penaltyShootout = shootout;
@@ -3231,7 +3468,7 @@ export function dismissPlayerFromLiveMatch(
   isTwoYellow: boolean,
 ): void {
   if (liveState.dismissedAtMinute != null) return;
-  const safeMinute = Math.max(1, Math.round(minute));
+  const safeMinute = Math.max(getLastEventMinute(liveState), Math.max(1, Math.round(minute)));
   liveState.playerStats.redCard = true;
   liveState.dismissedAtMinute = safeMinute;
   liveState.exitedAt = safeMinute;
@@ -3351,7 +3588,7 @@ export function resolveKeyMomentChoice(
     liveState.decisionOutcomes.push(`${prompt.minute}' ${choice.label} → 已执行`);
 
     const instEvent: LiveMatchEvent = {
-      minute: prompt.minute,
+      minute: Math.max(getLastEventMinute(liveState), prompt.minute),
       type: 'commentary',
       isKey: true,
       team: 'player',
@@ -3477,7 +3714,7 @@ export function resolveKeyMomentChoice(
 
   applyMomentOutcomeToLiveState(liveState, outcome, player);
 
-  if (isFinalPenPrompt && !isDelegatedPen) {
+  if (isFinalPenPrompt && !isDelegatedPen && isTrueSingleLegFinal(liveState.fixture)) {
     if (success) {
       if (hadUnredeemedMiss) {
         recordLiveMemory(
@@ -3565,7 +3802,7 @@ export function resolveKeyMomentChoice(
   }
 
   const event: LiveMatchEvent = {
-    minute: prompt.minute,
+    minute: Math.max(getLastEventMinute(liveState), prompt.minute),
     type: eventType,
     isKey: true,
     team,

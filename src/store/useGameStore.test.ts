@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as saveDb from '../storage/saveDb';
+import {
+  defaultPersistenceCoordinator,
+  getPersistenceSnapshot,
+} from '../storage/persistenceCoordinator';
 import { useGameStore } from './useGameStore';
 import { AGENT_CATALOG } from '../data/rolesAndTraits';
 import type { CustomWorldPack, GameState } from '../engine/types';
@@ -633,5 +637,183 @@ describe('useGameStore Full E2E Integration', () => {
     expect(useGameStore.getState().game).toBeNull();
 
     await store.deleteSave(saveId);
+  });
+
+  it('62. retirementConcurrentAdvanceNoFork: advanceWeek during async retire commit never forks save, week, or HoF', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-RETIRE-RACE-62');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+
+    const before = useGameStore.getState().game!;
+    const saveId = before.saveId;
+    const expectedWeek = before.week;
+
+    // Delay atomic retirement persistence so concurrent advanceWeek fires mid-flight
+    let releaseRetire!: () => void;
+    const retireGate = new Promise<void>((res) => {
+      releaseRetire = res;
+    });
+    const origRetire = saveDb.saveRetirementAtomically;
+    const retireSpy = vi
+      .spyOn(saveDb, 'saveRetirementAtomically')
+      .mockImplementation(async (state, hofEntry) => {
+        await retireGate;
+        return origRetire(state, hofEntry);
+      });
+    const saveSlotSpy = vi.spyOn(saveDb, 'saveGameSlot');
+
+    try {
+      const retirePromise = store.retireCareer('在巅峰期挂靴');
+
+      // Immediately after calling retireCareer (0ms, before await resolves), UI MUST already be locked as retired!
+      expect(useGameStore.getState().game!.player.retired).toBe(true);
+      expect(useGameStore.getState().game!.week).toBe(expectedWeek);
+
+      // Fire concurrent advanceWeek & smartAdvanceWeeks mid-flight
+      store.advanceWeek();
+      store.smartAdvanceWeeks(8);
+      expect(useGameStore.getState().game!.player.retired).toBe(true);
+      expect(useGameStore.getState().game!.week).toBe(expectedWeek);
+
+      // Verify persistenceCoordinator also strictly rejects direct non-retired overwrite on a retired slot
+      const staleCopy = structuredClone(before);
+      staleCopy.week = before.week + 5;
+      expect(staleCopy.player.retired).toBe(false);
+      const refusedReceipt = await defaultPersistenceCoordinator.enqueueSave(staleCopy);
+      expect(refusedReceipt.kind).toBe('failed');
+      const refusedSnap = getPersistenceSnapshot(saveId);
+      expect(refusedSnap.pendingRevision).toBeGreaterThanOrEqual(1);
+      expect(saveSlotSpy).not.toHaveBeenCalled();
+
+      releaseRetire();
+      const entry = await retirePromise;
+      expect(entry).not.toBeNull();
+
+      // UI state, saved slot, and HoF must be 100% consistent with retired === true & exactly 1 HoF entry
+      const finalUi = useGameStore.getState().game!;
+      expect(finalUi.player.retired).toBe(true);
+      expect(finalUi.week).toBe(expectedWeek);
+
+      const persisted = await saveDb.loadGameSlot(saveId);
+      expect(persisted).not.toBeNull();
+      expect(persisted!.player.retired).toBe(true);
+      expect(persisted!.week).toBe(expectedWeek);
+
+      const hofList = await saveDb.listHallOfFame();
+      const matchingHof = hofList.filter((h) => h.id === entry!.id);
+      expect(matchingHof).toHaveLength(1);
+    } finally {
+      retireSpy.mockRestore();
+      saveSlotSpy.mockRestore();
+    }
+
+    await store.deleteSave(saveId);
+  });
+
+  it('68. asyncLoadAndImportRejectStaleCommit: concurrent state mutation prevents stale loadSave/importSaveJson overwrite', async () => {
+    const store = useGameStore.getState();
+
+    // Create save A (the save we will read back / export)
+    store.startCreationDraft('modern', 2025, 'STORE-RACE-68-A');
+    const clubA = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubA);
+    const saveA = useGameStore.getState().game!;
+    const saveAId = saveA.saveId;
+    const exportedJsonA = store.exportCurrentSaveJson()!;
+    await store.returnToTitle();
+
+    // Create active save B
+    store.startCreationDraft('modern', 2025, 'STORE-RACE-68-B');
+    const clubB = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubB);
+    const saveB = useGameStore.getState().game!;
+    const saveBId = saveB.saveId;
+
+    // 1. Delay loadGameSlot(saveAId) and concurrently mutate active game B
+    let releaseLoad!: () => void;
+    let signalLoadEntered!: () => void;
+    const loadEntered = new Promise<void>((res) => {
+      signalLoadEntered = res;
+    });
+    const loadGate = new Promise<void>((res) => {
+      releaseLoad = res;
+    });
+    const origLoad = saveDb.loadGameSlot;
+    const loadSpy = vi.spyOn(saveDb, 'loadGameSlot').mockImplementation(async (id) => {
+      signalLoadEntered();
+      await loadGate;
+      return origLoad(id);
+    });
+    try {
+      const loadPromise = store.loadSave(saveAId);
+      await loadEntered;
+      // Mutate save B strictly while loadSave(A) is awaiting disk read
+      store.updateTrainingPlan('shooting', 'high');
+      const mutatedFocus = useGameStore.getState().game!.player.trainingFocus;
+      expect(mutatedFocus).toBe('shooting');
+
+      releaseLoad();
+      const loadedOk = await loadPromise;
+      expect(loadedOk).toBe(false);
+      // Active game MUST remain save B with the latest training focus!
+      expect(useGameStore.getState().game!.saveId).toBe(saveBId);
+      expect(useGameStore.getState().game!.player.trainingFocus).toBe('shooting');
+    } finally {
+      loadSpy.mockRestore();
+    }
+
+    // 2. Delay listSaveSlots during importSaveJson and concurrently mutate active game B
+    await store.saveNow();
+    let releaseImportSlots!: () => void;
+    let signalListEntered!: () => void;
+    const listEntered = new Promise<void>((res) => {
+      signalListEntered = res;
+    });
+    const importGate = new Promise<void>((res) => {
+      releaseImportSlots = res;
+    });
+    const origListSlots = saveDb.listSaveSlots;
+    let listCallCount = 0;
+    const listSpy = vi.spyOn(saveDb, 'listSaveSlots').mockImplementation(async () => {
+      listCallCount += 1;
+      // 1st call is inside guardCareerExit(); 2nd call is inside importSaveJson() right before final set()
+      if (listCallCount === 2) {
+        signalListEntered();
+        await importGate;
+      }
+      return origListSlots();
+    });
+    try {
+      const importPromise = store.importSaveJson(exportedJsonA, { asCopy: true });
+      await listEntered;
+      // Concurrent mutation on active game B strictly while importSaveJson is awaiting listSaveSlots
+      store.updateTrainingPlan('pace', 'light');
+      releaseImportSlots();
+      const importRes = await importPromise;
+      expect(importRes.ok).toBe(false);
+      // Active game MUST remain save B with the latest training focus!
+      expect(useGameStore.getState().game!.saveId).toBe(saveBId);
+      expect(useGameStore.getState().game!.player.trainingFocus).toBe('pace');
+    } finally {
+      listSpy.mockRestore();
+    }
+
+    // 3. startCreationDraft preserves active game when guardCareerExit fails
+    store.updateTrainingPlan('passing', 'high');
+    const failSpy = vi
+      .spyOn(saveDb, 'saveGameSlot')
+      .mockRejectedValueOnce(new Error('disk full'));
+    try {
+      store.startCreationDraft('modern', 2025, 'STORE-RACE-68-BLOCKED');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(useGameStore.getState().game).not.toBeNull();
+      expect(useGameStore.getState().game!.saveId).toBe(saveBId);
+    } finally {
+      failSpy.mockRestore();
+    }
+
+    await store.deleteSave(saveAId);
+    await store.deleteSave(saveBId);
   });
 });
