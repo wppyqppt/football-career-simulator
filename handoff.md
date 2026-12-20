@@ -1,0 +1,157 @@
+# 绿茵生涯（Pitchside Football Career）· 阶段交接与演进手册（Handoff）
+
+> **交接日期**：2026-12-20  
+> **合著方**：Neon（总控架构师 / 主策划） × Codex（`gpt-6.3-astra`，独立架构与玩法评审官）  
+> **当前基线**：`main` 分支（`8f6a3e9` 封版 + `04c3706` Cloudflare Pages SPA 路由）  
+> **GitHub 仓库**：`https://github.com/wppyqppt/football-career-simulator`  
+> **建议定性**：**Wave 8E 功能冻结基线（Release Candidate / 玩家视角 9.00，综合 ~8.9–9.1/10）**
+
+---
+
+## 一、当前交付基线快照
+
+### 1.1 工程与测试状态
+- **技术栈**：React 19 + TypeScript (`strict: true`) + Vite 6 + Tailwind CSS v4 + Zustand + Immer + Dexie (IndexedDB) + Vitest 3。
+- **构建与校验**：
+  - `npx tsc --noEmit`：**0 错误**
+  - `npm run build`：**~1.06s，零错误零警告**（Rollup 手动分包，最大 chunk 470.5 kB，`dist/_redirects` 已自动拷贝适配 Cloudflare Pages SPA）
+  - `npx vitest run`：**12 套测试文件 / 152 项用例 100% 通过**：
+    - [src/engine/codexInvariants.test.ts](src/engine/codexInvariants.test.ts)（44 项）：覆盖 Codex #1–#68 跨系统核心不变量
+    - [src/store/useGameStore.test.ts](src/store/useGameStore.test.ts)（12 项）：覆盖全模式 E2E、DB 故障注入、退出保护、并发切档与跨会话退役不可逆（`#62b`）
+    - [src/storage/persistenceCoordinator.test.ts](src/storage/persistenceCoordinator.test.ts)（5 项）：覆盖 `SaveReceipt` 三态与并发修改竞态屏障
+    - [src/engine/internationalTournament.test.ts](src/engine/internationalTournament.test.ts)（8 项）：覆盖五大洲地理资格、8 队淘汰赛与 **50,000 次世界杯概率校准**
+    - [src/engine/discipline.test.ts](src/engine/discipline.test.ts)（14 项）：覆盖红黄牌跨场停赛、**5,000 组配对战术克制**、主帅临场指令与加时/点球
+    - [src/engine/monteCarlo100.test.ts](src/engine/monteCarlo100.test.ts)（1 项）：100 局 × 12 位置 × 1,616 赛季压测
+    - [src/engine/monteCarlo300.test.ts](src/engine/monteCarlo300.test.ts)（1 项）：**300 局 × 6 人格 × 4,250 赛季**经济/转会/名人堂稀缺平衡压测
+    - 其余 5 套专项单测（世界数据 12、训练比赛 15、合同生态 20、叙事引擎 10、总控核心 10）
+
+### 1.2 六轮跨模型评审演进账本（Review Ledger）
+
+| 轮次 | 提交版本 | Codex 综合 | Codex 玩家 / 架构 | Neon 自评 | 核心进展 / 结论 |
+|---|---|---:|---:|---:|---|
+| Round 1 | `258ce16` | 5.50 | — | 6.00 | 赛事数学（英超 38–44 场）与跨系统因果断层 |
+| Round 2 | `fec5b82` | 6.80 | 7.10 / 6.50 | 7.00 | 21 联赛 Circle Method 双循环与核心框架成形 |
+| Round 3 | `a7b081d` | 8.20 | 8.40 / 8.00 | 8.50 | 合同提交锁、两回合欧冠、45 季节奏降至 13.31/季 |
+| Round 4 | `a617c29` | 8.40 | 8.30 / 8.50 | 8.70 | RC 收尾，定位国家队大赛、停赛、夺冠奖与存档三态 |
+| Round 5 | `dcde868` | 8.54 | 8.73 / 8.35 | 8.85 | Wave 8 重磅功能落地，对抗复核揪出 4 项封版阻断 |
+| Round 6 | `f7b535e` | 8.80 | **9.00** / 8.60 | 9.00 | **玩家体验达 9.0**；规则层阻断全清，仅余跨会话退役防覆写 |
+| Wave 8E | `8f6a3e9` | *(待实机终验)* | — | **9.10** | 跨会话退役不可逆防线（`#62b`）下沉至 IndexedDB 与内存存储层 |
+
+> **关键说明**：目前 152/152 均运行在 Vitest Node 环境，真实移动端浏览器触屏走查、真实浏览器 IndexedDB 配额/多标签页故障演练、以及真人 30–45 分钟盲测**尚未完成**（见下文 Wave 9A/9B）。
+
+---
+
+## 二、下一步做什么？（从 ~9.0 冲刺 9.5/10 路线图）
+
+**总原则（Neon × Codex 共识）**：当前系统广度与逻辑可信度已经足够强，**立即停止无节制功能扩张**；Wave 9 先完成「真机与真实持久化闭环」，再把精力全部投入「让已有系统彼此产生更深的情感回响与二周目差异」。
+
+### 2.1 必须最先完成的 3 个 P0 体验与可靠性闭环（Wave 9A–9B）
+
+1. **P0-A · 真实浏览器与移动端全生命周期走查（Wave 9A）**
+   - 覆盖视口：`360px` Android Chrome、`390px` iPhone Safari（含安全区/动态地址栏/软键盘）、`430px` 大屏手机、`1366×768` 桌面、桌面 Chrome/Safari。
+   - 使用预制中后期存档覆盖全链路：建档 → 训练推进 → 关键战（含加时/点球/指令）→ 伤病打封闭 → 谈判桌与双卡对比 → 转会/自由身 → 国家队大赛 → 季末结算 → 退役 → 名人堂 → 刷新恢复，并单独走通 **7 页签摸鱼模式全生命周期** 与真实 DOM 快捷键/焦点恢复。
+   - **门槛**：零阻断、零按钮遮挡、零误触不可逆结算、3 秒内看清「当前最该做什么」。
+
+2. **P0-B · 真实浏览器 IndexedDB 故障与多标签页演练（Wave 9A）**
+   - 建立独立 Playwright 浏览器测试套件（弥补 Node `memorySaves` 与 `resetAll()` 的验证盲区），实测：
+     1. IndexedDB 不可用（无痕/禁用）绝不伪造永久保存；
+     2. 模拟存储配额耗尽（`QuotaExceededError`）保留最后有效存档并支持 JSON 导出重试；
+     3. 写入中强制刷新不产生半写入坏档；
+     4. **双标签页同时打开同一存档**（验证旧标签页无法覆写已退役存档，并评估普通进度回退防护）；
+     5. 退役后关闭浏览器重开，原 `saveId` 不可复活、`asCopy: true` 独立副本可用；
+     6. 导入损坏 JSON / 旧版本（`schemaVersion: 1`）存档安全拒绝或无损迁移。
+
+3. **P0-C · 真人 30–45 分钟无指导盲测（Wave 9B）**
+   - 邀请 6–10 名不同类型玩家（FM 重度 / 普通球迷 / 轻度模拟），不给攻略，只观察计时与卡顿点：
+     - 建档到首次有意义抉择 ≤ 2 分钟；首次感到选择产生后果 ≤ 5 分钟；Balanced 模式单季体感顺畅、连续无意义确认 ≤ 2 次；
+     - 结束后重点追问 5 个问题：最爽一刻、最后悔决定、最想跳过的阶段、记住的人物、以及二周目想换什么人生。**用真实卡点而非拍脑袋调参**。
+
+### 2.2 冲刺 9.5/10 的 Top 4 高杠杆玩法升级（Wave 9C–9D）
+
+| 优先级 | 升级方向 | 核心设计 | 成功标准 |
+|---|---|---|---|
+| **Top 1** | **让世界真正记住你（跨赛季因果链）** | 基于现有稳定 NPC ID 与 `careerMemories`，精做 **8–12 条低频高质跨赛季因果链**（如：19 岁提拔你的主帅在你 31 岁低谷来电召唤；曾被你挤掉首发的队友 5 年后成欧冠决赛对手；带伤夺冠部位多年后复发改写晚年；老将导师退役转型主帅）。 | 玩家赛后能主动复述 2+ 段有前因后果的人物记忆。 |
+| **Top 2** | **自然涌现的差异化职业人生路线** | 深化 5 条自然涌现路线（一人一城 / 豪门漂泊者 / 低级别逆袭 / 国家队英雄 / 重伤后的位置转型第二人生），避免开局选数值流派，按位置与路线区分成功标准与终局评价。 | 二周目时，一周目的最优策略不再通用。 |
+| **Top 3** | **可读、可复盘的关键战战术博弈** | 在关键瞬间提供 2–3 条直观赛场上下文线索（如：对位边卫已背黄牌、你体能下滑、主帅要求稳控），赛后给出 1 句精准战术复盘，严格保留信息迷雾不露百分比。 | 宁把现有关键战做紧张，不增加关键战数量。 |
+| **Top 4** | **退役生涯博物馆与下档挑战推荐** | 在现有《退役人物志》与名人堂上补充：生涯时间轴与十大时刻、最重要三位人物、最成功/最遗憾抉择、本地同起点历史档对比，以及基于本世遗憾生成的二周目开档钩子。 | 退役那一刻成为玩家最想立刻开新档的瞬间。 |
+
+### 2.3 明确不建议现在做的方向（防功能膨胀）
+- ❌ 继续扩充几十个联赛/上千支球队（21 联赛 394 队已完全充足，感知边际递减）
+- ❌ 加入足球经理式全队买卖/布阵操控（直接违背纯球员第一视角定位）
+- ❌ 开发 2D/3D 全场物理比赛引擎（改变产品形态、吞噬全部研发预算）
+- ❌ 接入在线大模型 API 或多人联机/云账户（破坏纯离线零成本定位）
+- ❌ 一次性推倒重写模拟内核或盲目刷测试数量（应渐进解耦、按风险覆盖率建防线）
+
+---
+
+## 三、现有工作流程坦诚复盘与改进规范
+
+### 3.1 过去 8 轮「Neon 总控 + 多路 Helium Worker + Codex 独立对抗评审」复盘
+这套三元协同架构**产能极高且对抗纠偏效果惊人**（1 天内把项目从 5.5 拉升到 ~9.0，Codex 独立抽测揪出了 25+ 个单测全部绿灯但真实存在的跨系统漏洞），但也暴露了 **5 个明显流程痛点**：
+
+1. **并行开发快于架构约束收敛（最大返工源）**：Wave 1–5 先大面积写完功能/UI，Wave 6 才首次请 Codex 做跨系统不变量评审，导致 Wave 6–8 连续进行了三轮深度返工重整。
+2. **局部测试全绿 ≠ 跨系统闭环**：Worker A 写好退役、Worker B 写好导入、Worker C 写好自动保存，各自单测全绿，但合在一起仍发生退役状态分叉或博斯曼双签字费。
+3. **无状态 `--ephemeral` 评审缺乏持久化事实源**：Codex 每次重新启动时拿不到上轮十维度原表与已关闭缺陷账本，导致重复扫描仓库、统计口径前后偶发漂移。
+4. **验证过度偏向 Node 层**：`vitest.config.ts` 仅跑 `environment: 'node'`，部分 UI 快捷键/交互靠源码正则断言，真实 DOM、手机触屏与浏览器 IndexedDB 验证明显滞后。
+5. **三大巨型核心文件已进入维护红区**：
+   - `src/engine/gameController.ts`：~4,500 行
+   - `src/engine/matchEngine.ts`：~4,000 行
+   - `src/engine/worldSim.ts`：~3,400 行
+   - 三文件合计 **~11,900 行**，多路 Worker 并行修改极易埋下隐式副作用与重复结算规则。
+
+### 3.2 下一阶段立刻落地的 5 条流程改进规范
+
+1. **建立仓库内持久化评审事实源**：将本 `handoff.md` 作为核心交接锚点，后续迭代建议配套维护 `docs/invariants.md`（不变量编号与实现入口）和 `docs/review-ledger.md`（统一十维度评分表与缺陷开关账本），每次 Codex 评审先读事实源再独立核验，严格区分「已验证 / 已确认缺陷 / 尚未验证 / 建议优化」。
+2. **Wave 开工前强制 10 分钟「Codex 架构预审」**：
+   > `Neon 定目标` → `Codex 预审不变量与失败场景` → `冻结类型与行为契约` → `Worker 并行实现` → `Neon 集成与 L2 压测` → `Codex 对抗验收` → `Playwright/真机验收` → `更新 handoff 并提交`  
+   每个新机制开工前必须书面回答 5 问：① 谁拥有状态？② 哪些入口能改它？③ 能否幂等重入？④ 读档/转会/跨季后是否成立？⑤ 快模与直播是否共享同一规则？
+3. **核心巨型文件实行「单一写入负责人」+ 渐进式拆分**：
+   - 同一 Wave 内，`types.ts`、`gameController.ts`、`worldSim.ts`、`matchEngine.ts`、`useGameStore.ts`、`persistenceCoordinator.ts`、`saveDb.ts` 禁止多路 Worker 同时改动；
+   - 渐进拆分三巨头时严格遵守：**一次只抽离一个职责、保留公共入口、固定种子行为对比零漂移、重构提交与数值平衡提交严格分离**。
+4. **分层验收（解决只读沙箱与 Node 盲区）**：
+   - **L1（Worker）**：`tsc --noEmit` + 专项单测；
+   - **L2（Neon / CI）**：全仓 152+ 单测 + 300 局 Monte Carlo + 生产构建；
+   - **L3（Playwright 真实浏览器）**：360/390/430px + 桌面全周期 E2E + 真实 IndexedDB 故障演练；
+   - **L4（Codex）**：专注对抗边界推理、跨系统 diff 审计与小范围脚本复现。
+5. **测试断言严禁依赖源码正则替代行为测试**：新补 UI 交互防线（快捷键、焦点、自由身展示）必须由 DOM / Playwright 真实事件回放验证。
+
+---
+
+## 四、给下一任维护者的 5 条架构红线（严禁破坏）
+
+1. **纯球员第一视角 & 信息迷雾红线**
+   - 绝不允许玩家买卖队友、排全队阵型或干预俱乐部财政。
+   - 全 UI 严禁泄露 `hidden.pa`、`tierErrorOffset`、`injuryProneness`、`internalSuccessProb`、`standingScore` 及谈判精确耐心数值（统一走 `QualitativeBadge`、`patienceToQualitativeLabel` 与定性文案）。
+2. **退役绝对不可逆 & 三态诚实持久化红线**（`saveDb.ts` / `persistenceCoordinator.ts` / `useGameStore.ts`）
+   - 退役必须 0ms 同步锁定，所有高层与底层写入入口拒绝修改已退役生涯；
+   - **严禁删除 `saveDb.ts` 存储层的退役防覆写检查**（跨会话、刷新、协调器重置后同 `saveId` 旧快照一律拒绝，仅允许 `asCopy: true` 创建独立副本）；
+   - 严格区分 `SaveReceipt` 三态（`persistent / memory / failed`），内存降级绝不推进 `persistedSaveRevision` 或提示「已安全保存至本地数据库」。
+3. **比赛唯一权威结算 & 双轨规则一致红线**（`matchEngine.ts` / `worldSim.ts` / `internationalTournament.ts` / `discipline.ts` / `gameController.ts`）
+   - 所有比赛按 `fixtureId` 经 `settleFixture` 幂等结算一次，JSON 往返绝不重赛；
+   - 直播与快模共享同一套选人、停赛、战术克制与周度 ACWR 负荷口径（0 分钟 = 0 负荷）；
+   - 国家队与俱乐部统计、奖金、承诺、纪律桶严格隔离；欧冠首回合永不加时，次回合仅总比分平局才加时/点球，仅 `isTrueSingleLegFinal` 触发决赛点球与冠军记忆；直播事件分钟严格单调非递减。
+4. **合同、注册与荣誉权威归属红线**（`contractAndTransfer.ts` / `gameController.ts` / `worldSim.ts`）
+   - 博斯曼预签生效前全路径排他锁（含底层 `changeClubRegistration`），仅能通过 `activatePreSignedContract` 在到达 `startSeason` 时以原锁定条款激活；
+   - 全仓统一使用 `getRegisteredClubId(player)` 隔离自由球员与历史俱乐部；
+   - 个人奖杯与合同夺冠奖金严格通过 `getTrophyEligibility` / `grantPlayerTrophyOnce` / `settleTrophyBonusOnce` 唯一判定并幂等发放，即时夺冠、年度总结与赛季履历保持 100% 一致。
+5. **回归防线只增不减红线**
+   - 严禁为图省事删除、跳过或无依据放宽 `#1–#68`（含 `#62b`）任何一条不变量与大样本概率断言。
+
+---
+
+## 五、快速接手命令与核心入口索引
+
+```bash
+npm install
+npm run dev        # 本地开发服务（http://localhost:5173）
+npm run typecheck  # TypeScript 严格模式校验
+npm run build      # 生产构建（产物位于 dist/，含 _redirects）
+npm test           # 运行全部 12 套测试 / 152 项用例（约 90s，含 100+300 局 Monte Carlo）
+npx vitest run src/engine/codexInvariants.test.ts src/store/useGameStore.test.ts src/storage/persistenceCoordinator.test.ts  # 7s 快速核心不变量回归
+```
+
+- **核心类型契约**：[src/engine/types.ts](src/engine/types.ts) / [src/engine/constants.ts](src/engine/constants.ts)
+- **三大权威内核**：[src/engine/gameController.ts](src/engine/gameController.ts) / [src/engine/worldSim.ts](src/engine/worldSim.ts) / [src/engine/matchEngine.ts](src/engine/matchEngine.ts)
+- **专项子内核**：[src/engine/internationalTournament.ts](src/engine/internationalTournament.ts) / [src/engine/discipline.ts](src/engine/discipline.ts) / [src/engine/trainingAndMedical.ts](src/engine/trainingAndMedical.ts) / [src/engine/contractAndTransfer.ts](src/engine/contractAndTransfer.ts) / [src/engine/relationshipsAndLockerRoom.ts](src/engine/relationshipsAndLockerRoom.ts) / [src/engine/careerMemories.ts](src/engine/careerMemories.ts)
+- **存储与状态**：[src/storage/saveDb.ts](src/storage/saveDb.ts) / [src/storage/persistenceCoordinator.ts](src/storage/persistenceCoordinator.ts) / [src/store/useGameStore.ts](src/store/useGameStore.ts)
+- **强制不变量防线**：[src/engine/codexInvariants.test.ts](src/engine/codexInvariants.test.ts) / [src/engine/monteCarlo300.test.ts](src/engine/monteCarlo300.test.ts)
