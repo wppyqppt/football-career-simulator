@@ -1527,6 +1527,7 @@ export function initLiveMatch(params: LiveMatchParams): LiveMatchState {
   ];
 
   return {
+    fixtureId: fixture.id,
     fixture,
     minute: 0,
     homeScore: 0,

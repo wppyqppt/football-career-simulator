@@ -1267,7 +1267,7 @@ export const ScheduleMatchTab: React.FC = () => {
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             {AUTO_STOP_ITEMS.map((item) => {
-              const enabled = game.autoStop[item.key];
+              const enabled = Boolean(game.autoStop[item.key]);
               return (
                 <button
                   key={item.key}

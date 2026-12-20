@@ -207,9 +207,13 @@ export interface MedicalProfile {
   weeklyLoadHistory: number[]; // last 8 weeks
   activeInjury: ActiveInjury | null;
   rehabObservationWeeks: number; // post-injury fragile return window (1-2 weeks)
+  lastRecoveredBodyPart?: BodyPart | null; // remembers real recovered body part (no default hamstring bug)
+  cumulativeFatigueWeeks?: number; // consecutive high-load weeks
+  permanentLoss?: Partial<CoreAttributes>; // permanent ceiling loss from severe injuries
   bodyPartHistory: Record<BodyPart, BodyPartHistory>;
   totalInjuries: number;
   totalWeeksInjured: number;
+  seasonWeeksInjured?: number; // current season actual injured weeks (separate from lifetime)
   injectionsTaken: number;
 }
 
@@ -291,9 +295,33 @@ export interface CompetitorSnapshot {
   radar: CoreAttributes;
 }
 
+export type AcquisitionRoute =
+  | 'negotiated'
+  | 'release_clause'
+  | 'relegation_clause'
+  | 'ucl_clause'
+  | 'bosman'
+  | 'free_agent';
+
+export type WinterExitPath = 'private_loan' | 'agent_probe' | 'public_request';
+
+export interface PendingLoanBuyout {
+  id: string;
+  season: number;
+  borrowerClubId: string;
+  borrowerClubName: string;
+  parentClubId: string;
+  parentClubName: string;
+  buyoutFee: number;
+  isMandatory: boolean;
+  proposedTerms: ContractTerms;
+  reasonText: string;
+}
+
 export interface TransferOffer {
   id: string;
   type: 'transfer' | 'loan' | 'bosman';
+  acquisitionRoute?: AcquisitionRoute;
   clubId: string;
   clubName: string;
   leagueName: string;
@@ -382,6 +410,7 @@ export interface NpcRelationship {
   headToHeadMatches: number;
   playerWins: number;
   npcWins: number;
+  draws?: number;
   playerGoalsAgainst: number;
   npcGoalsAgainst: number;
   teachableTraitId?: string;
@@ -422,6 +451,8 @@ export interface LockerRoomState {
     promisedStatus: SquadStatus;
     actualStartRatio: number;
     matchesEvaluated: number;
+    eligibleMatches?: number; // excludes injury, medical rest, suspension
+    lastEvaluatedWeek?: number; // prevents double-incrementing in double gameweeks
     consecutiveWeeksBroken: number;
     justifiedTransferUnlocked: boolean;
     transferRequested: boolean;
@@ -519,11 +550,70 @@ export interface ContinentalBracketItem {
   winnerClubId: string;
 }
 
+export interface LeagueSeasonSchedule {
+  leagueId: string;
+  season: number;
+  seasonSeed: number;
+  scheduleVersion: number;
+  orderedClubIds: string[]; // frozen order for deterministic Circle Method
+  totalRounds: number;
+  roundCalendar: Record<number, number[]>; // week -> roundIndices (0-based)
+  nextRoundIndex: number; // next round to simulate for lightweight leagues
+  settledFixtureIds: string[]; // idempotent guard against double-settling
+}
+
+export interface DomesticCupTie {
+  id: string;
+  roundIndex: number; // 0=R16, 1=QF, 2=SF, 3=Final
+  roundName: string;
+  week: number;
+  homeClubId: string;
+  awayClubId: string;
+  played: boolean;
+  homeScore?: number;
+  awayScore?: number;
+  decidedByPenalties?: boolean;
+  winnerClubId?: string;
+}
+
+export interface DomesticCupState {
+  countryCode: string;
+  name: string;
+  season: number;
+  currentRoundIndex: number;
+  ties: DomesticCupTie[];
+  championClubId: string | null;
+}
+
+export interface ContinentalGroup {
+  groupId: string; // 'A'..'H'
+  clubIds: string[];
+  table: LeagueTableRow[];
+}
+
+export interface ContinentalFixture {
+  id: string;
+  competitionId: 'ucl' | 'uel' | 'uecl' | 'libertadores' | 'afc_cl';
+  stage: 'group' | 'league_phase' | 'playoff' | 'r16' | 'qf' | 'sf' | 'final';
+  roundName: string;
+  matchday: number;
+  week: number;
+  groupId?: string;
+  homeClubId: string;
+  awayClubId: string;
+  played: boolean;
+  homeScore?: number;
+  awayScore?: number;
+  winnerClubId?: string;
+}
+
 export interface ContinentalCompetitionState {
   id: 'ucl' | 'uel' | 'uecl' | 'libertadores' | 'afc_cl';
   name: string;
   format: 'group_32' | 'swiss_36' | 'knockout';
   participants: string[];
+  groups?: ContinentalGroup[]; // populated for group_32 (8 groups of 4)
+  fixtures?: ContinentalFixture[]; // authoritative fixtures for all stages
   leaguePhaseTable: LeagueTableRow[];
   knockoutRounds: ContinentalBracketItem[];
   championClubId: string | null;
@@ -618,9 +708,11 @@ export interface MatchFixture {
   id: string;
   season: number;
   week: number;
+  competitionId?: string; // e.g. 'eng_1', 'cup_ENG', 'ucl'
   competitionType: MatchCompetitionType;
   competitionName: string;
   roundName: string;
+  roundIndex?: number;
   homeClubId: string;
   awayClubId: string;
   opponentName: string;
@@ -631,6 +723,32 @@ export interface MatchFixture {
   importance: 1 | 2 | 3 | 4 | 5;
   played: boolean;
   result?: MatchResult;
+}
+
+export type MatchSelectionStatus =
+  | 'starter'
+  | 'bench'
+  | 'not_selected'
+  | 'injured_out'
+  | 'suspended';
+
+export type AutoPlayStyle = 'balanced' | 'cautious' | 'creative' | 'aggressive';
+
+export interface MomentOutcome {
+  scoreDeltaPlayerTeam: number;
+  scoreDeltaOpponentTeam: number;
+  ratingDelta: number;
+  trustDelta: number;
+  moraleDelta: number;
+  injuryExposure: number;
+  traitXpId?: string;
+  traitXpAmount?: number;
+  yellowCard?: boolean;
+  goal?: boolean;
+  assist?: boolean;
+  keyPass?: boolean;
+  tackle?: boolean;
+  save?: boolean;
 }
 
 export interface LiveMatchEvent {
@@ -651,6 +769,9 @@ export interface KeyMomentChoice {
   styleTag: string;
   statHint: string;
   riskWarning?: string;
+  signatureTraitId?: string;
+  signatureTraitName?: string;
+  signatureTraitStage?: 2 | 3; // 2=招牌专属, 3=化境专属
   onSuccess: {
     goal?: boolean;
     assist?: boolean;
@@ -699,7 +820,8 @@ export interface PreMatchMedicalDilemma {
 }
 
 export interface LiveMatchState {
-  fixture: MatchFixture;
+  fixtureId: string; // authoritative ID (JSON round-trip safe!)
+  fixture: MatchFixture; // read-only display snapshot
   minute: number;
   homeScore: number;
   awayScore: number;
@@ -708,7 +830,19 @@ export interface LiveMatchState {
   pendingMoment: KeyMomentPrompt | null;
   momentsRemaining: number[];
   playedWithInjection: boolean;
+  injectionTargetPart?: BodyPart;
+  injectionRiskProb?: number; // single-source prob carried from pre-match to post-match review
+  plannedMinutesLimit?: number;
+  selectionStatus?: MatchSelectionStatus;
+  enteredAt?: number | null; // minute player entered pitch (0 for starter, ~60 for sub, null if unused)
+  exitedAt?: number | null;  // minute player left pitch (90 or subbed off)
   startedAsSub: boolean;
+  injuryExposureAccumulated?: number; // live moment risk + injection exposure settled post-match
+  pendingTrustDelta?: number; // accumulated trust delta applied once in settleFixture
+  pendingMoraleDelta?: number;
+  pendingTraitXp?: { traitId: string; amount: number }[];
+  postMatchMedicalNote?: string;
+  finalResult?: MatchResult; // generated exactly once at FT
   playerStats: PlayerMatchStats;
   finished: boolean;
   decisionOutcomes: string[];
@@ -736,10 +870,14 @@ export interface EventChoice {
   effectHint: string;
 }
 
+export type EventPriority = 'S' | 'A' | 'B' | 'C';
+export type PacingPreset = 'immersive' | 'balanced' | 'fast';
+
 export interface ActiveStoryEvent {
   id: string;
   arcId?: string;
   arcStage?: number;
+  priority?: EventPriority;
   title: string;
   category: 'locker_room' | 'media' | 'manager' | 'agent' | 'personal' | 'national_team' | 'rival' | 'medical' | 'tutorial';
   body: string;
@@ -821,13 +959,49 @@ export interface SeasonSummaryReport {
   promotedOrRelegated?: string;
 }
 
+export interface PlayerCompetitionStats {
+  season: number;
+  clubId: string;
+  clubName: string;
+  competitionId: string;
+  competitionType: MatchCompetitionType;
+  appearances: number;
+  starts: number;
+  minutes: number;
+  goals: number;
+  assists: number;
+  cleanSheets: number;
+  ratingSum: number;
+}
+
+export interface WeekContext {
+  season: number;
+  week: number;
+  completedFixtureIds: string[];
+  matchLoad: number;
+  matchMinutes: number;
+  injectionExposure: number;
+  trainingSettled: boolean;
+}
+
+export interface SchedulerBudgetState {
+  season: number;
+  aTierStopsUsed: number;
+  aTierBudgetMax: number;
+  lastATierStopWeek: number;
+  lastHighAcwrAlertWeek: number;
+  lastContractAlertSeason: number;
+}
+
 export interface AutoStopSettings {
+  preset?: PacingPreset;
   stopOnKeyMatch: boolean;
   stopOnHighAcwrOrInjury: boolean;
   stopOnTransferOrContract: boolean;
   stopOnStoryEvent: boolean;
   stopOnTransferWindow: boolean;
   stopOnMonthEnd: boolean;
+  autoPlayStyle?: AutoPlayStyle;
 }
 
 export interface PlayerState {
@@ -853,8 +1027,11 @@ export interface PlayerState {
   imprints: CareerImprint[];
   medical: MedicalProfile;
   clubId: string;
+  isFreeAgent?: boolean; // derived / synced when contract expired without club
   contract: ContractTerms;
+  parentContract?: ContractTerms | null; // preserved parent club contract during active loan
   preSignedContract: ContractTerms | null; // Bosman next-season contract
+  formerClubIds?: string[]; // authoritative career club history
   finance: PersonalFinance;
   lockerRoom: LockerRoomState;
   agent: AgentEntity;
@@ -863,6 +1040,7 @@ export interface PlayerState {
   nationalTeamAssists: number;
   nationalTeamCallUp: boolean;
   currentSeasonStats: SeasonStats;
+  competitionStats?: Record<string, PlayerCompetitionStats>; // key: `${season}|${clubId}|${competitionId}`
   trainingFocus: TrainingFocus;
   trainingIntensity: TrainingIntensity;
   retired: boolean;
@@ -875,6 +1053,8 @@ export interface WorldRuntimeState {
   clubs: Record<string, ClubData>;
   leagues: Record<string, LeagueData>;
   standings: Record<string, LeagueTableRow[]>;
+  leagueSchedules?: Record<string, LeagueSeasonSchedule>;
+  domesticCups?: Record<string, DomesticCupState>; // countryCode -> cup bracket
   managers: Record<string, ManagerEntity>;
   continental: Record<string, ContinentalCompetitionState>;
   internationalTournament: InternationalTournamentState | null;
@@ -886,6 +1066,7 @@ export interface WorldRuntimeState {
 export interface GameState {
   saveId: string;
   version: string;
+  schemaVersion?: number;
   mode: GameMode;
   seed: string;
   prngState: number;
@@ -895,8 +1076,11 @@ export interface GameState {
   world: WorldRuntimeState;
   relationships: NpcRelationship[];
   fixtures: MatchFixture[];
+  weekContext?: WeekContext;
+  schedulerBudget?: SchedulerBudgetState;
   activeLiveMatch: LiveMatchState | null;
   pendingOffers: TransferOffer[];
+  pendingLoanBuyout?: PendingLoanBuyout | null;
   activeNegotiation: NegotiationSession | null;
   negotiationCooldowns: Record<string, number>; // clubId -> week until retry
   pendingEvent: ActiveStoryEvent | null;
