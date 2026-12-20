@@ -167,20 +167,159 @@ export async function listHallOfFame(): Promise<HallOfFameEntry[]> {
     .map((e) => deepClone(e));
 }
 
+export async function saveRetirementAtomically(
+  state: GameState,
+  hofEntry: HallOfFameEntry,
+): Promise<{ summary: SaveSlotSummary; entry: HallOfFameEntry }> {
+  const stampedState: GameState = {
+    ...deepClone(state),
+    lastUpdatedAt: Date.now(),
+  };
+  const summary = buildSaveSummary(stampedState);
+  const record: StoredSaveRecord = {
+    saveId: stampedState.saveId,
+    lastUpdatedAt: stampedState.lastUpdatedAt,
+    retired: stampedState.player.retired ? 1 : 0,
+    summary,
+    state: stampedState,
+  };
+  const entryCloned = deepClone(hofEntry);
+
+  const db = getDb();
+  if (db) {
+    await db.transaction('rw', db.saves, db.hallOfFame, async () => {
+      await db.saves.put(record);
+      await db.hallOfFame.put(entryCloned);
+    });
+  } else {
+    memorySaves.set(record.saveId, record);
+    memoryHallOfFame.set(entryCloned.id, entryCloned);
+  }
+  return { summary, entry: entryCloned };
+}
+
 // ============================================================================
-// JSON Import / Export
+// JSON Import / Export & Spoiler-Free Career Share Report
 // ============================================================================
+
+export interface ImportSaveOptions {
+  asCopy?: boolean;
+}
 
 export function exportSaveToJson(state: GameState): string {
   const payload = {
     format: 'pitchside-save',
+    schemaVersion: state.schemaVersion ?? 2,
     exportedAt: Date.now(),
     state,
   };
   return JSON.stringify(payload, null, 2);
 }
 
-export function importSaveFromJson(json: string): GameState {
+/**
+ * Exports a spoiler-free public career share report JSON.
+ * Strictly strips ALL hidden values (hidden.pa, injuryProneness, tierErrorOffset,
+ * internalSuccessProb, injectionRiskProb, ovrInternal, prngState, etc.).
+ */
+export function exportCareerShareReport(state: GameState): string {
+  const currentClub = state.world.clubs[state.player.clubId];
+  const currentLeague = currentClub ? state.world.leagues[currentClub.leagueId] : undefined;
+  const allSeasonStats =
+    state.player.currentSeasonStats.appearances > 0 &&
+    !state.seasonHistory.some(
+      (s) =>
+        s.season === state.player.currentSeasonStats.season &&
+        s.clubId === state.player.currentSeasonStats.clubId &&
+        s.appearances === state.player.currentSeasonStats.appearances,
+    )
+      ? [...state.seasonHistory, state.player.currentSeasonStats]
+      : [...state.seasonHistory];
+
+  const totalAppearances = allSeasonStats.reduce((sum, s) => sum + s.appearances, 0);
+  const totalGoals = allSeasonStats.reduce((sum, s) => sum + s.goals, 0);
+  const totalAssists = allSeasonStats.reduce((sum, s) => sum + s.assists, 0);
+  const peakOvr = Math.max(
+    state.player.ovr,
+    ...allSeasonStats.map((s) => s.endOvr || state.player.ovr),
+  );
+
+  const report = {
+    format: 'pitchside-career-share',
+    schemaVersion: 1,
+    exportedAt: Date.now(),
+    seed: state.seed,
+    mode: state.mode,
+    eraStartYear: state.world.eraStartYear,
+    currentSeason: state.season,
+    currentWeek: state.week,
+    retired: state.player.retired,
+    player: {
+      name: state.player.name,
+      nationality: state.player.nationality,
+      position: state.player.position,
+      roleId: state.player.roleId,
+      age: state.player.age,
+      shirtNumber: state.player.shirtNumber,
+      preferredFoot: state.player.preferredFoot,
+      weakFoot: state.player.weakFoot,
+      origin: state.player.origin,
+      ovr: state.player.ovr,
+      reputation: state.player.reputation,
+      marketValue: state.player.marketValue,
+      clubName: state.player.isFreeAgent ? '自由球员' : (currentClub?.name ?? state.player.clubId),
+      leagueName: state.player.isFreeAgent ? '自由身市场' : (currentLeague?.name ?? ''),
+      isFreeAgent: Boolean(state.player.isFreeAgent),
+      attributes: deepClone(state.player.attributes),
+      scoutSummary: {
+        accuracyLevel: state.player.scoutReport.accuracyLevel,
+        matchesObserved: state.player.scoutReport.matchesObserved,
+        perceivedPotentialTier: state.player.scoutReport.perceivedPotentialTier,
+        perceivedPotentialLabel: state.player.scoutReport.perceivedPotentialLabel,
+        comparisonPlayer: state.player.scoutReport.comparisonPlayer,
+        growthHint: state.player.scoutReport.growthHint,
+      },
+      traits: state.player.traits.map((t) => ({
+        id: t.id,
+        stage: t.stage,
+        acquiredSeason: t.acquiredSeason,
+        source: t.source,
+      })),
+      imprints: state.player.imprints.map((im) => ({
+        id: im.id,
+        name: im.name,
+        polarity: im.polarity,
+        earnedSeason: im.earnedSeason,
+        clubName: im.clubName,
+      })),
+      nationalTeamCaps: state.player.nationalTeamCaps,
+      nationalTeamGoals: state.player.nationalTeamGoals,
+      nationalTeamAssists: state.player.nationalTeamAssists,
+      retirementReason: state.player.retirementReason,
+      retirementBiography: state.player.retirementBiography,
+    },
+    careerTotals: {
+      totalAppearances,
+      totalGoals,
+      totalAssists,
+      peakOvr,
+      trophiesCount: state.trophies.length,
+      clubsPlayed: Array.from(
+        new Set(
+          (state.player.formerClubIds ?? [])
+            .map((id) => state.world.clubs[id]?.name)
+            .filter((name): name is string => Boolean(name)),
+        ),
+      ),
+    },
+    seasonHistory: deepClone(allSeasonStats),
+    trophies: deepClone(state.trophies),
+    milestones: deepClone(state.milestones),
+  };
+
+  return JSON.stringify(report, null, 2);
+}
+
+export function importSaveFromJson(json: string, options?: ImportSaveOptions): GameState {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
@@ -193,24 +332,109 @@ export function importSaveFromJson(json: string): GameState {
   }
 
   const obj = parsed as Record<string, unknown>;
+  if (obj.format === 'pitchside-career-share') {
+    throw new Error('存档导入失败：这是“生涯分享战报”文件，不含完整模拟状态，无法作为存档恢复。');
+  }
+
   const candidate =
     obj.format === 'pitchside-save' && obj.state && typeof obj.state === 'object'
       ? (obj.state as Record<string, unknown>)
       : obj;
 
-  const requiredKeys = ['saveId', 'seed', 'season', 'week', 'player', 'world'];
+  const requiredKeys = ['saveId', 'seed', 'season', 'week', 'prngState', 'player', 'world', 'fixtures'];
   for (const key of requiredKeys) {
     if (!(key in candidate) || candidate[key] === null || candidate[key] === undefined) {
       throw new Error(`存档导入失败：缺少关键字段 "${key}"。`);
     }
   }
 
+  if (typeof candidate.prngState !== 'number' || !Number.isFinite(candidate.prngState)) {
+    throw new Error('存档导入失败：随机种子状态 prngState 无效。');
+  }
+  if (typeof candidate.season !== 'number' || typeof candidate.week !== 'number') {
+    throw new Error('存档导入失败：赛季或周次字段无效。');
+  }
+  if (!Array.isArray(candidate.fixtures)) {
+    throw new Error('存档导入失败：赛程 fixtures 字段必须为数组。');
+  }
+
   const player = candidate.player as Record<string, unknown>;
   if (typeof player.name !== 'string' || typeof player.ovr !== 'number') {
     throw new Error('存档导入失败：球员档案字段不完整。');
   }
+  if (!player.medical || typeof player.medical !== 'object') {
+    throw new Error('存档导入失败：球员医疗档案 medical 缺失或损坏。');
+  }
+  if (!player.contract || typeof player.contract !== 'object') {
+    throw new Error('存档导入失败：球员合同 contract 缺失或损坏。');
+  }
+  if (typeof player.clubId !== 'string' || !player.clubId) {
+    throw new Error('存档导入失败：球员所属俱乐部 clubId 无效。');
+  }
 
-  return deepClone(candidate as unknown as GameState);
+  const world = candidate.world as Record<string, unknown>;
+  if (!world.clubs || typeof world.clubs !== 'object') {
+    throw new Error('存档导入失败：世界俱乐部数据 world.clubs 缺失。');
+  }
+  const clubs = world.clubs as Record<string, unknown>;
+  if (!(player.clubId in clubs)) {
+    throw new Error(`存档导入失败：引用断裂，未在世界数据中找到俱乐部 "${player.clubId}"。`);
+  }
+
+  const migrated = deepClone(candidate as unknown as GameState);
+
+  // Version / legacy field safe migration
+  migrated.schemaVersion = Math.max(2, migrated.schemaVersion ?? 1);
+  if (!Array.isArray(migrated.player.formerClubIds)) {
+    const historyIds = migrated.seasonHistory.map((s) => s.clubId).filter(Boolean);
+    migrated.player.formerClubIds = Array.from(new Set([...historyIds, migrated.player.clubId]));
+  }
+  if (migrated.player.isFreeAgent === undefined) {
+    migrated.player.isFreeAgent = false;
+  }
+  if (migrated.player.parentContract === undefined) {
+    migrated.player.parentContract = null;
+  }
+  if (!migrated.player.competitionStats) {
+    migrated.player.competitionStats = {};
+  }
+  if (!migrated.autoStop.preset) {
+    migrated.autoStop.preset = 'balanced';
+  }
+  if (!migrated.autoStop.autoPlayStyle) {
+    migrated.autoStop.autoPlayStyle = 'balanced';
+  }
+  if (migrated.pendingLoanBuyout === undefined) {
+    migrated.pendingLoanBuyout = null;
+  }
+
+  // Repair legacy activeLiveMatch.fixtureId reference
+  if (migrated.activeLiveMatch) {
+    const live = migrated.activeLiveMatch;
+    if (!live.fixtureId && live.fixture?.id) {
+      live.fixtureId = live.fixture.id;
+    }
+    const referenced = migrated.fixtures.find((f) => f.id === live.fixtureId);
+    if (!referenced) {
+      // If the referenced fixture vanished or is invalid, clear stale live match cleanly
+      migrated.activeLiveMatch = null;
+    } else if (referenced.played) {
+      migrated.activeLiveMatch = null;
+    } else {
+      live.fixture = deepClone(referenced);
+    }
+  }
+
+  // Option: import as an independent copy so existing slot is never overwritten
+  if (options?.asCopy) {
+    const randSuffix = Math.floor(Math.random() * 10_000)
+      .toString(36)
+      .padStart(3, '0');
+    migrated.saveId = `save_${migrated.seed}_${Date.now()}_c${randSuffix}`;
+  }
+
+  migrated.lastUpdatedAt = Date.now();
+  return migrated;
 }
 
 // ============================================================================

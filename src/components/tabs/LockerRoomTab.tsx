@@ -32,9 +32,7 @@ import {
 import {
   LOCKER_TIER_META,
   POSITION_META,
-  SQUAD_STATUS_META,
   TACTICAL_STYLE_LABELS,
-  clamp,
   formatMoney,
   formatSeasonLabel,
 } from '../../engine/constants';
@@ -48,30 +46,15 @@ const TIER_ORDER: LockerRoomTier[] = [
   'captain',
 ];
 
-const TIER_REQUIREMENTS: Record<
+const TIER_LABELS: Record<
   LockerRoomTier,
-  { shortReq: string; hint: string }
+  { shortReq: string }
 > = {
-  youth_rookie: {
-    shortReq: '初始层级',
-    hint: '梯队新星起点',
-  },
-  fringe: {
-    shortReq: '威望 ≥34',
-    hint: '综合威望达到 34',
-  },
-  regular: {
-    shortReq: '支持 ≥40 · 威望 ≥52',
-    hint: '更衣室支持度 ≥40 且综合威望 ≥52',
-  },
-  core_leader: {
-    shortReq: '支持 ≥62 · 威望 ≥72',
-    hint: '更衣室支持度 ≥62 且综合威望 ≥72',
-  },
-  captain: {
-    shortReq: '支持 ≥78 · 领导力 ≥65 · 队龄 ≥2季',
-    hint: '支持度 ≥78、领导力 ≥65、综合威望 ≥92 且队龄 ≥2 季（或 ≥25 岁且声望 ≥80）',
-  },
+  youth_rookie: { shortReq: '初入一线队' },
+  fringe: { shortReq: '竞争边缘' },
+  regular: { shortReq: '站稳轮换' },
+  core_leader: { shortReq: '更衣室骨干' },
+  captain: { shortReq: '袖标领袖' },
 };
 
 const FACTION_IDS: FactionId[] = ['academy', 'foreign', 'veterans'];
@@ -145,6 +128,7 @@ const StatBar: React.FC<{ label: string; value: number; color: string }> = ({
 export const LockerRoomTab: React.FC = () => {
   const game = useGameStore((s) => s.game);
   const changeAgent = useGameStore((s) => s.changeAgent);
+  const performLockerRoomAction = useGameStore((s) => s.performLockerRoomAction);
 
   const [npcFilter, setNpcFilter] = useState<'all' | NpcRelationType>('all');
   const [expandedNpcId, setExpandedNpcId] = useState<string | null>(null);
@@ -184,7 +168,6 @@ export const LockerRoomTab: React.FC = () => {
   const curTierIdx = TIER_ORDER.indexOf(lr.tier);
   const nextTierKey = curTierIdx >= 0 && curTierIdx < TIER_ORDER.length - 1 ? TIER_ORDER[curTierIdx + 1] : null;
 
-  // Match engine getSeasonsAtCurrentClub + updateLockerRoomStatus standingScore
   let seasonsAtClub = 1;
   for (let i = game.seasonHistory.length - 1; i >= 0; i--) {
     if (game.seasonHistory[i].clubId === player.clubId) {
@@ -193,15 +176,6 @@ export const LockerRoomTab: React.FC = () => {
       break;
     }
   }
-  const clubAvg = club ? club.attack * 0.35 + club.midfield * 0.35 + club.defense * 0.3 : player.ovr;
-  const statusRank = SQUAD_STATUS_META[player.contract.squadStatus].rank;
-  const standingScore = Math.round(
-    lr.dressingRoomSupport * 0.55 +
-      player.mental.leadership * 0.22 +
-      clamp(seasonsAtClub, 0, 6) * 4.5 +
-      clamp((player.ovr - clubAvg) * 1.6, -12, 16) +
-      statusRank * 3.5,
-  );
 
   // Normalize faction influence percentages (handles both 0..1 decimals and 0..100 values)
   const rawInfluences = FACTION_IDS.map((fid) => Math.max(0.01, lr.factions[fid].influence));
@@ -222,37 +196,82 @@ export const LockerRoomTab: React.FC = () => {
     veterans: Math.max(1, floorPcts[2]),
   };
 
-  // Build concrete checklist for next tier promotion
-  const nextTierChecklist: { label: string; current: string; met: boolean }[] = [];
-  if (nextTierKey === 'fringe') {
-    nextTierChecklist.push({
-      label: '综合威望 ≥ 34',
-      current: `${standingScore}`,
-      met: standingScore >= 34,
+  // Qualitative fog-of-war dressing room feedback (zero raw formula or threshold leaks)
+  const qualitativeNotes: { text: string; tone: 'good' | 'neutral' | 'warn' }[] = [];
+  if (lr.tier === 'captain') {
+    qualitativeNotes.push({
+      text: '你已是更衣室绝对核心与袖标主人，全队遇事第一时间看向你的表态。',
+      tone: 'good',
     });
-  } else if (nextTierKey === 'regular') {
-    nextTierChecklist.push(
-      { label: '更衣室支持 ≥ 40', current: `${Math.round(lr.dressingRoomSupport)}`, met: lr.dressingRoomSupport >= 40 },
-      { label: '综合威望 ≥ 52', current: `${standingScore}`, met: standingScore >= 52 },
-    );
-  } else if (nextTierKey === 'core_leader') {
-    nextTierChecklist.push(
-      { label: '更衣室支持 ≥ 62', current: `${Math.round(lr.dressingRoomSupport)}`, met: lr.dressingRoomSupport >= 62 },
-      { label: '综合威望 ≥ 72', current: `${standingScore}`, met: standingScore >= 72 },
-    );
   } else if (nextTierKey === 'captain') {
-    const tenureMet = seasonsAtClub >= 2 || (player.age >= 25 && player.reputation >= 80);
-    nextTierChecklist.push(
-      { label: '更衣室支持 ≥ 78', current: `${Math.round(lr.dressingRoomSupport)}`, met: lr.dressingRoomSupport >= 78 },
-      { label: '领导力 ≥ 65', current: `${Math.round(player.mental.leadership)}`, met: player.mental.leadership >= 65 },
-      { label: '综合威望 ≥ 92', current: `${standingScore}`, met: standingScore >= 92 },
-      {
-        label: '队龄 ≥ 2 季（或 ≥25 岁且声望 ≥80）',
-        current: `${seasonsAtClub} 季 / ${player.age} 岁 / 声望 ${Math.round(player.reputation)}`,
-        met: tenureMet,
-      },
-    );
+    if (lr.dressingRoomSupport >= 70 && player.mental.leadership >= 60 && (seasonsAtClub >= 2 || player.reputation >= 75)) {
+      qualitativeNotes.push({
+        text: '你已进入下一任队长候选范围，多位队友期待你扛起更大责任。',
+        tone: 'good',
+      });
+    } else if (player.mental.leadership < 60) {
+      qualitativeNotes.push({
+        text: '主帅希望你在逆境下更多主动发声，展现更清晰的场上号召力。',
+        tone: 'neutral',
+      });
+    } else if (seasonsAtClub < 2 && player.reputation < 75) {
+      qualitativeNotes.push({
+        text: '在队内沉淀更多赛季与关键战资历，将自然推动你走近队长袖标。',
+        tone: 'neutral',
+      });
+    } else {
+      qualitativeNotes.push({
+        text: '距核心领袖仅一步之遥，保持高出勤与稳定发挥即可水到渠成。',
+        tone: 'good',
+      });
+    }
+  } else {
+    if (lr.dressingRoomSupport >= 65) {
+      qualitativeNotes.push({
+        text: '多位核心元老认可你的场上表现，你的话语在更衣室愈发有分量。',
+        tone: 'good',
+      });
+    } else if (lr.dressingRoomSupport >= 45) {
+      qualitativeNotes.push({
+        text: '队友对你态度友好，持续稳定的比赛贡献会帮助你升入更高层级。',
+        tone: 'neutral',
+      });
+    } else {
+      qualitativeNotes.push({
+        text: '你在队内的根基仍偏浅，需要通过积极互动与球场发挥赢得信任。',
+        tone: 'warn',
+      });
+    }
   }
+
+  const weakestFaction = FACTION_IDS.map((fid) => lr.factions[fid]).sort(
+    (a, b) => a.relation - b.relation,
+  )[0];
+  if (weakestFaction && weakestFaction.relation < 45) {
+    qualitativeNotes.push({
+      text: `部分${weakestFaction.name}成员对你仍持观望态度，适度主动沟通有助于缓和气氛。`,
+      tone: 'warn',
+    });
+  } else if (lr.factions.veterans.relation >= 68) {
+    qualitativeNotes.push({
+      text: '更衣室老将群体乐于为你站台，面对舆论风波时你并不孤单。',
+      tone: 'good',
+    });
+  }
+
+  if (currentManager && currentManager.trustInPlayer < 45) {
+    qualitativeNotes.push({
+      text: '教练组近期对你的信任出现波动，私下沟通战术定位或许是个契机。',
+      tone: 'warn',
+    });
+  } else if (currentManager && currentManager.trustInPlayer >= 75) {
+    qualitativeNotes.push({
+      text: '主帅在公开与私下场合均高度肯定你的职业素养与执行力。',
+      tone: 'good',
+    });
+  }
+
+  const finalQualitativeNotes = qualitativeNotes.slice(0, 3);
 
   // Exact buyout fee formula matching engine switchAgent()
   const rawBuyout = Math.round(
@@ -494,55 +513,126 @@ export const LockerRoomTab: React.FC = () => {
                   {tierKey === 'captain' && <Crown className="inline h-3.5 w-3.5 mr-1" style={{ color: 'var(--accent-gold)' }} />}
                   {meta.label}
                 </div>
-                <div className="mt-1 text-[10px] tabular-nums leading-snug" style={{ color: 'var(--text-muted)' }}>
-                  {TIER_REQUIREMENTS[tierKey].shortReq}
+                <div className="mt-1 text-[10px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                  {TIER_LABELS[tierKey].shortReq}
                 </div>
               </div>
             );
           })}
         </div>
 
-        {/* Next Tier Promotion Hint Strip */}
+        {/* Qualitative Fog-of-War Locker Room Feedback */}
         <div
-          className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          className="rounded-xl border px-4 py-3 space-y-2 text-xs"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold" style={{ color: nextTierKey ? 'var(--accent-sky)' : 'var(--accent-gold)' }}>
               {nextTierKey
-                ? `晋升「${LOCKER_TIER_META[nextTierKey].label}」条件：`
-                : '已登顶更衣室最高层级：队内绝对领袖 / 队长'}
+                ? `队内风向与评价（下一阶：${LOCKER_TIER_META[nextTierKey].label}）`
+                : '队内风向与评价：更衣室绝对领袖'}
             </span>
             <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              当前综合威望 <strong style={{ color: 'var(--text-primary)' }}>{standingScore}</strong>
-              {' · '}效力 <strong style={{ color: 'var(--text-primary)' }}>{seasonsAtClub}</strong> 季
+              效力本队 {seasonsAtClub} 季
             </span>
           </div>
-          {nextTierChecklist.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {nextTierChecklist.map((cond) => (
+          <ul className="space-y-1.5">
+            {finalQualitativeNotes.map((note, idx) => (
+              <li
+                key={idx}
+                className="flex items-start gap-2 text-[11.5px] leading-snug"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 <span
-                  key={cond.label}
-                  className="rounded-md border px-2 py-0.5 text-[10.5px] font-semibold tabular-nums"
+                  className="mt-1.5 h-1.5 w-1.5 rounded-full shrink-0"
                   style={{
-                    color: cond.met ? 'var(--accent-emerald)' : 'var(--accent-amber)',
-                    backgroundColor: cond.met
-                      ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
-                    borderColor: cond.met
-                      ? 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-amber) 34%, transparent)',
+                    backgroundColor:
+                      note.tone === 'good'
+                        ? 'var(--accent-emerald)'
+                        : note.tone === 'warn'
+                          ? 'var(--accent-amber)'
+                          : 'var(--accent-sky)',
+                  }}
+                />
+                <span>{note.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Weekly Proactive Locker Room Interactions */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+              每周更衣室主动互动
+            </span>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              主动经营关系网，每周可择一开展
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {(
+              [
+                {
+                  action: 'talk_manager' as const,
+                  title: '与主帅私下沟通',
+                  desc: '澄清战术角色与期待，稳步拉升教练信任',
+                  accent: 'var(--accent-emerald)',
+                  icon: UserCheck,
+                },
+                {
+                  action: 'mentor_session' as const,
+                  title: '向队内导师请教加练',
+                  desc: '汲取老将比赛经验，加深师徒情谊与特性感悟',
+                  accent: 'var(--accent-gold)',
+                  icon: Award,
+                },
+                {
+                  action: 'team_speech' as const,
+                  title: '更衣室动员发言',
+                  desc: '凝聚三大派系士气，树立领袖担当形象',
+                  accent: 'var(--accent-sky)',
+                  icon: MessageCircle,
+                },
+              ]
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.action}
+                  type="button"
+                  disabled={player.retired}
+                  onClick={() => performLockerRoomAction(item.action)}
+                  className="text-left rounded-xl border p-3.5 transition-all cursor-pointer hover:-translate-y-0.5 disabled:opacity-45 disabled:cursor-not-allowed flex items-start gap-3"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: `color-mix(in srgb, ${item.accent} 36%, var(--border-subtle))`,
                   }}
                 >
-                  {cond.met ? '✓ ' : '○ '}
-                  {cond.label}（{cond.current}）
-                </span>
-              ))}
-            </div>
-          )}
+                  <span
+                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                    style={{
+                      backgroundColor: `color-mix(in srgb, ${item.accent} 15%, transparent)`,
+                      color: item.accent,
+                    }}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                      {item.title}
+                    </div>
+                    <p className="text-[11px] leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {item.desc}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* 3 Factions */}

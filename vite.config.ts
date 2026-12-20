@@ -34,8 +34,11 @@ export default defineConfig({
           if (id.includes('/src/data/')) {
             return 'world-data';
           }
+          if (id.includes('/src/components/tabs/ScheduleMatchTab') || id.includes('/src/components/tabs/TrainingMedicalTab')) {
+            return 'ui-gameplay';
+          }
           if (id.includes('/src/components/tabs/')) {
-            return 'ui-tabs';
+            return 'ui-ecosystem';
           }
         },
       },

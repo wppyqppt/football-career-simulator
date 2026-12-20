@@ -56,6 +56,7 @@ import {
   estimateFairWeeklyWage,
 } from './contractAndTransfer';
 import {
+  createUniqueAutoManagerId,
   deriveManagerRelationTag,
   syncClubRelationships,
 } from './relationshipsAndLockerRoom';
@@ -253,16 +254,35 @@ function buildScoutReportFromHidden(
   const compPool = COMPARISON_PLAYERS[group][perceivedTier];
   const comparisonPlayer = rng.pick(compPool);
 
-  const growthHint =
-    hidden.growthCurve === 'early'
-      ? matchesObserved >= 15
+  let growthHint: string;
+  if (matchesObserved < 15) {
+    // 初步观察阶段：严禁泄露 16 岁真实成长曲线
+    const vagueHints = [
+      '样本尚少，成长节奏待持续观察。',
+      '球探初步评估：尚需更多正式比赛方能判断其爆发窗口。',
+      '目前资料有限，暂时无法断定其属于早熟型还是大器晚成型。',
+    ];
+    growthHint = rng.pick(vagueHints);
+  } else if (matchesObserved < 45) {
+    // 持续追踪阶段：大概率给出大致方向，仍保留少量模糊/误判迷雾
+    if (rng.chance(0.32)) {
+      growthHint = '持续追踪中：身体与球商发展速度仍在波动，成长曲线尚待进一步确认。';
+    } else if (hidden.growthCurve === 'early') {
+      growthHint = '追踪印象：早期成熟度高于同龄人，有望在青年阶段较快兑现天赋。';
+    } else if (hidden.growthCurve === 'late') {
+      growthHint = '追踪印象：目前尚未完全定型，后续几年仍可能迎来二次跃升。';
+    } else {
+      growthHint = '追踪印象：成长节奏相对平稳，持续比赛有助于稳步提升。';
+    }
+  } else {
+    // 深度球探 / 完全掌握：准确揭示真实曲线
+    growthHint =
+      hidden.growthCurve === 'early'
         ? '爆发节奏偏早，18~21岁是兑现天赋的黄金窗口。'
-        : '球探初步印象：成熟度颇高，或许能迅速适应一线队节奏。'
-      : hidden.growthCurve === 'late'
-        ? matchesObserved >= 15
+        : hidden.growthCurve === 'late'
           ? '典型大器晚成型，22~26岁仍有显著跃升空间。'
-          : '球探初步印象：目前尚显青涩，需要耐心等待身体与经验成熟。'
-        : '成长曲线均衡平稳，稳定出场即可稳步兑现上限。';
+          : '成长曲线均衡平稳，稳定出场即可稳步兑现上限。';
+  }
 
   const personalityTags: string[] = [];
   if (mental.professionalism >= 72) personalityTags.push('极其自律');
@@ -503,11 +523,21 @@ function generateAttributesForRole(
     physical: 1,
   };
   const baseTarget = 59 + ORIGIN_META[origin].baseCaDelta + rng.int(-2, 3);
+  const noisePerKey: Record<keyof CoreAttributes, number> = {
+    pace: rng.int(-5, 5),
+    shooting: rng.int(-5, 5),
+    passing: rng.int(-5, 5),
+    dribbling: rng.int(-5, 5),
+    defending: rng.int(-5, 5),
+    physical: rng.int(-5, 5),
+  };
+  const stDefCap = rng.int(36, 52);
+  const cbShtCap = rng.int(34, 50);
   const result = {} as CoreAttributes;
 
   for (const key of ATTR_KEYS) {
     const w = weights[key];
-    // Role-important stats start slightly higher
+    // Role-important stats start slightly higher (weights reallocate initial shape only)
     const roleBonus = (w - 1.0) * 6.5;
     const originBonus =
       origin === 'street_prodigy' && (key === 'dribbling' || key === 'pace')
@@ -517,12 +547,12 @@ function generateAttributesForRole(
           : origin === 'college_late_bloomer' && key === 'physical'
             ? 3
             : 0;
-    result[key] = clamp(Math.round(baseTarget + roleBonus + originBonus + rng.int(-5, 5)), 38, 78);
+    result[key] = clamp(Math.round(baseTarget + roleBonus + originBonus + noisePerKey[key]), 38, 78);
   }
 
   // Keep outfielder defending/shooting sanity realistic
-  if (position === 'ST' && result.defending > 55) result.defending = rng.int(36, 52);
-  if (position === 'CB' && result.shooting > 55) result.shooting = rng.int(34, 50);
+  if (position === 'ST' && result.defending > 55) result.defending = stDefCap;
+  if (position === 'CB' && result.shooting > 55) result.shooting = cbShtCap;
 
   return result;
 }
@@ -622,9 +652,17 @@ export function rollScoutProfile(
   }
 
   const nextRerolls = consume ? Math.max(0, draft.rerollsRemaining - 1) : draft.rerollsRemaining;
-  const rng = new SeededRNG(
-    `${draft.seed}|${draft.startYear}|${draft.position}|${draft.roleId}|${draft.nationality}|r${nextRerolls}|${dimension}`,
-  );
+  // Talent/hidden/origin/mental/scout RNG strictly excludes draft.roleId
+  // so switching tactical roles NEVER re-rolls PA or hidden attributes!
+  const coreSeedBase = `${draft.seed}|${draft.startYear}|${draft.position}|${draft.nationality}|r${nextRerolls}`;
+  const originRng = new SeededRNG(`${coreSeedBase}|origin`);
+  const talentRng = new SeededRNG(`${coreSeedBase}|talent`);
+  const attrRng = new SeededRNG(`${coreSeedBase}|attrs`);
+  const hiddenRng = new SeededRNG(`${coreSeedBase}|hidden`);
+  const traitsRng = new SeededRNG(`${coreSeedBase}|traits`);
+  const scoutRng = new SeededRNG(`${coreSeedBase}|scout`);
+  const offersRng = new SeededRNG(`${coreSeedBase}|offers`);
+
   const role = getRoleById(draft.roleId) ?? getRolesByPosition(draft.position)[0];
   const prev = draft.generatedProfile;
 
@@ -639,26 +677,27 @@ export function rollScoutProfile(
   const origin: BackgroundOrigin =
     prev && dimension !== 'all' && dimension !== 'origin'
       ? prev.origin
-      : rng.pick(origins);
+      : originRng.pick(origins);
 
   const rerollTalent = !prev || dimension === 'all' || dimension === 'talent' || dimension === 'origin';
   const attributes = rerollTalent
-    ? generateAttributesForRole(draft.position, role.id, origin, rng)
+    ? generateAttributesForRole(draft.position, role.id, origin, attrRng)
     : { ...prev.attributes };
   const mental = rerollTalent
-    ? generateMentalAttributes(origin, rng)
+    ? generateMentalAttributes(origin, talentRng)
     : { ...prev.mental };
   const ovr = computeOvr(attributes, draft.position, role.attrWeights);
   const hidden = rerollTalent
-    ? generateHiddenProfile(ovr, origin, rng)
+    ? { ...generateHiddenProfile(0, origin, hiddenRng), ca: ovr }
     : { ...prev.hidden, ca: ovr };
+  hidden.pa = Math.max(ovr + 6, hidden.pa);
   const initialTraits = rerollTalent
-    ? pickInitialTraits(draft.position, rng)
+    ? pickInitialTraits(draft.position, traitsRng)
     : prev.initialTraits.map((t) => ({ ...t }));
 
   // Update scout report whenever talent/origin rolls
   const scoutReport = rerollTalent
-    ? buildScoutReportFromHidden(draft.position, hidden, mental, origin, 0, null, rng)
+    ? buildScoutReportFromHidden(draft.position, hidden, mental, origin, 0, null, scoutRng)
     : { ...prev.scoutReport, scoutNotes: [...prev.scoutReport.scoutNotes] };
 
   const draftWithPartial: CreationDraft = {
@@ -679,7 +718,7 @@ export function rollScoutProfile(
 
   const rerollOffers = !prev || dimension === 'all' || dimension === 'offers';
   const academyOffers = rerollOffers
-    ? buildAcademyOffers(draftWithPartial, ovr, options?.customPack, rng.fork('offers'))
+    ? buildAcademyOffers(draftWithPartial, ovr, options?.customPack, offersRng)
     : prev.academyOffers.map((o) => ({ ...o, initialTerms: { ...o.initialTerms } }));
 
   draftWithPartial.generatedProfile!.academyOffers = academyOffers;
@@ -691,8 +730,11 @@ export function generateQuickThreeCandidates(
   startYear = 2025,
   seed?: string,
 ): CreationDraft[] {
-  const baseSeed = seed && seed.trim().length > 0 ? seed.trim() : generateReadableSeed();
-  const rng = new SeededRNG(`${baseSeed}|quick3|${mode}|${startYear}`);
+  const safeYear = clamp(Math.round(startYear), 2014, 2025);
+  // Purely deterministic from (seed + startYear + mode) — NEVER uses Date.now()
+  const baseSeed =
+    seed && seed.trim().length > 0 ? seed.trim() : `QUICK-${safeYear}-${mode}`;
+  const rng = new SeededRNG(`${baseSeed}|quick3|${mode}|${safeYear}`);
 
   const templates: { position: Position; nationality: string; shirtNumber: number }[] = [
     { position: rng.pick(['ST', 'LW', 'RW'] as const), nationality: rng.pick(['ESP', 'BRA', 'FRA', 'ENG', 'CHN'] as const), shirtNumber: rng.pick([9, 7, 11]) },
@@ -707,7 +749,7 @@ export function generateQuickThreeCandidates(
     const role = cRng.pick(roles);
     const draft: CreationDraft = {
       mode,
-      startYear: clamp(Math.round(startYear), 2014, 2025),
+      startYear: safeYear,
       seed: candidateSeed,
       name: generateRandomPlayerName(tpl.nationality, cRng),
       nationality: tpl.nationality,
@@ -784,6 +826,7 @@ function pickStartingAgent(countryCode: string, rng: SeededRNG): AgentEntity {
 function ensureClubManager(
   managers: Record<string, ManagerEntity>,
   club: ClubData,
+  season: number,
   rng: SeededRNG,
 ): ManagerEntity {
   const existing = Object.values(managers).find((m) => m.currentClubId === club.id);
@@ -812,7 +855,7 @@ function ensureClubManager(
 
   // Fallback synthetic manager so every club always has a boss
   const pool = getCountrySafe(club.countryCode);
-  const newId = `mgr_syn_${club.id}`;
+  const newId = createUniqueAutoManagerId(club.id, season, managers);
   const synthetic: ManagerEntity = {
     id: newId,
     name: `${rng.pick(pool.firstNames)}·${rng.pick(pool.lastNames)}`,
@@ -988,8 +1031,11 @@ export function createGameStateFromDraft(
     imprints: [],
     medical: createInitialMedicalProfile(),
     clubId: chosenClub.id,
+    isFreeAgent: false,
     contract: initialTerms,
+    parentContract: null,
     preSignedContract: null,
+    formerClubIds: [chosenClub.id],
     finance: {
       balance: initialTerms.signingBonus + (profile.origin === 'football_dynasty' ? 45_000 : 12_000),
       careerEarningsNet: initialTerms.signingBonus,
@@ -1012,6 +1058,7 @@ export function createGameStateFromDraft(
     nationalTeamAssists: 0,
     nationalTeamCallUp: false,
     currentSeasonStats: seasonStats,
+    competitionStats: {},
     trainingFocus: readyDraft.position === 'GK' ? 'dribbling' : readyDraft.position === 'CB' ? 'defending' : 'shooting',
     trainingIntensity: 'standard',
     retired: false,
@@ -1021,7 +1068,7 @@ export function createGameStateFromDraft(
   recalculatePlayerOvrAndMarketValue(player, chosenClub.reputation, role?.attrWeights);
 
   // Initialize manager assignment for starting club
-  ensureClubManager(built.managers, chosenClub, rng);
+  ensureClubManager(built.managers, chosenClub, readyDraft.startYear, rng);
 
   const world = {
     eraStartYear: built.eraStartYear,
@@ -1042,6 +1089,7 @@ export function createGameStateFromDraft(
   const state: GameState = {
     saveId: `save_${readyDraft.seed}_${now}`,
     version: '1.0.0',
+    schemaVersion: 2,
     mode: readyDraft.mode,
     seed: readyDraft.seed,
     prngState: rng.getState(),
@@ -1051,8 +1099,26 @@ export function createGameStateFromDraft(
     world,
     relationships: [],
     fixtures: [],
+    weekContext: {
+      season: readyDraft.startYear,
+      week: 1,
+      completedFixtureIds: [],
+      matchLoad: 0,
+      matchMinutes: 0,
+      injectionExposure: 0,
+      trainingSettled: false,
+    },
+    schedulerBudget: {
+      season: readyDraft.startYear,
+      aTierStopsUsed: 0,
+      aTierBudgetMax: 7,
+      lastATierStopWeek: -99,
+      lastHighAcwrAlertWeek: -99,
+      lastContractAlertSeason: -1,
+    },
     activeLiveMatch: null,
     pendingOffers: [],
+    pendingLoanBuyout: null,
     activeNegotiation: null,
     negotiationCooldowns: {},
     pendingEvent: null,
@@ -1072,12 +1138,14 @@ export function createGameStateFromDraft(
     ],
     pendingSeasonSummary: null,
     autoStop: {
+      preset: 'balanced',
       stopOnKeyMatch: true,
       stopOnHighAcwrOrInjury: true,
       stopOnTransferOrContract: true,
       stopOnStoryEvent: true,
       stopOnTransferWindow: true,
       stopOnMonthEnd: false,
+      autoPlayStyle: 'balanced',
     },
     tutorialStep: readyDraft.mode === 'tutorial' ? 0 : 99,
     lastUpdatedAt: now,

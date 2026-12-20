@@ -48,6 +48,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   const loadSave = useGameStore((s) => s.loadSave);
   const deleteSave = useGameStore((s) => s.deleteSave);
   const exportCurrentSaveJson = useGameStore((s) => s.exportCurrentSaveJson);
+  const exportCareerShareReportJson = useGameStore((s) => s.exportCareerShareReportJson);
   const importSaveJson = useGameStore((s) => s.importSaveJson);
   const importCustomPackJson = useGameStore((s) => s.importCustomPackJson);
   const removeCustomPack = useGameStore((s) => s.removeCustomPack);
@@ -60,6 +61,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [importText, setImportText] = useState('');
+  const [importAsCopy, setImportAsCopy] = useState(true);
   const [importStatus, setImportStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const saveFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -106,10 +108,26 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `pitchside_${game.player.name}_${game.season}_W${game.week}.json`;
+    a.download = `pitchside_backup_${game.player.name}_${game.season}_W${game.week}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    pushToast('已生成 JSON 存档下载文件。', 'success');
+    pushToast('已生成完整备份存档下载文件。', 'success');
+  };
+
+  const handleDownloadShareReport = () => {
+    const json = exportCareerShareReportJson();
+    if (!json || !game) {
+      pushToast('当前无进行中生涯可生成分享报告。', 'warning');
+      return;
+    }
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pitchside_share_${game.player.name}_${game.season}_W${game.week}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast('已导出无剧透生涯分享报告（不含隐藏 PA 与概率）。', 'success');
   };
 
   const handleCopyJson = () => {
@@ -121,12 +139,21 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
     void copyText(json, 'json', '已复制完整存档 JSON 至剪贴板。');
   };
 
+  const handleCopyShareReport = () => {
+    const json = exportCareerShareReportJson();
+    if (!json) {
+      pushToast('当前无进行中生涯可复制分享报告。', 'warning');
+      return;
+    }
+    void copyText(json, 'share', '已复制无剧透生涯分享报告 JSON。');
+  };
+
   const handleImportSave = async () => {
     if (!importText.trim()) {
       setImportStatus({ ok: false, msg: '请先粘贴存档 JSON 或选择文件。' });
       return;
     }
-    const res = await importSaveJson(importText);
+    const res = await importSaveJson(importText, { asCopy: importAsCopy });
     setImportStatus({ ok: res.ok, msg: res.message });
     if (res.ok) {
       setImportText('');
@@ -471,29 +498,85 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                         {copiedKey === 'seed' ? '已复制' : '复制种子'}
                       </button>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={handleDownloadJson}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer"
-                        style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div
+                        className="rounded-lg border p-3 space-y-2"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        一键下载 .json 存档
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyJson}
-                        className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                        <div>
+                          <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                            完整备份存档
+                          </div>
+                          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            含完整世界进度，仅用于本地/跨设备恢复。
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleDownloadJson}
+                            className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-bold cursor-pointer"
+                            style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            导出完整存档（用于恢复）
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCopyJson}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {copiedKey === 'json' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                            {copiedKey === 'json' ? '已复制' : '复制'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        className="rounded-lg border p-3 space-y-2"
                         style={{
-                          borderColor: 'var(--border-strong)',
                           backgroundColor: 'var(--bg-surface)',
-                          color: 'var(--text-primary)',
+                          borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, var(--border-subtle))',
                         }}
                       >
-                        {copiedKey === 'json' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copiedKey === 'json' ? '已复制 JSON' : '复制 JSON 文本'}
-                      </button>
+                        <div>
+                          <div className="text-xs font-bold" style={{ color: 'var(--accent-gold)' }}>
+                            无剧透生涯分享报告
+                          </div>
+                          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            已剥离隐藏 PA、内部概率与随机状态，安心晒图交流。
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleDownloadShareReport}
+                            className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-bold cursor-pointer"
+                            style={{ backgroundColor: 'var(--accent-gold)', color: '#1b1404' }}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            导出无剧透分享报告
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCopyShareReport}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-strong)',
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {copiedKey === 'share' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                            {copiedKey === 'share' ? '已复制' : '复制'}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </>
                 ) : (
@@ -542,6 +625,15 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                     color: 'var(--text-primary)',
                   }}
                 />
+                <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none" style={{ color: 'var(--text-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={importAsCopy}
+                    onChange={(e) => setImportAsCopy(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-emerald-500 cursor-pointer"
+                  />
+                  <span>作为新存档副本导入（不覆盖同 ID 旧档）</span>
+                </label>
                 {importStatus && (
                   <p
                     className="text-xs font-medium"

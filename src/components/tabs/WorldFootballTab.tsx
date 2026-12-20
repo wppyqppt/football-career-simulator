@@ -12,9 +12,10 @@ import {
   TrendingUp,
   Trophy,
 } from 'lucide-react';
-import type { ContinentalCompetitionState, LeagueData, LeagueTableRow } from '../../engine/types';
+import type { ContinentalCompetitionState, DomesticCupTie, LeagueData } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
 import { formatSeasonLabel } from '../../engine/constants';
+import { sortStandings } from '../../engine/worldSim';
 import { useGameStore } from '../../store/useGameStore';
 
 type WorldSubView = 'leagues' | 'continental' | 'awards';
@@ -74,17 +75,6 @@ function getZoneColor(
   return { color: null, label: null };
 }
 
-function sortTableRows(rows: LeagueTableRow[]): LeagueTableRow[] {
-  return [...rows].sort((a, b) => {
-    if (b.points !== a.points) return b.points - a.points;
-    const gdA = a.gf - a.ga;
-    const gdB = b.gf - b.ga;
-    if (gdB !== gdA) return gdB - gdA;
-    if (b.gf !== a.gf) return b.gf - a.gf;
-    return a.clubId.localeCompare(b.clubId);
-  });
-}
-
 function formatUclFormatLabel(format: ContinentalCompetitionState['format']): string {
   if (format === 'swiss_36') return '36队瑞士轮（2024/25起新制）';
   if (format === 'group_32') return '32队小组赛（经典赛制）';
@@ -118,8 +108,29 @@ export const WorldFootballTab: React.FC = () => {
     availableGroupLeagues[0] ??
     Object.values(world.leagues)[0];
 
-  const activeRows = activeLeague ? sortTableRows(world.standings[activeLeague.id] ?? []) : [];
+  const activeRows = activeLeague
+    ? sortStandings(world.standings[activeLeague.id] ?? [], world.clubs)
+    : [];
   const activeCountry = activeLeague ? COUNTRIES_MAP[activeLeague.countryCode] : undefined;
+  const activeCup = activeLeague
+    ? world.domesticCups?.[activeLeague.countryCode] ??
+      (playerClub ? world.domesticCups?.[playerClub.countryCode] : undefined)
+    : playerClub
+      ? world.domesticCups?.[playerClub.countryCode]
+      : undefined;
+  const cupRounds = (() => {
+    if (!activeCup) return [] as { roundIndex: number; roundName: string; ties: DomesticCupTie[] }[];
+    const byRound = new Map<number, { roundIndex: number; roundName: string; ties: DomesticCupTie[] }>();
+    for (const tie of activeCup.ties) {
+      let bucket = byRound.get(tie.roundIndex);
+      if (!bucket) {
+        bucket = { roundIndex: tie.roundIndex, roundName: tie.roundName, ties: [] };
+        byRound.set(tie.roundIndex, bucket);
+      }
+      bucket.ties.push(tie);
+    }
+    return Array.from(byRound.values()).sort((a, b) => a.roundIndex - b.roundIndex);
+  })();
 
   const handleGroupChange = (nextGroup: LeagueGroupId) => {
     setGroup(nextGroup);
@@ -451,6 +462,109 @@ export const WorldFootballTab: React.FC = () => {
               </table>
             </div>
           </div>
+
+          {/* Domestic Cup Knockout Bracket Card */}
+          {activeCup && cupRounds.length > 0 && (
+            <div
+              className="overflow-hidden rounded-2xl border"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+              >
+                <div className="flex items-center gap-2">
+                  <Trophy className="h-4 w-4" style={{ color: 'var(--accent-gold)' }} />
+                  <h3 className="text-sm sm:text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    {activeCup.name} · 淘汰赛赛程
+                  </h3>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {COUNTRIES_MAP[activeCup.countryCode]?.name ?? activeCup.countryCode} · {formatSeasonLabel(activeCup.season)}
+                  </span>
+                </div>
+                {activeCup.championClubId ? (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                    style={{
+                      color: 'var(--accent-gold)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                      borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
+                    }}
+                  >
+                    <Crown className="h-3.5 w-3.5" />
+                    冠军：{world.clubs[activeCup.championClubId]?.name ?? activeCup.championClubId}
+                  </span>
+                ) : (
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    进行中（16强 → 决赛）
+                  </span>
+                )}
+              </div>
+
+              <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+                {cupRounds.map((round) => (
+                  <div
+                    key={round.roundIndex}
+                    className="rounded-xl border p-3 space-y-2"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--accent-gold)' }}>
+                      <span>{round.roundName}</span>
+                      <span className="tabular-nums font-normal" style={{ color: 'var(--text-muted)' }}>
+                        W{round.ties[0]?.week}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {round.ties.map((tie) => {
+                        const home = world.clubs[tie.homeClubId]?.shortName ?? world.clubs[tie.homeClubId]?.name ?? tie.homeClubId;
+                        const away = world.clubs[tie.awayClubId]?.shortName ?? world.clubs[tie.awayClubId]?.name ?? tie.awayClubId;
+                        const involvesPlayer = tie.homeClubId === player.clubId || tie.awayClubId === player.clubId;
+                        const homeWon = tie.played && tie.winnerClubId === tie.homeClubId;
+                        const awayWon = tie.played && tie.winnerClubId === tie.awayClubId;
+                        return (
+                          <div
+                            key={tie.id}
+                            className="rounded-lg border px-2.5 py-1.5 text-[11px]"
+                            style={{
+                              backgroundColor: involvesPlayer
+                                ? 'color-mix(in srgb, var(--accent-emerald) 12%, var(--bg-surface))'
+                                : 'var(--bg-surface)',
+                              borderColor: involvesPlayer
+                                ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
+                                : 'var(--border-subtle)',
+                            }}
+                          >
+                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+                              <span
+                                className={`truncate text-right ${homeWon ? 'font-black' : ''}`}
+                                style={{ color: homeWon ? 'var(--accent-emerald)' : tie.played && !homeWon ? 'var(--text-muted)' : 'var(--text-primary)' }}
+                              >
+                                {home}
+                              </span>
+                              <span className="font-bold tabular-nums px-1.5 py-0.5 rounded text-[10px]" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}>
+                                {tie.played ? `${tie.homeScore}:${tie.awayScore}` : 'vs'}
+                              </span>
+                              <span
+                                className={`truncate text-left ${awayWon ? 'font-black' : ''}`}
+                                style={{ color: awayWon ? 'var(--accent-emerald)' : tie.played && !awayWon ? 'var(--text-muted)' : 'var(--text-primary)' }}
+                              >
+                                {away}
+                              </span>
+                            </div>
+                            {tie.played && tie.decidedByPenalties && (
+                              <div className="text-center text-[9.5px] mt-0.5" style={{ color: 'var(--accent-amber)' }}>
+                                点球大战晋级
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -564,66 +678,181 @@ export const WorldFootballTab: React.FC = () => {
                   )}
                 </div>
 
-                <div className="overflow-x-auto max-h-[420px]">
-                  <table className="w-full border-collapse text-xs">
-                    <thead className="sticky top-0" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      <tr className="border-b text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                        <th className="py-2 pl-4 pr-2 text-left">#</th>
-                        <th className="py-2 px-2 text-left">球队</th>
-                        <th className="py-2 px-2 text-right">赛</th>
-                        <th className="py-2 px-2 text-right">胜/平/负</th>
-                        <th className="py-2 px-2 text-right">净胜</th>
-                        <th className="py-2 pl-2 pr-4 text-right">分</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortTableRows(activeComp.leaguePhaseTable).length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-10 text-center" style={{ color: 'var(--text-muted)' }}>
-                            赛事阶段尚未生成积分数据。
-                          </td>
-                        </tr>
-                      ) : (
-                        sortTableRows(activeComp.leaguePhaseTable).map((row, i) => {
-                          const club = world.clubs[row.clubId];
-                          const isPlayer = row.clubId === player.clubId;
-                          const gd = row.gf - row.ga;
-                          return (
-                            <tr
-                              key={row.clubId}
-                              className="border-b last:border-b-0"
-                              style={{
-                                borderColor: 'var(--border-subtle)',
-                                backgroundColor: isPlayer
-                                  ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
-                                  : 'transparent',
-                              }}
-                            >
-                              <td className="py-2 pl-4 pr-2 tabular-nums font-bold" style={{ color: 'var(--text-secondary)' }}>
-                                {i + 1}
-                              </td>
-                              <td className="py-2 px-2 font-semibold" style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
-                                {club?.name ?? row.clubId}
-                              </td>
-                              <td className="py-2 px-2 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                                {row.played}
-                              </td>
-                              <td className="py-2 px-2 text-right tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                                {row.won}/{row.drawn}/{row.lost}
-                              </td>
-                              <td className="py-2 px-2 text-right tabular-nums" style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
-                                {gd > 0 ? `+${gd}` : gd}
-                              </td>
-                              <td className="py-2 pl-2 pr-4 text-right font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                                {row.points}
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                {activeComp.format === 'group_32' && activeComp.groups && activeComp.groups.length > 0 ? (
+                  <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[540px] overflow-y-auto">
+                    {activeComp.groups.map((grp) => {
+                      const rows = sortStandings(grp.table, world.clubs);
+                      return (
+                        <div
+                          key={grp.groupId}
+                          className="rounded-xl border overflow-hidden"
+                          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div
+                            className="px-3 py-1.5 text-[11px] font-extrabold border-b flex items-center justify-between"
+                            style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent-sky)', backgroundColor: 'var(--bg-surface)' }}
+                          >
+                            <span>{grp.groupId} 组</span>
+                            <span className="text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                              前2晋级淘汰赛
+                            </span>
+                          </div>
+                          <table className="w-full border-collapse text-[11px]">
+                            <thead>
+                              <tr className="border-b text-[10px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                                <th className="py-1 pl-2.5 pr-1 text-left">#</th>
+                                <th className="py-1 px-1 text-left">球队</th>
+                                <th className="py-1 px-1 text-right">赛</th>
+                                <th className="py-1 px-1 text-right">净</th>
+                                <th className="py-1 pl-1 pr-2.5 text-right">分</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rows.map((row, idx) => {
+                                const club = world.clubs[row.clubId];
+                                const isPlayer = row.clubId === player.clubId;
+                                const gd = row.gf - row.ga;
+                                const qualifies = idx < 2;
+                                return (
+                                  <tr
+                                    key={row.clubId}
+                                    className="border-b last:border-b-0"
+                                    style={{
+                                      borderColor: 'var(--border-subtle)',
+                                      backgroundColor: isPlayer
+                                        ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                                        : 'transparent',
+                                      boxShadow: qualifies ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
+                                    }}
+                                  >
+                                    <td className="py-1.5 pl-2.5 pr-1 font-bold tabular-nums" style={{ color: qualifies ? 'var(--accent-emerald)' : 'var(--text-muted)' }}>
+                                      {idx + 1}
+                                    </td>
+                                    <td className={`py-1.5 px-1 truncate max-w-[110px] ${isPlayer ? 'font-black' : 'font-medium'}`} style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
+                                      {club?.shortName ?? club?.name ?? row.clubId}
+                                    </td>
+                                    <td className="py-1.5 px-1 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                                      {row.played}
+                                    </td>
+                                    <td className="py-1.5 px-1 text-right tabular-nums" style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                                      {gd > 0 ? `+${gd}` : gd}
+                                    </td>
+                                    <td className="py-1.5 pl-1 pr-2.5 text-right font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                                      {row.points}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <>
+                    {activeComp.format === 'swiss_36' && (
+                      <div
+                        className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-[11px] border-b"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-1.5 rounded-sm" style={{ backgroundColor: 'var(--accent-emerald)' }} />
+                          1–8 名：直通 16 强
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-1.5 rounded-sm" style={{ backgroundColor: 'var(--accent-sky)' }} />
+                          9–24 名：淘汰赛附加赛
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-2.5 w-1.5 rounded-sm" style={{ backgroundColor: 'var(--border-strong)' }} />
+                          25–36 名：直接出局
+                        </span>
+                        <span className="ml-auto text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          36 队 · 8 轮单联赛阶段
+                        </span>
+                      </div>
+                    )}
+                    <div className="overflow-x-auto max-h-[480px]">
+                      <table className="w-full border-collapse text-xs">
+                        <thead className="sticky top-0" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                          <tr className="border-b text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                            <th className="py-2 pl-4 pr-2 text-left">#</th>
+                            <th className="py-2 px-2 text-left">球队</th>
+                            <th className="py-2 px-2 text-right">赛</th>
+                            <th className="py-2 px-2 text-right">胜/平/负</th>
+                            <th className="py-2 px-2 text-right">净胜</th>
+                            <th className="py-2 pl-2 pr-4 text-right">分</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(() => {
+                            const compRows = sortStandings(activeComp.leaguePhaseTable, world.clubs);
+                            if (compRows.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan={6} className="py-10 text-center" style={{ color: 'var(--text-muted)' }}>
+                                    赛事阶段尚未生成积分数据。
+                                  </td>
+                                </tr>
+                              );
+                            }
+                            return compRows.map((row, i) => {
+                              const pos = i + 1;
+                              const club = world.clubs[row.clubId];
+                              const isPlayer = row.clubId === player.clubId;
+                              const gd = row.gf - row.ga;
+                              const swissColor =
+                                activeComp.format === 'swiss_36'
+                                  ? pos <= 8
+                                    ? 'var(--accent-emerald)'
+                                    : pos <= 24
+                                      ? 'var(--accent-sky)'
+                                      : null
+                                  : null;
+                              const isDivider = activeComp.format === 'swiss_36' && (pos === 8 || pos === 24);
+                              return (
+                                <tr
+                                  key={row.clubId}
+                                  className="last:border-b-0"
+                                  style={{
+                                    borderBottom: isDivider
+                                      ? `2px dashed ${pos === 8 ? 'var(--accent-emerald)' : 'var(--accent-sky)'}`
+                                      : '1px solid var(--border-subtle)',
+                                    backgroundColor: isPlayer
+                                      ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
+                                      : 'transparent',
+                                    boxShadow: swissColor ? `inset 3px 0 0 ${swissColor}` : undefined,
+                                    opacity: activeComp.format === 'swiss_36' && pos > 24 && !isPlayer ? 0.72 : 1,
+                                  }}
+                                >
+                                  <td className="py-2 pl-4 pr-2 tabular-nums font-bold" style={{ color: swissColor ?? 'var(--text-secondary)' }}>
+                                    {pos}
+                                  </td>
+                                  <td className="py-2 px-2 font-semibold" style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
+                                    {club?.name ?? row.clubId}
+                                  </td>
+                                  <td className="py-2 px-2 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                                    {row.played}
+                                  </td>
+                                  <td className="py-2 px-2 text-right tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                                    {row.won}/{row.drawn}/{row.lost}
+                                  </td>
+                                  <td className="py-2 px-2 text-right tabular-nums" style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                                    {gd > 0 ? `+${gd}` : gd}
+                                  </td>
+                                  <td className="py-2 pl-2 pr-4 text-right font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                                    {row.points}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div

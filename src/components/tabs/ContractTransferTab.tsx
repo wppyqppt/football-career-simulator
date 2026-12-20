@@ -20,12 +20,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AcquisitionRoute,
   ContractTerms,
   LifestyleTier,
   LoanOptionType,
   ReleaseClauseType,
   SquadStatus,
   TransferOffer,
+  WinterExitPath,
 } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
 import {
@@ -74,6 +76,18 @@ const LOAN_LABELS: Record<LoanOptionType, string> = {
   mandatory_buy: '强制买断租借',
 };
 
+const ACQUISITION_ROUTE_META: Record<
+  AcquisitionRoute,
+  { label: string; color: string; highlight?: boolean }
+> = {
+  negotiated: { label: '常规谈判', color: 'var(--accent-emerald)' },
+  release_clause: { label: '🔥 砸解约金', color: 'var(--accent-crimson)', highlight: true },
+  relegation_clause: { label: '降级违约金', color: 'var(--accent-amber)', highlight: true },
+  ucl_clause: { label: '欧冠专属违约金', color: 'var(--accent-sky)', highlight: true },
+  bosman: { label: '博斯曼免签', color: 'var(--accent-gold)', highlight: true },
+  free_agent: { label: '自由身试训', color: 'var(--accent-emerald)', highlight: true },
+};
+
 const LIFESTYLE_ORDER: LifestyleTier[] = ['frugal', 'comfortable', 'luxury', 'extravagant'];
 
 const LIFESTYLE_DESC: Record<LifestyleTier, string> = {
@@ -111,12 +125,14 @@ export const ContractTransferTab: React.FC = () => {
   const walkAwayDeal = useGameStore((s) => s.walkAwayDeal);
   const declineOffer = useGameStore((s) => s.declineOffer);
   const submitTransferRequest = useGameStore((s) => s.submitTransferRequest);
+  const submitWinterExitRequest = useGameStore((s) => s.submitWinterExitRequest);
   const setLifestyle = useGameStore((s) => s.setLifestyle);
   const upgradeStaff = useGameStore((s) => s.upgradeStaff);
 
   const activeNeg = game?.activeNegotiation ?? null;
   const [demand, setDemand] = useState<ContractTerms | null>(null);
   const [expandedOfferId, setExpandedOfferId] = useState<string | null>(null);
+  const [showOfferCompare, setShowOfferCompare] = useState(true);
   const [selectedCompetitorIdx, setSelectedCompetitorIdx] = useState<Record<string, number>>({});
 
   useEffect(() => {
@@ -141,16 +157,19 @@ export const ContractTransferTab: React.FC = () => {
   const expectedPct = Math.round(expectedRatio * 100);
   const contractYearsLeft = Math.max(0, contract.endSeason - season);
 
+  const isFreeAgent = Boolean(player.isFreeAgent);
+  const displayWageGross = isFreeAgent ? 0 : contract.weeklyWageGross;
+  const displayWageNet = isFreeAgent ? 0 : contract.weeklyWageNet;
   const staffWeeklyTotal =
     PRIVATE_STAFF_WEEKLY_FEES.physio[fin.privateStaff.physioLevel] +
     PRIVATE_STAFF_WEEKLY_FEES.fitnessCoach[fin.privateStaff.fitnessCoachLevel] +
     PRIVATE_STAFF_WEEKLY_FEES.prTeam[fin.privateStaff.prTeamLevel];
   const weeklyNetFlow =
-    contract.weeklyWageNet + fin.weeklySponsorshipIncome - staffWeeklyTotal - fin.weeklyExpense;
+    displayWageNet + fin.weeklySponsorshipIncome - staffWeeklyTotal - fin.weeklyExpense;
 
   const summerOpen = isSummerWindow(week);
   const winterOpen = isWinterWindow(week);
-  const bosmanOpen = contractYearsLeft <= 1;
+  const bosmanOpen = !isFreeAgent && contract.endSeason <= season && week >= 27;
 
   // Negotiation helpers
   const negClub = activeNeg ? world.clubs[activeNeg.clubId] : undefined;
@@ -180,8 +199,11 @@ export const ContractTransferTab: React.FC = () => {
   };
 
   const renderOfferTypeBadge = (offer: TransferOffer) => {
+    if (offer.acquisitionRoute && offer.acquisitionRoute !== 'negotiated') {
+      return ACQUISITION_ROUTE_META[offer.acquisitionRoute];
+    }
     if (offer.type === 'bosman') {
-      return { label: '博斯曼免签', color: 'var(--accent-gold)' };
+      return ACQUISITION_ROUTE_META.bosman;
     }
     if (offer.type === 'loan') {
       return {
@@ -619,6 +641,39 @@ export const ContractTransferTab: React.FC = () => {
         </div>
       )}
 
+      {/* =============== FREE AGENT STATUS BANNER =============== */}
+      {isFreeAgent && (
+        <div
+          className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, var(--bg-surface))',
+            borderColor: 'color-mix(in srgb, var(--accent-crimson) 45%, transparent)',
+          }}
+        >
+          <div className="flex items-start gap-2.5 text-sm">
+            <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--accent-crimson)' }} />
+            <div>
+              <div className="font-extrabold" style={{ color: 'var(--accent-crimson)' }}>
+                当前自由球员（零周薪，生活棘轮开销照扣）
+              </div>
+              <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                当前每周仍需承担 {formatMoney(fin.weeklyExpense + staffWeeklyTotal)} 支出，请优先评估下方免签/自由身试训报价尽快签约！
+              </p>
+            </div>
+          </div>
+          <span
+            className="rounded-full border px-3 py-1 text-xs font-bold tabular-nums"
+            style={{
+              color: 'var(--accent-gold)',
+              borderColor: 'color-mix(in srgb, var(--accent-gold) 40%, transparent)',
+              backgroundColor: 'var(--bg-elevated)',
+            }}
+          >
+            可用报价：{pendingOffers.length} 份
+          </span>
+        </div>
+      )}
+
       {/* =============== PRE-SIGNED BOSMAN NOTICE =============== */}
       {player.preSignedContract && (
         <div
@@ -656,18 +711,24 @@ export const ContractTransferTab: React.FC = () => {
             <span
               className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
               style={{
-                color: contractYearsLeft <= 1 ? 'var(--accent-amber)' : 'var(--accent-emerald)',
-                backgroundColor:
-                  contractYearsLeft <= 1
+                color: isFreeAgent
+                  ? 'var(--accent-crimson)'
+                  : contractYearsLeft <= 1
+                    ? 'var(--accent-amber)'
+                    : 'var(--accent-emerald)',
+                backgroundColor: isFreeAgent
+                  ? 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)'
+                  : contractYearsLeft <= 1
                     ? 'color-mix(in srgb, var(--accent-amber) 14%, transparent)'
                     : 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
-                borderColor:
-                  contractYearsLeft <= 1
+                borderColor: isFreeAgent
+                  ? 'color-mix(in srgb, var(--accent-crimson) 38%, transparent)'
+                  : contractYearsLeft <= 1
                     ? 'color-mix(in srgb, var(--accent-amber) 38%, transparent)'
                     : 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)',
               }}
             >
-              {contractYearsLeft === 0 ? '合同本季到期' : `剩余 ${contractYearsLeft} 赛季`}
+              {isFreeAgent ? '自由身无合同' : contractYearsLeft === 0 ? '合同本季到期' : `剩余 ${contractYearsLeft} 赛季`}
             </span>
           </div>
 
@@ -675,17 +736,17 @@ export const ContractTransferTab: React.FC = () => {
             <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属俱乐部 / 起止</div>
               <div className="mt-1 text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
-                {club?.name ?? contract.clubId}
+                {isFreeAgent ? '自由球员（待签约）' : club?.name ?? contract.clubId}
               </div>
               <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                {formatSeasonLabel(contract.startSeason)} → {contract.endSeason}
+                {isFreeAgent ? '当前无生效俱乐部合同' : `${formatSeasonLabel(contract.startSeason)} → ${contract.endSeason}`}
               </div>
             </div>
 
             <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪（税率 {Math.round(taxRate * 100)}%）</div>
               <div className="mt-1 text-base font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {formatWage(contract.weeklyWageGross)}
+                {formatWage(displayWageGross)}
               </div>
               <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                 经纪人抽成 {contract.agentFeePercent}%
@@ -701,7 +762,7 @@ export const ContractTransferTab: React.FC = () => {
             >
               <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>税后净周薪</div>
               <div className="mt-1 text-lg font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
-                {formatWage(contract.weeklyWageNet)}
+                {formatWage(displayWageNet)}
               </div>
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 承诺地位：{SQUAD_STATUS_META[contract.squadStatus].label}
@@ -728,17 +789,49 @@ export const ContractTransferTab: React.FC = () => {
           </div>
 
           {contract.isLoan && (
-            <div
-              className="rounded-xl border px-3.5 py-2.5 text-xs"
-              style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-sky) 10%, transparent)',
-                borderColor: 'color-mix(in srgb, var(--accent-sky) 34%, transparent)',
-                color: 'var(--accent-sky)',
-              }}
-            >
-              租借合同说明：{contract.loanOptionType ? LOAN_LABELS[contract.loanOptionType] : '租借中'}
-              {contract.parentClubId && ` · 所有权母队：${world.clubs[contract.parentClubId]?.name ?? contract.parentClubId}`}
-              {contract.loanBuyFee && contract.loanBuyFee > 0 ? ` · 买断费用：${formatMoney(contract.loanBuyFee)}` : ''}
+            <div className="space-y-2.5">
+              <div
+                className="rounded-xl border px-3.5 py-2.5 text-xs"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--accent-sky) 10%, transparent)',
+                  borderColor: 'color-mix(in srgb, var(--accent-sky) 34%, transparent)',
+                  color: 'var(--accent-sky)',
+                }}
+              >
+                租借合同说明：{contract.loanOptionType ? LOAN_LABELS[contract.loanOptionType] : '租借中'}
+                {contract.parentClubId && ` · 所有权母队：${world.clubs[contract.parentClubId]?.name ?? contract.parentClubId}`}
+                {contract.loanBuyFee && contract.loanBuyFee > 0 ? ` · 买断费用：${formatMoney(contract.loanBuyFee)}` : ''}
+              </div>
+              {player.parentContract && (
+                <div
+                  className="rounded-xl border px-3.5 py-3 text-xs space-y-1.5"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'color-mix(in srgb, var(--accent-gold) 34%, var(--border-subtle))',
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-gold)' }}>
+                      <Lock className="h-3.5 w-3.5" />
+                      冻结中的母队合同（租借结束后自动恢复）
+                    </span>
+                    <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      到期：{formatSeasonLabel(player.parentContract.endSeason)} 赛季末
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    <span>
+                      母队：<strong style={{ color: 'var(--text-primary)' }}>{world.clubs[player.parentContract.clubId]?.name ?? player.parentContract.clubId}</strong>
+                    </span>
+                    <span>
+                      原周薪：<strong style={{ color: 'var(--text-primary)' }}>{formatWage(player.parentContract.weeklyWageGross)}</strong>（税后 {formatWage(player.parentContract.weeklyWageNet)}）
+                    </span>
+                    <span>
+                      承诺地位：<strong style={{ color: 'var(--text-primary)' }}>{SQUAD_STATUS_META[player.parentContract.squadStatus].label}</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -830,7 +923,7 @@ export const ContractTransferTab: React.FC = () => {
           <div className="flex flex-col gap-2">
             <button
               type="button"
-              disabled={Boolean(activeNeg)}
+              disabled={Boolean(activeNeg) || isFreeAgent}
               onClick={startRenewal}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
@@ -840,7 +933,7 @@ export const ContractTransferTab: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={pt.transferRequested}
+              disabled={pt.transferRequested || isFreeAgent}
               onClick={submitTransferRequest}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               style={{
@@ -863,6 +956,85 @@ export const ContractTransferTab: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* =============== WINTER WINDOW 3 EXIT PATHS =============== */}
+      {winterOpen && !player.retired && !isFreeAgent && (
+        <div
+          className="rounded-2xl border p-4 sm:p-5 space-y-3"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'color-mix(in srgb, var(--accent-amber) 38%, var(--border-subtle))',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ArrowUpRight className="h-4 w-4" style={{ color: 'var(--accent-amber)' }} />
+              <h3 className="text-sm sm:text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                冬窗离队策略（W27–W30 三路径博弈）
+              </h3>
+            </div>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              权衡市场曝光度与更衣室/主帅信任代价
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {(
+              [
+                {
+                  path: 'private_loan' as WinterExitPath,
+                  label: '私下请求租借',
+                  tag: '稳妥保关系',
+                  desc: '向教练组坦诚寻求半年租借锻炼，最大限度保留俱乐部好感。',
+                  accent: 'var(--accent-emerald)',
+                },
+                {
+                  path: 'agent_probe' as WinterExitPath,
+                  label: '授权经纪人试探',
+                  tag: '市场广但防泄露',
+                  desc: '悄然向欧洲球会释放离队信号，报价机会更广，但需警惕风声走漏。',
+                  accent: 'var(--accent-sky)',
+                },
+                {
+                  path: 'public_request' as WinterExitPath,
+                  label: '公开申请离队',
+                  tag: '施压提速但伤信任',
+                  desc: '公开表态逼迫俱乐部放人，加速转会落地但显著伤害信任与舆论。',
+                  accent: 'var(--accent-crimson)',
+                },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.path}
+                type="button"
+                onClick={() => submitWinterExitRequest(opt.path)}
+                className="text-left rounded-xl border p-3.5 space-y-1.5 transition-all cursor-pointer hover:-translate-y-0.5"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: `color-mix(in srgb, ${opt.accent} 40%, var(--border-subtle))`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    {opt.label}
+                  </span>
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0"
+                    style={{
+                      color: opt.accent,
+                      backgroundColor: `color-mix(in srgb, ${opt.accent} 14%, transparent)`,
+                    }}
+                  >
+                    {opt.tag}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                  {opt.desc}
+                </p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* =============== ROW 2: TRANSFER / LOAN / BOSMAN OFFERS =============== */}
       <div
@@ -894,11 +1066,119 @@ export const ContractTransferTab: React.FC = () => {
                   color: 'var(--accent-gold)',
                 }}
               >
-                博斯曼自由接触期
+                博斯曼海外免签预签开放中
               </span>
+            )}
+            {pendingOffers.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setShowOfferCompare((v) => !v)}
+                className="rounded-full border px-2.5 py-0.5 font-bold cursor-pointer inline-flex items-center gap-1"
+                style={{
+                  backgroundColor: showOfferCompare ? 'color-mix(in srgb, var(--accent-sky) 14%, transparent)' : 'var(--bg-elevated)',
+                  borderColor: showOfferCompare ? 'var(--accent-sky)' : 'var(--border-subtle)',
+                  color: showOfferCompare ? 'var(--accent-sky)' : 'var(--text-secondary)',
+                }}
+              >
+                {showOfferCompare ? '收起横向对比' : '展开横向对比'}
+                {showOfferCompare ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              </button>
             )}
           </div>
         </div>
+
+        {/* Horizontal Offer Comparison Table (when >= 2 offers) */}
+        {pendingOffers.length >= 2 && showOfferCompare && (
+          <div
+            className="overflow-x-auto rounded-xl border"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          >
+            <table className="w-full min-w-[700px] border-collapse text-[11.5px] tabular-nums">
+              <thead>
+                <tr className="border-b text-[10.5px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  <th className="py-2 pl-3 pr-2 text-left">俱乐部</th>
+                  <th className="py-2 px-2 text-left">签约方式</th>
+                  <th className="py-2 px-2 text-right">税后周薪</th>
+                  <th className="py-2 px-2 text-center">年限</th>
+                  <th className="py-2 px-2 text-center">承诺地位</th>
+                  <th className="py-2 px-2 text-center">战术契合</th>
+                  <th className="py-2 px-2 text-center">欧战</th>
+                  <th className="py-2 px-2 text-right">解约金/费用</th>
+                  <th className="py-2 pl-2 pr-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pendingOffers.map((offer) => {
+                  const badge = renderOfferTypeBadge(offer);
+                  const offerTax = COUNTRIES_MAP[offer.countryCode]?.taxRate ?? offer.initialTerms.taxRate;
+                  const netW = computeNetWage(offer.initialTerms.weeklyWageGross, offerTax);
+                  const feeLabel =
+                    offer.acquisitionRoute === 'free_agent' || offer.type === 'bosman'
+                      ? '免签'
+                      : offer.type === 'loan'
+                        ? offer.loanBuyFee && offer.loanBuyFee > 0
+                          ? `买断 ${formatMoney(offer.loanBuyFee)}`
+                          : '纯租借'
+                        : formatMoney(offer.transferFee);
+                  return (
+                    <tr
+                      key={`cmp-${offer.id}`}
+                      className="border-b last:border-b-0 hover:bg-[var(--bg-hover)]"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <td className="py-2 pl-3 pr-2 font-bold" style={{ color: 'var(--text-primary)' }}>
+                        {offer.clubName}
+                        <div className="text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                          {offer.leagueName}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2">
+                        <span
+                          className="inline-block rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
+                          style={{
+                            color: badge.color,
+                            backgroundColor: `color-mix(in srgb, ${badge.color} 15%, transparent)`,
+                          }}
+                        >
+                          {badge.label}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-right font-black" style={{ color: 'var(--accent-emerald)' }}>
+                        {formatWage(netW)}
+                      </td>
+                      <td className="py-2 px-2 text-center" style={{ color: 'var(--text-primary)' }}>
+                        {offer.initialTerms.years}年
+                      </td>
+                      <td className="py-2 px-2 text-center" style={{ color: 'var(--text-secondary)' }}>
+                        {SQUAD_STATUS_META[offer.initialTerms.squadStatus].label}
+                      </td>
+                      <td className="py-2 px-2 text-center font-bold" style={{ color: offer.tacticalFitScore >= 75 ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
+                        {offer.tacticalFitScore}
+                      </td>
+                      <td className="py-2 px-2 text-center" style={{ color: offer.continentalQualification === 'NONE' ? 'var(--text-muted)' : 'var(--accent-gold)' }}>
+                        {offer.continentalQualification === 'NONE' ? '—' : offer.continentalQualification}
+                      </td>
+                      <td className="py-2 px-2 text-right font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {feeLabel}
+                      </td>
+                      <td className="py-2 pl-2 pr-3 text-right">
+                        <button
+                          type="button"
+                          disabled={Boolean(activeNeg)}
+                          onClick={() => startOfferNegotiation(offer.id)}
+                          className="rounded-md px-2.5 py-1 text-[10.5px] font-bold cursor-pointer disabled:opacity-40"
+                          style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                        >
+                          谈判
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {pendingOffers.length === 0 ? (
           <div
@@ -1173,7 +1453,7 @@ export const ContractTransferTab: React.FC = () => {
             <Coins className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
             本周收支明细：
           </span>
-          <span style={{ color: 'var(--accent-emerald)' }}>+ 税后周薪 {formatWage(contract.weeklyWageNet)}</span>
+          <span style={{ color: 'var(--accent-emerald)' }}>+ 税后周薪 {formatWage(displayWageNet)}</span>
           <span style={{ color: 'var(--accent-sky)' }}>+ 商业代言 {formatMoney(fin.weeklySponsorshipIncome)}</span>
           <span style={{ color: 'var(--accent-amber)' }}>- 私人团队 {formatMoney(staffWeeklyTotal)}</span>
           <span style={{ color: 'var(--accent-crimson)' }}>- 生活开销 {formatMoney(fin.weeklyExpense)}</span>

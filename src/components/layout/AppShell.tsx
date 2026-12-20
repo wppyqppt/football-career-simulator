@@ -27,7 +27,7 @@ import {
 import { COUNTRIES_MAP } from '../../data/countries';
 import { useGameStore, type ActiveTab } from '../../store/useGameStore';
 import { LeftDossier } from './LeftDossier';
-import { StealthTableView, type StealthPendingAction } from '../common/StealthTableView';
+import { StealthTableView } from '../common/StealthTableView';
 
 import { ScheduleMatchTab } from '../tabs/ScheduleMatchTab';
 import { TrainingMedicalTab } from '../tabs/TrainingMedicalTab';
@@ -90,6 +90,18 @@ export const AppShell: React.FC = () => {
     advanceWeek,
     smartAdvanceWeeks,
     updateTrainingPlan,
+    decidePreMatchMedical,
+    stepLiveMatch,
+    makeLiveMatchChoice,
+    skipLiveMatch,
+    finishLiveMatch,
+    chooseStoryOption,
+    respondLoanBuyout,
+    startOfferNegotiation,
+    declineOffer,
+    submitCounterOffer,
+    acceptDeal,
+    walkAwayDeal,
   } = useGameStore();
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
@@ -123,6 +135,8 @@ export const AppShell: React.FC = () => {
   const windowOpen = summerOpen || winterOpen;
 
   const hasLiveMatch = game.activeLiveMatch !== null;
+  const hasLoanBuyout = Boolean(game.pendingLoanBuyout);
+  const isFreeAgent = Boolean(player.isFreeAgent);
   const hasInjuryOrDangerAcwr =
     player.medical.activeInjury !== null || player.medical.acwr > 1.5;
   const offersCount = game.pendingOffers.length;
@@ -131,7 +145,7 @@ export const AppShell: React.FC = () => {
   const hasSeasonSummary = game.pendingSeasonSummary !== null;
 
   const canAdvance =
-    !hasLiveMatch && !hasPendingEvent && !hasSeasonSummary && !player.retired;
+    !hasLiveMatch && !hasLoanBuyout && !hasPendingEvent && !hasSeasonSummary && !player.retired;
 
   const handleCopySeed = async () => {
     try {
@@ -203,40 +217,6 @@ export const AppShell: React.FC = () => {
 
   // ==================== STEALTH (BOSS-KEY) MODE ====================
   if (theme === 'stealth') {
-    const pendingActions: StealthPendingAction[] = [];
-    if (hasLiveMatch) {
-      pendingActions.push({
-        id: 'live_match',
-        label: '处理关键比赛记录',
-        detail: `${game.activeLiveMatch!.fixture.opponentName}（${game.activeLiveMatch!.minute}'）`,
-        onTrigger: () => {
-          toggleStealthMode();
-          setActiveTab('match');
-        },
-      });
-    }
-    if (hasPendingEvent) {
-      pendingActions.push({
-        id: 'pending_event',
-        label: '响应待办事项',
-        detail: game.pendingEvent!.title,
-        onTrigger: () => {
-          // EventDecisionModal is mounted below and remains interactive
-        },
-      });
-    }
-    if (offersCount > 0 || hasNegotiation) {
-      pendingActions.push({
-        id: 'offers',
-        label: hasNegotiation ? '继续进行中谈判' : `查看 ${offersCount} 条新报价`,
-        detail: '需退出极简视图以进行可视化谈判',
-        onTrigger: () => {
-          toggleStealthMode();
-          setActiveTab('contract');
-        },
-      });
-    }
-
     return (
       <>
         <StealthTableView
@@ -250,17 +230,23 @@ export const AppShell: React.FC = () => {
           morale={player.morale}
           reputation={player.reputation}
           marketValue={player.marketValue}
-          clubName={club?.name ?? player.clubId}
-          leagueName={league?.name ?? ''}
+          clubName={isFreeAgent ? '自由球员' : club?.name ?? player.clubId}
+          leagueName={isFreeAgent ? '待签约' : league?.name ?? ''}
           potentialLabel={player.scoutReport.perceivedPotentialLabel}
           scoutAccuracy={player.scoutReport.accuracyLevel}
           medical={player.medical}
           trainingFocus={player.trainingFocus}
           trainingIntensity={player.trainingIntensity}
           contract={player.contract}
+          isFreeAgent={isFreeAgent}
           financeBalance={player.finance.balance}
           weeklyExpense={player.finance.weeklyExpense}
           pendingOffersCount={offersCount}
+          pendingOffers={game.pendingOffers}
+          activeNegotiation={game.activeNegotiation}
+          activeLiveMatch={game.activeLiveMatch}
+          pendingEvent={game.pendingEvent}
+          pendingLoanBuyout={game.pendingLoanBuyout ?? null}
           upcomingFixtures={upcomingFixtures}
           recentNews={recentNews}
           seasonStatsSummary={{
@@ -270,12 +256,29 @@ export const AppShell: React.FC = () => {
             assists: player.currentSeasonStats.assists,
             avgRating: player.currentSeasonStats.avgRating,
           }}
-          pendingActions={pendingActions}
           canAdvance={canAdvance}
           onAdvanceWeek={advanceWeek}
           onSmartAdvance={() => smartAdvanceWeeks(16)}
           onChangeTrainingFocus={(f) => updateTrainingPlan(f, player.trainingIntensity)}
           onChangeTrainingIntensity={(i) => updateTrainingPlan(player.trainingFocus, i)}
+          onDecidePreMatchMedical={decidePreMatchMedical}
+          onStepLiveMatch={stepLiveMatch}
+          onMakeLiveMatchChoice={(choiceId) => {
+            makeLiveMatchChoice(choiceId);
+          }}
+          onSkipLiveMatch={skipLiveMatch}
+          onFinishLiveMatch={finishLiveMatch}
+          onChooseStoryOption={(choiceId) => {
+            chooseStoryOption(choiceId);
+          }}
+          onRespondLoanBuyout={respondLoanBuyout}
+          onStartOfferNegotiation={startOfferNegotiation}
+          onDeclineOffer={declineOffer}
+          onSubmitCounterOffer={(d) => {
+            submitCounterOffer(d);
+          }}
+          onAcceptDeal={acceptDeal}
+          onWalkAwayDeal={walkAwayDeal}
           onExitStealth={toggleStealthMode}
           onSave={() => setSaveModalOpen(true)}
         >
@@ -295,7 +298,8 @@ export const AppShell: React.FC = () => {
             </div>
           )}
         </StealthTableView>
-        {renderGlobalModals()}
+        <SeasonSummaryModal />
+        <SaveLoadModal open={saveModalOpen} onClose={() => setSaveModalOpen(false)} />
         {renderToastStack()}
       </>
     );
@@ -405,6 +409,32 @@ export const AppShell: React.FC = () => {
           </div>
         </div>
 
+        {/* Blocking Status Strip (standard mode) */}
+        {(hasLiveMatch || hasLoanBuyout || isFreeAgent) && (
+          <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-gold)_12%,var(--bg-surface))]">
+            <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                {hasLiveMatch
+                  ? `关键战进行中：vs ${game.activeLiveMatch!.fixture.opponentName}（${game.activeLiveMatch!.finished ? '终场待确认' : `${game.activeLiveMatch!.minute}'`}）`
+                  : hasLoanBuyout
+                    ? `待决 S 级事项：${game.pendingLoanBuyout!.borrowerClubName} 启动租借买断协议`
+                    : '自由球员警报：当前零周薪，请尽快前往合同页评估免签报价'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab(hasLiveMatch || hasLoanBuyout ? 'hub' : 'contract')}
+                className="px-2.5 py-0.5 rounded-md text-[11px] font-bold cursor-pointer shrink-0"
+                style={{
+                  backgroundColor: hasLoanBuyout ? 'var(--accent-gold)' : hasLiveMatch ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
+                  color: hasLiveMatch || hasLoanBuyout ? '#0a120d' : '#ffffff',
+                }}
+              >
+                {hasLiveMatch ? '进入直播' : hasLoanBuyout ? '前往拍板' : '查看报价'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Tutorial Light Banner */}
         {game.mode === 'tutorial' && !tutorialDismissed && (
           <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-sky)_10%,var(--bg-surface))]">
@@ -488,9 +518,9 @@ export const AppShell: React.FC = () => {
               const badgeCount =
                 tab.id === 'contract' && offersCount > 0 ? offersCount : 0;
               const alertDot =
-                (tab.id === 'schedule' && hasLiveMatch) ||
+                (tab.id === 'schedule' && (hasLiveMatch || hasLoanBuyout)) ||
                 (tab.id === 'training' && hasInjuryOrDangerAcwr) ||
-                (tab.id === 'contract' && hasNegotiation && offersCount === 0) ||
+                (tab.id === 'contract' && (isFreeAgent || (hasNegotiation && offersCount === 0))) ||
                 (tab.id === 'locker' && hasPendingEvent);
               const dotColor =
                 tab.id === 'training'
@@ -553,9 +583,9 @@ export const AppShell: React.FC = () => {
           const badgeCount =
             tab.id === 'contract' && offersCount > 0 ? offersCount : 0;
           const alertDot =
-            (tab.id === 'schedule' && hasLiveMatch) ||
+            (tab.id === 'schedule' && (hasLiveMatch || hasLoanBuyout)) ||
             (tab.id === 'training' && hasInjuryOrDangerAcwr) ||
-            (tab.id === 'contract' && hasNegotiation && offersCount === 0) ||
+            (tab.id === 'contract' && (isFreeAgent || (hasNegotiation && offersCount === 0))) ||
             (tab.id === 'locker' && hasPendingEvent);
 
           return (

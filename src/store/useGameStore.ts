@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import type {
+  AutoPlayStyle,
   AutoStopSettings,
   ContractTerms,
   CreationDraft,
@@ -14,10 +15,12 @@ import type {
   GameState,
   HallOfFameEntry,
   LifestyleTier,
+  PacingPreset,
   SaveSlotSummary,
   ThemeMode,
   TrainingFocus,
   TrainingIntensity,
+  WinterExitPath,
 } from '../engine/types';
 import { SeededRNG } from '../engine/prng';
 import type { PrivateStaffType } from '../engine/contractAndTransfer';
@@ -33,16 +36,21 @@ import {
   acknowledgeSeasonSummary,
   advanceLiveMatchTick,
   advanceOneWeek,
+  applyPacingPreset,
   changePlayerLifestyle,
   chooseLiveMatchDecision,
+  cloneGameState,
   finalizeCompletedLiveMatch,
   handlePreMatchMedicalDecision,
   hirePrivateStaff,
   openOfferNegotiation,
   openRenewalNegotiation,
+  performLockerRoomInteraction,
   rejectOffer,
   requestTransfer,
+  requestWinterExit,
   resolvePendingStoryEvent,
+  respondToLoanBuyout,
   retirePlayerCareer,
   setTrainingPlan,
   skipRestOfLiveMatch,
@@ -52,20 +60,23 @@ import {
   updateAutoStopSettings,
   walkAwayNegotiationDeal,
   type AdvanceStopReason,
+  type LockerRoomInteractionAction,
 } from '../engine/gameController';
 import { validateCustomWorldPack } from '../data/schema/worldSchema';
 import {
   deleteCustomPack,
   deleteSaveSlot,
+  exportCareerShareReport,
   exportSaveToJson,
   importSaveFromJson,
   listHallOfFame,
   listSaveSlots,
   loadCustomPacks,
   loadGameSlot,
-  recordHallOfFame,
   saveCustomPack,
   saveGameSlot,
+  saveRetirementAtomically,
+  type ImportSaveOptions,
   type StoredCustomPack,
 } from '../storage/saveDb';
 
@@ -117,7 +128,11 @@ export interface GameStoreState {
   loadSave: (saveId: string) => Promise<boolean>;
   deleteSave: (saveId: string) => Promise<void>;
   exportCurrentSaveJson: () => string | null;
-  importSaveJson: (json: string) => Promise<{ ok: boolean; message: string }>;
+  exportCareerShareReportJson: () => string | null;
+  importSaveJson: (
+    json: string,
+    options?: { asCopy?: boolean },
+  ) => Promise<{ ok: boolean; message: string }>;
   importCustomPackJson: (json: string) => Promise<{ ok: boolean; message: string }>;
   removeCustomPack: (packId: string) => Promise<void>;
   returnToTitle: () => void;
@@ -144,6 +159,8 @@ export interface GameStoreState {
   advanceWeek: () => void;
   smartAdvanceWeeks: (maxWeeks?: number) => void;
   updateAutoStop: (patch: Partial<AutoStopSettings>) => void;
+  setPacingPreset: (preset: PacingPreset) => void;
+  setAutoPlayStyle: (style: AutoPlayStyle) => void;
 
   // Training
   updateTrainingPlan: (focus: TrainingFocus, intensity: TrainingIntensity) => void;
@@ -155,7 +172,7 @@ export interface GameStoreState {
   skipLiveMatch: () => void;
   finishLiveMatch: () => void;
 
-  // Contracts, Transfers, Finances & Agents
+  // Contracts, Transfers, Finances, Agents & Locker Room
   startRenewal: () => void;
   startOfferNegotiation: (offerId: string) => void;
   submitCounterOffer: (demandTerms: ContractTerms) => string;
@@ -163,6 +180,9 @@ export interface GameStoreState {
   walkAwayDeal: () => void;
   declineOffer: (offerId: string) => void;
   submitTransferRequest: () => void;
+  submitWinterExitRequest: (path: WinterExitPath) => void;
+  respondLoanBuyout: (accept: boolean) => void;
+  performLockerRoomAction: (action: LockerRoomInteractionAction) => void;
   setLifestyle: (tier: LifestyleTier) => void;
   upgradeStaff: (staffType: PrivateStaffType) => void;
   changeAgent: (agentId: string) => void;
@@ -174,13 +194,48 @@ export interface GameStoreState {
 }
 
 // ============================================================================
-// Theme Sync & Throttled Auto-Save Helpers
+// Theme Sync & Snapshot-Versioned Auto-Save Queue
+// Captures an immutable snapshot synchronously with monotonic (saveId, revision)
+// so async callbacks NEVER re-read stale or switched get().game!
 // ============================================================================
 
 const THEME_STORAGE_KEY = 'pitchside_theme_mode';
 let lastNonStealthTheme: 'dark' | 'light' = 'dark';
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastCounter = 0;
+
+interface PendingSaveSnapshot {
+  saveId: string;
+  revision: number;
+  state: GameState;
+}
+
+const saveRevisionBySlot = new Map<string, number>();
+const lastPersistedRevisionBySlot = new Map<string, number>();
+let pendingSaveSnapshot: PendingSaveSnapshot | null = null;
+let activeSaveChain: Promise<void> = Promise.resolve();
+
+function nextRevisionForSave(saveId: string): number {
+  const next = (saveRevisionBySlot.get(saveId) ?? 0) + 1;
+  saveRevisionBySlot.set(saveId, next);
+  return next;
+}
+
+function enqueuePersistSnapshot(snapshot: PendingSaveSnapshot): Promise<void> {
+  activeSaveChain = activeSaveChain.then(async () => {
+    const persisted = lastPersistedRevisionBySlot.get(snapshot.saveId) ?? 0;
+    if (snapshot.revision <= persisted) return;
+    await saveGameSlot(snapshot.state);
+    lastPersistedRevisionBySlot.set(snapshot.saveId, snapshot.revision);
+    const slots = await listSaveSlots();
+    useGameStore.setState((draft) => {
+      draft.saveSlots = slots;
+    });
+  }).catch(() => {
+    // Keep queue alive even if a single transient storage write fails
+  });
+  return activeSaveChain;
+}
 
 function applyThemeToDom(theme: ThemeMode): void {
   if (theme === 'dark' || theme === 'light') {
@@ -216,21 +271,38 @@ function readInitialTheme(): ThemeMode {
   return 'dark';
 }
 
-function scheduleAutoSave(getState: () => GameStoreState): void {
+function scheduleAutoSave(stateToSave: GameState | null): void {
+  if (!stateToSave) return;
+  const revision = nextRevisionForSave(stateToSave.saveId);
+  pendingSaveSnapshot = {
+    saveId: stateToSave.saveId,
+    revision,
+    state: cloneGameState(stateToSave),
+  };
   if (saveTimer) {
     clearTimeout(saveTimer);
   }
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    const current = getState().game;
-    if (!current) return;
-    void saveGameSlot(current).then(async () => {
-      const slots = await listSaveSlots();
-      useGameStore.setState((draft) => {
-        draft.saveSlots = slots;
-      });
-    });
+    const snap = pendingSaveSnapshot;
+    pendingSaveSnapshot = null;
+    if (!snap) return;
+    void enqueuePersistSnapshot(snap);
   }, 350);
+}
+
+async function flushPendingSave(): Promise<void> {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  const snap = pendingSaveSnapshot;
+  pendingSaveSnapshot = null;
+  if (snap) {
+    await enqueuePersistSnapshot(snap);
+  } else {
+    await activeSaveChain;
+  }
 }
 
 function makeToast(text: string, tone: ToastMessage['tone'] = 'info'): ToastMessage {
@@ -292,17 +364,22 @@ export const useGameStore = create<GameStoreState>()(
       },
 
       saveNow: async () => {
+        await flushPendingSave();
         const current = get().game;
         if (!current) return;
-        await saveGameSlot(current);
-        const slots = await listSaveSlots();
+        const rev = nextRevisionForSave(current.saveId);
+        await enqueuePersistSnapshot({
+          saveId: current.saveId,
+          revision: rev,
+          state: cloneGameState(current),
+        });
         set((s) => {
-          s.saveSlots = slots;
           s.toasts = [...s.toasts.slice(-4), makeToast('进度已安全保存至本地数据库。', 'success')];
         });
       },
 
       loadSave: async (saveId) => {
+        await flushPendingSave();
         const loaded = await loadGameSlot(saveId);
         if (!loaded) {
           get().pushToast('未找到指定存档。', 'danger');
@@ -320,6 +397,7 @@ export const useGameStore = create<GameStoreState>()(
       },
 
       deleteSave: async (saveId) => {
+        await flushPendingSave();
         await deleteSaveSlot(saveId);
         const slots = await listSaveSlots();
         set((s) => {
@@ -338,19 +416,34 @@ export const useGameStore = create<GameStoreState>()(
         return exportSaveToJson(current);
       },
 
-      importSaveJson: async (json) => {
+      exportCareerShareReportJson: () => {
+        const current = get().game;
+        if (!current) return null;
+        return exportCareerShareReport(current);
+      },
+
+      importSaveJson: async (json, options?: ImportSaveOptions) => {
         try {
-          const parsed = importSaveFromJson(json);
+          await flushPendingSave();
+          const parsed = importSaveFromJson(json, options);
           await saveGameSlot(parsed);
           const slots = await listSaveSlots();
           set((s) => {
             s.game = parsed;
             s.saveSlots = slots;
             s.creationDraft = null;
-            s.activeTab = 'hub';
-            s.toasts = [...s.toasts.slice(-4), makeToast(`成功导入 ${parsed.player.name} 的存档！`, 'success')];
+            s.activeTab = parsed.activeLiveMatch ? 'match' : 'hub';
+            s.toasts = [
+              ...s.toasts.slice(-4),
+              makeToast(
+                options?.asCopy
+                  ? `已作为新副本导入 ${parsed.player.name} 的存档！`
+                  : `成功导入 ${parsed.player.name} 的存档！`,
+                'success',
+              ),
+            ];
           });
-          return { ok: true, message: '存档导入成功。' };
+          return { ok: true, message: options?.asCopy ? '已作为新存档副本导入。' : '存档导入成功。' };
         } catch (err) {
           const msg = err instanceof Error ? err.message : '导入失败。';
           get().pushToast(msg, 'danger');
@@ -391,6 +484,7 @@ export const useGameStore = create<GameStoreState>()(
       },
 
       returnToTitle: () => {
+        void flushPendingSave();
         set((s) => {
           s.game = null;
           s.creationDraft = null;
@@ -541,7 +635,7 @@ export const useGameStore = create<GameStoreState>()(
             timestamp: Date.now(),
           };
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       smartAdvanceWeeks: (maxWeeks = 16) => {
@@ -559,7 +653,7 @@ export const useGameStore = create<GameStoreState>()(
             timestamp: Date.now(),
           };
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       updateAutoStop: (patch) => {
@@ -569,7 +663,29 @@ export const useGameStore = create<GameStoreState>()(
         set((s) => {
           s.game = next;
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(next);
+      },
+
+      setPacingPreset: (preset) => {
+        const cur = get().game;
+        if (!cur) return;
+        const next = applyPacingPreset(cur, preset);
+        set((s) => {
+          s.game = next;
+          const label = preset === 'immersive' ? '沉浸' : preset === 'fast' ? '极速' : '平衡';
+          s.toasts = [...s.toasts.slice(-4), makeToast(`已切换为「${label}」推进节奏。`, 'info')];
+        });
+        scheduleAutoSave(next);
+      },
+
+      setAutoPlayStyle: (style) => {
+        const cur = get().game;
+        if (!cur) return;
+        const next = updateAutoStopSettings(cur, { autoPlayStyle: style });
+        set((s) => {
+          s.game = next;
+        });
+        scheduleAutoSave(next);
       },
 
       // ---- Training ----
@@ -580,7 +696,7 @@ export const useGameStore = create<GameStoreState>()(
         set((s) => {
           s.game = next;
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(next);
       },
 
       // ---- Live Key Match ----
@@ -592,7 +708,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, decision === 'inject' ? 'warning' : 'info')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       stepLiveMatch: () => {
@@ -625,7 +741,7 @@ export const useGameStore = create<GameStoreState>()(
             s.toasts = [...s.toasts.slice(-4), makeToast(res.messages[res.messages.length - 1], 'info')];
           }
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       finishLiveMatch: () => {
@@ -639,10 +755,10 @@ export const useGameStore = create<GameStoreState>()(
             s.toasts = [...s.toasts.slice(-4), makeToast(res.messages[res.messages.length - 1], 'success')];
           }
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
-      // ---- Contracts, Transfers, Finances & Agents ----
+      // ---- Contracts, Transfers, Finances, Agents & Locker Room ----
       startRenewal: () => {
         const cur = get().game;
         if (!cur) return;
@@ -680,7 +796,7 @@ export const useGameStore = create<GameStoreState>()(
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, tone)];
         });
         if (res.outcome === 'accepted' || res.outcome === 'collapsed') {
-          scheduleAutoSave(get);
+          scheduleAutoSave(res.state);
         }
         return res.outcome;
       },
@@ -693,7 +809,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, 'success')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       walkAwayDeal: () => {
@@ -704,7 +820,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, 'warning')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       declineOffer: (offerId) => {
@@ -715,7 +831,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = next;
           s.toasts = [...s.toasts.slice(-4), makeToast('已拒绝该报价。', 'info')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(next);
       },
 
       submitTransferRequest: () => {
@@ -726,7 +842,43 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, 'warning')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
+      },
+
+      submitWinterExitRequest: (path) => {
+        const cur = get().game;
+        if (!cur) return;
+        const res = requestWinterExit(cur, path);
+        set((s) => {
+          s.game = res.state;
+          s.toasts = [
+            ...s.toasts.slice(-4),
+            makeToast(res.message, path === 'public_request' ? 'warning' : 'info'),
+          ];
+        });
+        scheduleAutoSave(res.state);
+      },
+
+      respondLoanBuyout: (accept) => {
+        const cur = get().game;
+        if (!cur) return;
+        const res = respondToLoanBuyout(cur, accept);
+        set((s) => {
+          s.game = res.state;
+          s.toasts = [...s.toasts.slice(-4), makeToast(res.message, accept ? 'success' : 'info')];
+        });
+        scheduleAutoSave(res.state);
+      },
+
+      performLockerRoomAction: (action) => {
+        const cur = get().game;
+        if (!cur) return;
+        const res = performLockerRoomInteraction(cur, action);
+        set((s) => {
+          s.game = res.state;
+          s.toasts = [...s.toasts.slice(-4), makeToast(res.message, res.success ? 'success' : 'warning')];
+        });
+        if (res.success) scheduleAutoSave(res.state);
       },
 
       setLifestyle: (tier) => {
@@ -737,7 +889,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, 'info')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       upgradeStaff: (staffType) => {
@@ -748,7 +900,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, res.success ? 'success' : 'warning')];
         });
-        if (res.success) scheduleAutoSave(get);
+        if (res.success) scheduleAutoSave(res.state);
       },
 
       changeAgent: (agentId) => {
@@ -759,7 +911,7 @@ export const useGameStore = create<GameStoreState>()(
           s.game = res.state;
           s.toasts = [...s.toasts.slice(-4), makeToast(res.message, 'info')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
       },
 
       // ---- Story Events, Season Summary & Retirement ----
@@ -774,7 +926,7 @@ export const useGameStore = create<GameStoreState>()(
             s.toasts = [...s.toasts.slice(-4), makeToast(summary, res.result?.succeeded ? 'success' : 'info')];
           }
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(res.state);
         return summary;
       },
 
@@ -788,15 +940,15 @@ export const useGameStore = create<GameStoreState>()(
           s.lastAdvanceNotice = null;
           s.toasts = [...s.toasts.slice(-4), makeToast(`${next.season}/${String((next.season + 1) % 100).padStart(2, '0')} 新赛季正式启程！`, 'success')];
         });
-        scheduleAutoSave(get);
+        scheduleAutoSave(next);
       },
 
       retireCareer: async (reason) => {
+        await flushPendingSave();
         const cur = get().game;
         if (!cur) return null;
         const res = retirePlayerCareer(cur, reason);
-        await saveGameSlot(res.state);
-        await recordHallOfFame(res.hallOfFameEntry);
+        await saveRetirementAtomically(res.state, res.hallOfFameEntry);
         const [slots, hof] = await Promise.all([listSaveSlots(), listHallOfFame()]);
         set((s) => {
           s.game = res.state;

@@ -93,6 +93,7 @@ export const CreationWizard: React.FC = () => {
     creationDraft?.mode === 'seed' ? 'seed' : 'deep',
   );
   const [quickCandidates, setQuickCandidates] = useState<CreationDraft[]>([]);
+  const [quickBatch, setQuickBatch] = useState(0);
   const [customSeedInput, setCustomSeedInput] = useState(creationDraft?.seed ?? '');
   const [dossierRevealed, setDossierRevealed] = useState(false);
   const [selectedClubId, setSelectedClubId] = useState<string>('');
@@ -139,12 +140,16 @@ export const CreationWizard: React.FC = () => {
 
   const selectedOffer = profile?.academyOffers.find((o) => o.clubId === effectiveClubId) ?? null;
 
-  const handleLoadQuickThree = () => {
+  const handleLoadQuickThree = (advanceBatch = false) => {
     setSubMode('quick3');
+    const nextBatch = advanceBatch ? quickBatch + 1 : quickBatch;
+    if (advanceBatch) {
+      setQuickBatch(nextBatch);
+    }
     const cands = getQuickThreeCandidates(
       creationDraft.mode,
       creationDraft.startYear,
-      `${creationDraft.seed}|q3|${Date.now() % 10000}`,
+      `${creationDraft.seed}|q3|${nextBatch}`,
     );
     setQuickCandidates(cands);
   };
@@ -582,7 +587,7 @@ export const CreationWizard: React.FC = () => {
               {/* Quick 3 */}
               <button
                 type="button"
-                onClick={handleLoadQuickThree}
+                onClick={() => handleLoadQuickThree(false)}
                 className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer"
                 style={{
                   borderColor: subMode === 'quick3' ? 'var(--accent-gold)' : 'var(--border-subtle)',
@@ -662,7 +667,7 @@ export const CreationWizard: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={handleLoadQuickThree}
+                    onClick={() => handleLoadQuickThree(true)}
                     className="h-8 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--bg-hover)]"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />

@@ -24,14 +24,20 @@ import {
 } from 'lucide-react';
 import { useGameStore } from '../../store/useGameStore';
 import type {
+  AutoPlayStyle,
   AutoStopSettings,
   LiveMatchEvent,
   MatchFixture,
   NewsArticle,
   NewsVoice,
+  PacingPreset,
 } from '../../engine/types';
 import {
+  BODY_PART_META,
+  SQUAD_STATUS_META,
+  formatMoney,
   formatSeasonLabel,
+  formatWage,
   isSummerWindow,
   isWinterWindow,
   weekToCalendarLabel,
@@ -54,6 +60,19 @@ const AUTO_STOP_ITEMS: {
   { key: 'stopOnStoryEvent', label: '更衣室 / 剧情事件', desc: '触发需要拍板的叙事抉择' },
   { key: 'stopOnTransferWindow', label: '转会窗开启暂停', desc: '夏窗 (W1) 与冬窗 (W27) 节点' },
   { key: 'stopOnMonthEnd', label: '月底阶段汇报', desc: '每 4 周暂停检查数据与负荷' },
+];
+
+const PACING_PRESETS: { id: PacingPreset; label: string; desc: string }[] = [
+  { id: 'immersive', label: '沉浸', desc: '关键战、事件与月底全停' },
+  { id: 'balanced', label: '平衡', desc: '聚焦关键节点，丝滑推进' },
+  { id: 'fast', label: '极速', desc: '仅重大抉择暂停，快速跨季' },
+];
+
+const AUTO_PLAY_STYLES: { id: AutoPlayStyle; label: string }[] = [
+  { id: 'balanced', label: '平衡' },
+  { id: 'cautious', label: '稳健' },
+  { id: 'creative', label: '创造' },
+  { id: 'aggressive', label: '激进' },
 ];
 
 const STOP_REASON_META: Record<
@@ -190,6 +209,9 @@ export const ScheduleMatchTab: React.FC = () => {
   const advanceWeek = useGameStore((s) => s.advanceWeek);
   const smartAdvanceWeeks = useGameStore((s) => s.smartAdvanceWeeks);
   const updateAutoStop = useGameStore((s) => s.updateAutoStop);
+  const setPacingPreset = useGameStore((s) => s.setPacingPreset);
+  const setAutoPlayStyle = useGameStore((s) => s.setAutoPlayStyle);
+  const respondLoanBuyout = useGameStore((s) => s.respondLoanBuyout);
   const clearAdvanceNotice = useGameStore((s) => s.clearAdvanceNotice);
   const decidePreMatchMedical = useGameStore((s) => s.decidePreMatchMedical);
   const stepLiveMatch = useGameStore((s) => s.stepLiveMatch);
@@ -295,19 +317,148 @@ export const ScheduleMatchTab: React.FC = () => {
   }
 
   const playerClub = game.world.clubs[game.player.clubId];
+  const playerLeague = playerClub ? game.world.leagues[playerClub.leagueId] : undefined;
+  const pendingLoanBuyout = game.pendingLoanBuyout ?? null;
   const isBlockedForAdvance =
     game.player.retired ||
     !!live ||
+    !!pendingLoanBuyout ||
     !!game.pendingEvent ||
     !!game.pendingSeasonSummary;
 
   const activeAutoStopCount = AUTO_STOP_ITEMS.filter(
     (item) => game.autoStop[item.key],
   ).length;
+  const activePreset: PacingPreset = game.autoStop.preset ?? 'balanced';
+  const activePlayStyle: AutoPlayStyle = game.autoStop.autoPlayStyle ?? 'balanced';
 
-  const progressPct = Math.min(100, Math.max(0, (game.week / 52) * 100));
+  // Derive up to 3 dynamic "Current Career Situation" objectives
+  const situationGoals: {
+    id: string;
+    tag: string;
+    text: string;
+    accent: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  }[] = [];
+
+  const pt = game.player.lockerRoom.promiseTracker;
+  const expectedRatio = SQUAD_STATUS_META[pt.promisedStatus]?.expectedStartRatio ?? 0.5;
   const inSummer = isSummerWindow(game.week);
   const inWinter = isWinterWindow(game.week);
+
+  if (game.player.isFreeAgent) {
+    situationGoals.push({
+      id: 'free_agent',
+      tag: '自由身警报',
+      text: '当前无合同零周薪，生活棘轮开销仍在扣款，请尽快敲定新东家',
+      accent: 'var(--accent-crimson)',
+      actionLabel: '查看报价',
+      onAction: () => setActiveTab('contract'),
+    });
+  } else if (pt.matchesEvaluated >= 4 && pt.actualStartRatio < expectedRatio - 0.15) {
+    situationGoals.push({
+      id: 'start_ratio',
+      tag: inWinter ? '冬窗窗口期' : '出场预警',
+      text: `近况首发率仅 ${Math.round(pt.actualStartRatio * 100)}%（低于承诺 ${Math.round(expectedRatio * 100)}%），${inWinter ? '可立即运用冬窗三路径谋求转机' : '可留意冬窗（W27–30）租借或转会机会'}`,
+      accent: 'var(--accent-amber)',
+      actionLabel: '去合同页',
+      onAction: () => setActiveTab('contract'),
+    });
+  }
+
+  // League champion medal progress
+  if (!game.player.isFreeAgent && playerLeague && playerClub) {
+    const compStatsMap = game.player.competitionStats ?? {};
+    const directKey = `${game.season}|${playerClub.id}|${playerLeague.id}`;
+    const leagueStat =
+      compStatsMap[directKey] ??
+      Object.values(compStatsMap).find(
+        (cs) =>
+          cs.season === game.season &&
+          cs.clubId === playerClub.id &&
+          cs.competitionType === 'league',
+      );
+    const leagueApps = leagueStat?.appearances ?? 0;
+    const medalMin = playerLeague.rules.medalMinAppearances;
+    if (medalMin > 0) {
+      const remaining = Math.max(0, medalMin - leagueApps);
+      situationGoals.push({
+        id: 'medal',
+        tag: remaining === 0 ? '奖牌达标' : '冠军奖牌进度',
+        text:
+          remaining === 0
+            ? `${playerLeague.shortName}冠军奖牌资格：已达标（${leagueApps}/${medalMin} 场）`
+            : `${playerLeague.shortName}冠军奖牌资格：${leagueApps}/${medalMin} 场，还差 ${remaining} 场`,
+        accent: remaining === 0 ? 'var(--accent-emerald)' : 'var(--accent-gold)',
+      });
+    }
+  }
+
+  // Body / ACWR / chronic injury relapse warning
+  const next2WeeksFixtures = game.fixtures.filter(
+    (f) => !f.played && f.week >= game.week && f.week <= game.week + 1,
+  ).length;
+  const med = game.player.medical;
+  const lastPartLabel = med.lastRecoveredBodyPart
+    ? BODY_PART_META[med.lastRecoveredBodyPart]?.label
+    : null;
+  if (med.activeInjury) {
+    situationGoals.push({
+      id: 'injury',
+      tag: '伤停康复中',
+      text: `${med.activeInjury.name}（剩余 ${med.activeInjury.weeksRemaining} 周），期间建议切至轻度恢复`,
+      accent: 'var(--accent-crimson)',
+      actionLabel: '训练医疗',
+      onAction: () => setActiveTab('training'),
+    });
+  } else if (med.acwr > 1.3 || med.rehabObservationWeeks > 0) {
+    const partHint = lastPartLabel ? `，谨防「${lastPartLabel}」旧伤复发` : '';
+    situationGoals.push({
+      id: 'acwr',
+      tag: med.acwr > 1.5 ? '负荷高危' : '负荷预警',
+      text: `ACWR ${med.acwr.toFixed(2)}，未来 2 周有 ${next2WeeksFixtures} 场赛事${partHint}`,
+      accent: med.acwr > 1.5 ? 'var(--accent-crimson)' : 'var(--accent-amber)',
+      actionLabel: '调降强度',
+      onAction: () => setActiveTab('training'),
+    });
+  }
+
+  // Contract countdown / Bosman window
+  if (!game.player.isFreeAgent && !game.player.preSignedContract) {
+    if (game.player.contract.endSeason <= game.season && game.week >= 27) {
+      situationGoals.push({
+        id: 'bosman',
+        tag: '博斯曼开放',
+        text: '合同末年海外免签预签已开启，可自由接洽下季新东家或续约',
+        accent: 'var(--accent-gold)',
+        actionLabel: '看转会窗',
+        onAction: () => setActiveTab('contract'),
+      });
+    } else if (game.player.contract.endSeason <= game.season) {
+      situationGoals.push({
+        id: 'contract_end',
+        tag: '合同倒计时',
+        text: '当前合同将在本赛季末到期，W27 起将开放博斯曼免签预签',
+        accent: 'var(--accent-amber)',
+        actionLabel: '谈续约',
+        onAction: () => setActiveTab('contract'),
+      });
+    } else if (game.player.contract.endSeason === game.season + 1) {
+      situationGoals.push({
+        id: 'contract_1y',
+        tag: '合同提醒',
+        text: `合同将于 ${formatSeasonLabel(game.player.contract.endSeason)} 季末到期，适时规划续约谈判`,
+        accent: 'var(--accent-sky)',
+        actionLabel: '去合同页',
+        onAction: () => setActiveTab('contract'),
+      });
+    }
+  }
+
+  const topSituationGoals = situationGoals.slice(0, 3);
+
+  const progressPct = Math.min(100, Math.max(0, (game.week / 52) * 100));
 
   // Resolve club names & colors for active live match
   const liveHomeClub = live ? game.world.clubs[live.fixture.homeClubId] : undefined;
@@ -708,66 +859,92 @@ export const ScheduleMatchTab: React.FC = () => {
                     : 'sm:grid-cols-3'
                 }`}
               >
-                {live.pendingMoment.choices.map((choice) => (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    onClick={() => makeLiveMatchChoice(choice.id)}
-                    className="group text-left rounded-xl border p-3.5 transition-all cursor-pointer flex flex-col gap-2 hover:scale-[1.01]"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-strong)',
-                    }}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span
-                        className="text-xs sm:text-[13px] font-bold group-hover:underline"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {choice.label}
-                      </span>
-                      <QualitativeBadge odds={choice.oddsLabel} size="sm" />
-                    </div>
-
-                    <p
-                      className="text-[11.5px] leading-relaxed flex-1"
-                      style={{ color: 'var(--text-secondary)' }}
+                {live.pendingMoment.choices.map((choice) => {
+                  const isStage3 = choice.signatureTraitStage === 3;
+                  const isStage2 = choice.signatureTraitStage === 2;
+                  const hasSignature = isStage2 || isStage3;
+                  const sigColor = isStage3 ? 'var(--accent-gold)' : 'var(--accent-amber)';
+                  return (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      onClick={() => makeLiveMatchChoice(choice.id)}
+                      className="group text-left rounded-xl border p-3.5 transition-all cursor-pointer flex flex-col gap-2 hover:scale-[1.01]"
+                      style={{
+                        backgroundColor: hasSignature
+                          ? `color-mix(in srgb, ${sigColor} 10%, var(--bg-surface))`
+                          : 'var(--bg-surface)',
+                        borderColor: hasSignature ? sigColor : 'var(--border-strong)',
+                        boxShadow: hasSignature
+                          ? `0 0 0 1px color-mix(in srgb, ${sigColor} 35%, transparent), 0 6px 18px color-mix(in srgb, ${sigColor} 14%, transparent)`
+                          : undefined,
+                      }}
                     >
-                      {choice.description}
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
-                        style={{
-                          color: 'var(--accent-sky)',
-                          backgroundColor: 'color-mix(in srgb, var(--accent-sky) 12%, transparent)',
-                        }}
-                      >
-                        {choice.styleTag}
-                      </span>
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[10px] font-medium"
-                        style={{
-                          color: 'var(--text-secondary)',
-                          backgroundColor: 'var(--bg-elevated)',
-                        }}
-                      >
-                        核心能力：{choice.statHint}
-                      </span>
-                    </div>
-
-                    {choice.riskWarning && (
-                      <div
-                        className="text-[10.5px] flex items-center gap-1 font-medium"
-                        style={{ color: 'var(--accent-amber)' }}
-                      >
-                        <AlertTriangle className="w-3 h-3 shrink-0" />
-                        {choice.riskWarning}
+                      {hasSignature && (
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide"
+                            style={{
+                              backgroundColor: sigColor,
+                              color: '#1b1404',
+                            }}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            {isStage3 ? '化境专属' : '招牌专属'}
+                            {choice.signatureTraitName ? ` · ${choice.signatureTraitName}` : ''}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className="text-xs sm:text-[13px] font-bold group-hover:underline"
+                          style={{ color: hasSignature ? sigColor : 'var(--text-primary)' }}
+                        >
+                          {choice.label}
+                        </span>
+                        <QualitativeBadge odds={choice.oddsLabel} size="sm" />
                       </div>
-                    )}
-                  </button>
-                ))}
+
+                      <p
+                        className="text-[11.5px] leading-relaxed flex-1"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {choice.description}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
+                          style={{
+                            color: 'var(--accent-sky)',
+                            backgroundColor: 'color-mix(in srgb, var(--accent-sky) 12%, transparent)',
+                          }}
+                        >
+                          {choice.styleTag}
+                        </span>
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                          style={{
+                            color: 'var(--text-secondary)',
+                            backgroundColor: 'var(--bg-elevated)',
+                          }}
+                        >
+                          核心能力：{choice.statHint}
+                        </span>
+                      </div>
+
+                      {choice.riskWarning && (
+                        <div
+                          className="text-[10.5px] flex items-center gap-1 font-medium"
+                          style={{ color: 'var(--accent-amber)' }}
+                        >
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          {choice.riskWarning}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -815,21 +992,39 @@ export const ScheduleMatchTab: React.FC = () => {
                       {live.playerStats.rating.toFixed(1)}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAutoPlaying(false);
-                      finishLiveMatch();
-                    }}
-                    className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-opacity hover:opacity-90"
-                    style={{
-                      backgroundColor: 'var(--accent-emerald)',
-                      color: '#09110c',
-                    }}
-                  >
-                    结束比赛并继续日程
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAutoPlaying(false);
+                        finishLiveMatch();
+                      }}
+                      className="px-3.5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition-colors"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      结束并返回日程
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAutoPlaying(false);
+                        finishLiveMatch();
+                        smartAdvanceWeeks();
+                      }}
+                      className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-opacity hover:opacity-90"
+                      style={{
+                        backgroundColor: 'var(--accent-emerald)',
+                        color: '#09110c',
+                      }}
+                    >
+                      结束并继续智能推进
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -868,6 +1063,26 @@ export const ScheduleMatchTab: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              {live.postMatchMedicalNote && (
+                <div
+                  className="rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-surface))',
+                    borderColor: 'color-mix(in srgb, var(--accent-crimson) 40%, transparent)',
+                  }}
+                >
+                  <Stethoscope className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-crimson)' }} />
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[11px]" style={{ color: 'var(--accent-crimson)' }}>
+                      赛后队医复查结论
+                    </div>
+                    <p className="leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                      {live.postMatchMedicalNote}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {live.decisionOutcomes.length > 0 && (
                 <div
@@ -1087,6 +1302,102 @@ export const ScheduleMatchTab: React.FC = () => {
       )}
 
       {/* ====================================================================
+          1.5 LOAN BUYOUT S-TIER DECISION CARD (Pinned Top when active)
+      ==================================================================== */}
+      {pendingLoanBuyout && (
+        <section
+          aria-label="租借买断 S 级抉择"
+          className="rounded-2xl border-2 p-4 sm:p-5 space-y-4 shadow-xl"
+          style={{
+            background:
+              'linear-gradient(135deg, color-mix(in srgb, var(--accent-gold) 14%, var(--bg-surface)) 0%, var(--bg-surface) 70%)',
+            borderColor: 'var(--accent-gold)',
+          }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10.5px] font-black"
+                  style={{ backgroundColor: 'var(--accent-gold)', color: '#1b1404' }}
+                >
+                  S 级抉择 · {pendingLoanBuyout.isMandatory ? '强制买断条款触发' : '租借买断选项激活'}
+                </span>
+                <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  {formatSeasonLabel(pendingLoanBuyout.season)} 赛季
+                </span>
+              </div>
+              <h3 className="text-base sm:text-lg font-black" style={{ color: 'var(--text-primary)' }}>
+                {pendingLoanBuyout.borrowerClubName} 正式启动买断协议
+              </h3>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                {pendingLoanBuyout.reasonText}
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>买断费用</div>
+              <div className="text-xl font-black tabular-nums" style={{ color: 'var(--accent-gold)' }}>
+                {formatMoney(pendingLoanBuyout.buyoutFee)}
+              </div>
+              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                原母队：{pendingLoanBuyout.parentClubName}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs tabular-nums">
+            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>正式税后周薪</div>
+              <div className="font-black mt-0.5" style={{ color: 'var(--accent-emerald)' }}>
+                {formatWage(pendingLoanBuyout.proposedTerms.weeklyWageNet)}
+              </div>
+            </div>
+            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>税前周薪</div>
+              <div className="font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                {formatWage(pendingLoanBuyout.proposedTerms.weeklyWageGross)}
+              </div>
+            </div>
+            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>合同年限</div>
+              <div className="font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                {pendingLoanBuyout.proposedTerms.years} 年（至 {pendingLoanBuyout.proposedTerms.endSeason}）
+              </div>
+            </div>
+            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>承诺地位</div>
+              <div className="font-bold mt-0.5" style={{ color: 'var(--accent-gold)' }}>
+                {SQUAD_STATUS_META[pendingLoanBuyout.proposedTerms.squadStatus].label}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => respondLoanBuyout(true)}
+              className="flex-1 min-w-[180px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black cursor-pointer transition-opacity hover:opacity-90"
+              style={{ backgroundColor: 'var(--accent-gold)', color: '#1b1404' }}
+            >
+              接受买断正式加盟 {pendingLoanBuyout.borrowerClubName}
+            </button>
+            <button
+              type="button"
+              onClick={() => respondLoanBuyout(false)}
+              className="flex-1 min-w-[180px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold border cursor-pointer transition-colors"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-elevated)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              拒绝买断返回母队 {pendingLoanBuyout.parentClubName}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* ====================================================================
           2. PENDING ACTION GUIDANCE BANNERS
       ==================================================================== */}
       {game.player.retired && (
@@ -1147,6 +1458,73 @@ export const ScheduleMatchTab: React.FC = () => {
             请先完成事件抉择
           </span>
         </div>
+      )}
+
+      {/* ====================================================================
+          2.5 CURRENT CAREER SITUATION CARD (Top 3 Dynamic Objectives)
+      ==================================================================== */}
+      {!live && topSituationGoals.length > 0 && (
+        <section
+          aria-label="当前职业处境"
+          className="rounded-2xl border px-4 py-3.5 space-y-2.5"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent-gold)' }} />
+              <h3
+                className="text-xs font-extrabold tracking-wider uppercase"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                当前职业处境
+              </h3>
+            </div>
+            <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              动态提炼核心目标（{topSituationGoals.length}/3）
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {topSituationGoals.map((goal) => (
+              <div
+                key={goal.id}
+                className="rounded-xl border px-3 py-2.5 flex flex-col justify-between gap-2"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: `color-mix(in srgb, ${goal.accent} 32%, var(--border-subtle))`,
+                }}
+              >
+                <div className="space-y-1">
+                  <span
+                    className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold"
+                    style={{
+                      color: goal.accent,
+                      backgroundColor: `color-mix(in srgb, ${goal.accent} 14%, transparent)`,
+                    }}
+                  >
+                    {goal.tag}
+                  </span>
+                  <p className="text-xs leading-snug" style={{ color: 'var(--text-primary)' }}>
+                    {goal.text}
+                  </p>
+                </div>
+                {goal.onAction && goal.actionLabel && (
+                  <button
+                    type="button"
+                    onClick={goal.onAction}
+                    className="self-start text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                    style={{ color: goal.accent }}
+                  >
+                    {goal.actionLabel}
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* ====================================================================
@@ -1260,12 +1638,78 @@ export const ScheduleMatchTab: React.FC = () => {
           </div>
         </div>
 
+        {/* 3 Pacing Preset Pills */}
+        <div
+          className="pt-2.5 border-t flex flex-wrap items-center justify-between gap-2"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            推进节奏预设：
+          </span>
+          <div
+            className="inline-flex rounded-xl border p-0.5 gap-0.5"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            {PACING_PRESETS.map((preset) => {
+              const active = activePreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.desc}
+                  onClick={() => setPacingPreset(preset.id)}
+                  className="px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--accent-emerald)' : 'transparent',
+                    color: active ? '#09110c' : 'var(--text-secondary)',
+                  }}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Collapsible Auto-Stop Settings Panel */}
         {autoStopOpen && (
           <div
-            className="pt-3 border-t grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
+            className="pt-3 border-t space-y-3"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div>
+                <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  自动跳过风格
+                </div>
+                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  一键跳过或快进比赛时采用的赛场抉择倾向
+                </div>
+              </div>
+              <div className="inline-flex rounded-lg border p-0.5 gap-0.5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                {AUTO_PLAY_STYLES.map((st) => {
+                  const active = activePlayStyle === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setAutoPlayStyle(st.id)}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--accent-sky)' : 'transparent',
+                        color: active ? '#04131c' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {AUTO_STOP_ITEMS.map((item) => {
               const enabled = Boolean(game.autoStop[item.key]);
               return (
@@ -1320,6 +1764,7 @@ export const ScheduleMatchTab: React.FC = () => {
                 </button>
               );
             })}
+            </div>
           </div>
         )}
 

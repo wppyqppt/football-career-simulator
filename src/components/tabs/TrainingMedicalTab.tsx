@@ -281,6 +281,32 @@ export const TrainingMedicalTab: React.FC = () => {
 
   const activeIntensityMeta = TRAINING_INTENSITY_META[player.trainingIntensity];
 
+  // Forecast load trend for the next 1-2 weeks
+  const upcomingWeekMatches = game.fixtures.filter(
+    (f) => !f.played && f.week >= game.week && f.week <= game.week + 1,
+  ).length;
+  const nextWeekOnlyMatches = game.fixtures.filter(
+    (f) => !f.played && f.week === game.week,
+  ).length;
+  const focusLoadOffset = player.trainingFocus === 'recovery' ? -10 : 0;
+  const estMatchLoad = activeInjury ? 0 : nextWeekOnlyMatches * 22;
+  const estWeeklyLoad = Math.max(8, activeIntensityMeta.loadAdd + focusLoadOffset + estMatchLoad);
+  const projectedAcute = Math.round(med.acuteLoad7d * 0.55 + estWeeklyLoad * 0.45);
+  const baseChronic = Math.max(20, med.chronicLoad28d);
+  const projectedAcwr = Number((projectedAcute / baseChronic).toFixed(2));
+  const forecastTone =
+    projectedAcwr > 1.5
+      ? { label: '过载高危趋势', accent: 'var(--accent-crimson)', advice: '建议立刻降为轻度恢复' }
+      : projectedAcwr > 1.3
+        ? { label: '偏高警戒趋势', accent: 'var(--accent-amber)', advice: '赛程较密，可适当留力' }
+        : projectedAcwr < 0.8
+          ? { label: '负荷偏低', accent: 'var(--accent-sky)', advice: '健康时可适度加量维持节奏' }
+          : { label: '甜区稳健', accent: 'var(--accent-emerald)', advice: '负荷与成长处于理想区间' };
+
+  const permanentLossEntries = (
+    Object.entries(med.permanentLoss ?? {}) as [keyof typeof attrLabels, number | undefined][]
+  ).filter(([, val]) => typeof val === 'number' && val > 0);
+
   return (
     <div className="flex flex-col gap-4 pb-6">
       {/* ====================================================================
@@ -836,6 +862,49 @@ export const TrainingMedicalTab: React.FC = () => {
             })}
           </div>
         </div>
+
+        {/* Compact Next-Week Load Forecast */}
+        <div
+          className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: `color-mix(in srgb, ${forecastTone.accent} 32%, var(--border-subtle))`,
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+              下周负荷预测
+            </span>
+            <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              本周待战 <strong>{nextWeekOnlyMatches}</strong> 场 · 未来两周共{' '}
+              <strong>{upcomingWeekMatches}</strong> 场
+            </span>
+            <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              预计周负荷 <strong style={{ color: 'var(--text-primary)' }}>{estWeeklyLoad}</strong>
+            </span>
+            <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              预计 ACWR 走向{' '}
+              <strong style={{ color: forecastTone.accent }}>
+                {med.acwr.toFixed(2)} → ~{projectedAcwr.toFixed(2)}
+              </strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+              style={{
+                color: forecastTone.accent,
+                backgroundColor: `color-mix(in srgb, ${forecastTone.accent} 12%, transparent)`,
+                borderColor: `color-mix(in srgb, ${forecastTone.accent} 36%, transparent)`,
+              }}
+            >
+              {forecastTone.label}
+            </span>
+            <span className="hidden sm:inline text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {forecastTone.advice}
+            </span>
+          </div>
+        </div>
       </section>
 
       {/* ====================================================================
@@ -905,6 +974,41 @@ export const TrainingMedicalTab: React.FC = () => {
           selectedPart={selectedPart}
           onSelectPart={setSelectedPart}
         />
+
+        {permanentLossEntries.length > 0 && (
+          <div
+            className="rounded-2xl border px-4 py-3 flex flex-wrap items-start gap-2.5 text-xs"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 8%, var(--bg-surface))',
+              borderColor: 'color-mix(in srgb, var(--accent-crimson) 38%, transparent)',
+            }}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-crimson)' }} />
+            <div className="space-y-1 flex-1 min-w-0">
+              <div className="font-bold" style={{ color: 'var(--accent-crimson)' }}>
+                重大伤病永久机能折损记录
+              </div>
+              <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                历次重伤或带伤打封闭已对身体上限造成不可逆影响：
+                <span className="ml-1.5 inline-flex flex-wrap gap-1.5 align-middle">
+                  {permanentLossEntries.map(([attrKey, loss]) => (
+                    <span
+                      key={attrKey}
+                      className="px-2 py-0.5 rounded-md font-bold tabular-nums border"
+                      style={{
+                        color: 'var(--accent-crimson)',
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'color-mix(in srgb, var(--accent-crimson) 32%, transparent)',
+                      }}
+                    >
+                      {attrLabels[attrKey]} -{loss}
+                    </span>
+                  ))}
+                </span>
+              </p>
+            </div>
+          </div>
+        )}
 
         {problemParts.length > 0 && (
           <div

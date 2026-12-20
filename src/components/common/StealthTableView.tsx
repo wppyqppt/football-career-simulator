@@ -1,12 +1,18 @@
 import React, { useState } from 'react';
 import type {
+  ActiveStoryEvent,
   ContractTerms,
+  LiveMatchState,
   MatchFixture,
   MedicalProfile,
+  NegotiationSession,
   NewsArticle,
+  PendingLoanBuyout,
   Position,
+  SquadStatus,
   TrainingFocus,
   TrainingIntensity,
+  TransferOffer,
 } from '../../engine/types';
 import {
   POSITION_META,
@@ -15,8 +21,10 @@ import {
   TRAINING_INTENSITY_META,
   formatMoney,
   formatSeasonLabel,
+  formatWage,
   weekToCalendarLabel,
 } from '../../engine/constants';
+import { computeNetWage } from '../../engine/contractAndTransfer';
 
 export interface StealthPendingAction {
   id: string;
@@ -44,9 +52,15 @@ export interface StealthTableViewProps {
   trainingFocus: TrainingFocus;
   trainingIntensity: TrainingIntensity;
   contract: ContractTerms;
+  isFreeAgent?: boolean;
   financeBalance: number;
   weeklyExpense: number;
   pendingOffersCount: number;
+  pendingOffers?: TransferOffer[];
+  activeNegotiation?: NegotiationSession | null;
+  activeLiveMatch?: LiveMatchState | null;
+  pendingEvent?: ActiveStoryEvent | null;
+  pendingLoanBuyout?: PendingLoanBuyout | null;
   upcomingFixtures: MatchFixture[];
   recentNews: NewsArticle[];
   seasonStatsSummary: {
@@ -62,6 +76,18 @@ export interface StealthTableViewProps {
   onSmartAdvance?: () => void;
   onChangeTrainingFocus?: (focus: TrainingFocus) => void;
   onChangeTrainingIntensity?: (intensity: TrainingIntensity) => void;
+  onDecidePreMatchMedical?: (decision: 'rest' | 'bench' | 'inject') => void;
+  onStepLiveMatch?: () => void;
+  onMakeLiveMatchChoice?: (choiceId: string) => void;
+  onSkipLiveMatch?: () => void;
+  onFinishLiveMatch?: () => void;
+  onChooseStoryOption?: (choiceId: string) => void;
+  onRespondLoanBuyout?: (accept: boolean) => void;
+  onStartOfferNegotiation?: (offerId: string) => void;
+  onDeclineOffer?: (offerId: string) => void;
+  onSubmitCounterOffer?: (demand: ContractTerms) => void;
+  onAcceptDeal?: () => void;
+  onWalkAwayDeal?: () => void;
   onExitStealth?: () => void;
   onSave?: () => void;
   children?: React.ReactNode;
@@ -100,9 +126,15 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   trainingFocus,
   trainingIntensity,
   contract,
+  isFreeAgent = false,
   financeBalance,
   weeklyExpense,
   pendingOffersCount,
+  pendingOffers = [],
+  activeNegotiation = null,
+  activeLiveMatch = null,
+  pendingEvent = null,
+  pendingLoanBuyout = null,
   upcomingFixtures,
   recentNews,
   seasonStatsSummary,
@@ -112,12 +144,36 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   onSmartAdvance,
   onChangeTrainingFocus,
   onChangeTrainingIntensity,
+  onDecidePreMatchMedical,
+  onStepLiveMatch,
+  onMakeLiveMatchChoice,
+  onSkipLiveMatch,
+  onFinishLiveMatch,
+  onChooseStoryOption,
+  onRespondLoanBuyout,
+  onStartOfferNegotiation,
+  onDeclineOffer,
+  onSubmitCounterOffer,
+  onAcceptDeal,
+  onWalkAwayDeal,
   onExitStealth,
   onSave,
   children,
   className = '',
 }) => {
   const [activeTab, setActiveTab] = useState<StealthTab>('all');
+  const [counterWage, setCounterWage] = useState<number>(0);
+  const [counterYears, setCounterYears] = useState<number>(3);
+  const [counterStatus, setCounterStatus] = useState<SquadStatus>('first_team');
+  const [lastNegKey, setLastNegKey] = useState<string>('');
+
+  const curNegKey = activeNegotiation ? `${activeNegotiation.id}#${activeNegotiation.round}` : '';
+  if (activeNegotiation && curNegKey !== lastNegKey) {
+    setLastNegKey(curNegKey);
+    setCounterWage(activeNegotiation.playerDemand.weeklyWageGross);
+    setCounterYears(activeNegotiation.playerDemand.years);
+    setCounterStatus(activeNegotiation.playerDemand.squadStatus);
+  }
 
   const seasonLabel = formatSeasonLabel(season);
   const calendarLabel = weekToCalendarLabel(season, week);
@@ -210,11 +266,184 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
       </header>
 
       <main className="max-w-6xl mx-auto px-3 py-3 flex flex-col gap-3">
-        {/* Pending Action Notice Row */}
+        {/* Inline Live Match Spreadsheet Control (zero exit from stealth) */}
+        {activeLiveMatch && (
+          <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+            <div className="px-2.5 py-1.5 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+              <span className="tabular-nums">
+                实时记录 [{activeLiveMatch.fixture.competitionName} · {activeLiveMatch.fixture.roundName}]：
+                {activeLiveMatch.fixture.isHome ? clubName : activeLiveMatch.fixture.opponentName}{' '}
+                {activeLiveMatch.homeScore}:{activeLiveMatch.awayScore}{' '}
+                {!activeLiveMatch.fixture.isHome ? clubName : activeLiveMatch.fixture.opponentName}{' '}
+                ({activeLiveMatch.finished ? 'FT 90\'' : `${activeLiveMatch.minute}'`})
+              </span>
+              <span className="flex flex-wrap items-center gap-1.5">
+                {!activeLiveMatch.finished && !activeLiveMatch.pendingPreMatchDilemma && !activeLiveMatch.pendingMoment && onStepLiveMatch && (
+                  <button type="button" className={btnCls} onClick={onStepLiveMatch}>
+                    步进
+                  </button>
+                )}
+                {!activeLiveMatch.finished && !activeLiveMatch.pendingPreMatchDilemma && onSkipLiveMatch && (
+                  <button type="button" className={btnCls} onClick={onSkipLiveMatch}>
+                    跳过
+                  </button>
+                )}
+                {activeLiveMatch.finished && onFinishLiveMatch && (
+                  <button type="button" className={`${btnCls} font-semibold`} onClick={onFinishLiveMatch}>
+                    结束
+                  </button>
+                )}
+              </span>
+            </div>
+
+            {activeLiveMatch.pendingPreMatchDilemma && onDecidePreMatchMedical && (
+              <div className="p-2.5 border-b border-[var(--border-subtle)] space-y-2 text-[11.5px]">
+                <div className="font-semibold">
+                  赛前医疗诊断：{activeLiveMatch.pendingPreMatchDilemma.injuryName} —{' '}
+                  <span className="font-normal text-[var(--text-secondary)]">
+                    {activeLiveMatch.pendingPreMatchDilemma.doctorAdvice}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeLiveMatch.pendingPreMatchDilemma.options.map((opt, idx) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={btnCls}
+                      onClick={() => onDecidePreMatchMedical(opt.id)}
+                    >
+                      [{idx + 1}] {opt.label} ({opt.oddsLabel}) — {opt.riskText}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeLiveMatch.pendingMoment && onMakeLiveMatchChoice && (
+              <div className="p-2.5 border-b border-[var(--border-subtle)] space-y-2 text-[11.5px]">
+                <div>
+                  <span className="font-semibold tabular-nums">
+                    [{activeLiveMatch.pendingMoment.minute}&apos;] {activeLiveMatch.pendingMoment.title}：
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    {activeLiveMatch.pendingMoment.situation}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {activeLiveMatch.pendingMoment.choices.map((ch, idx) => (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      className={`${btnCls} text-left`}
+                      onClick={() => onMakeLiveMatchChoice(ch.id)}
+                    >
+                      [{idx + 1}] {ch.label} [{ch.oddsLabel}]
+                      {ch.signatureTraitStage === 3
+                        ? ' [化境]'
+                        : ch.signatureTraitStage === 2
+                          ? ' [招牌]'
+                          : ''}
+                      <div className="text-[10.5px] font-normal text-[var(--text-muted)] mt-0.5">
+                        {ch.description}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeLiveMatch.finished && (
+              <div className="px-2.5 py-2 border-b border-[var(--border-subtle)] text-[11.5px] tabular-nums space-y-1">
+                <div>
+                  终场统计：{activeLiveMatch.playerStats.minutes}&apos; | 进球 {activeLiveMatch.playerStats.goals} | 助攻 {activeLiveMatch.playerStats.assists} | 评分 {activeLiveMatch.playerStats.rating.toFixed(1)} | 体能 -{Math.round(activeLiveMatch.playerStats.fatigueCost)}
+                </div>
+                {activeLiveMatch.postMatchMedicalNote && (
+                  <div className="text-[var(--text-secondary)]">
+                    队医复查：{activeLiveMatch.postMatchMedicalNote}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="max-h-40 overflow-y-auto">
+              <table className="w-full border-collapse">
+                <tbody>
+                  {activeLiveMatch.events.slice(-8).reverse().map((ev, idx) => (
+                    <tr key={`${ev.minute}-${idx}`} className="border-t border-[var(--border-subtle)] first:border-t-0">
+                      <td className="px-2 py-1 text-[11px] tabular-nums w-12 text-[var(--text-muted)]">{ev.minute}&apos;</td>
+                      <td className={`px-2 py-1 text-[11px] ${ev.isKey ? 'font-semibold' : 'text-[var(--text-secondary)]'}`}>
+                        {ev.text}
+                      </td>
+                      <td className="px-2 py-1 text-[11px] tabular-nums text-right w-14 text-[var(--text-muted)]">
+                        {ev.scoreSnapshot}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* Inline Loan Buyout Decision Row */}
+        {pendingLoanBuyout && (
+          <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+            <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+              待办决议 · 租借买断协议 ({pendingLoanBuyout.isMandatory ? '强制买断' : '选择买断'})
+            </div>
+            <div className="p-2.5 text-[11.5px] space-y-2">
+              <div className="tabular-nums">
+                买断方：<strong>{pendingLoanBuyout.borrowerClubName}</strong> | 母队：{pendingLoanBuyout.parentClubName} | 买断费：<strong>{formatMoney(pendingLoanBuyout.buyoutFee)}</strong> | 新合同：{formatWage(pendingLoanBuyout.proposedTerms.weeklyWageNet)} 税后 / {pendingLoanBuyout.proposedTerms.years} 年 / {SQUAD_STATUS_META[pendingLoanBuyout.proposedTerms.squadStatus].label}
+              </div>
+              <div className="text-[var(--text-secondary)]">{pendingLoanBuyout.reasonText}</div>
+              {onRespondLoanBuyout && (
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" className={`${btnCls} font-semibold`} onClick={() => onRespondLoanBuyout(true)}>
+                    [1] 接受买断正式加盟
+                  </button>
+                  <button type="button" className={btnCls} onClick={() => onRespondLoanBuyout(false)}>
+                    [2] 拒绝买断返回母队
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Inline Story Event Decision Row */}
+        {pendingEvent && (
+          <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+            <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+              待办事项 · {pendingEvent.title}
+              {pendingEvent.speakerName ? `（${pendingEvent.speakerName}）` : ''}
+            </div>
+            <div className="p-2.5 text-[11.5px] space-y-2">
+              <div className="text-[var(--text-secondary)] leading-snug">{pendingEvent.body}</div>
+              {onChooseStoryOption && (
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingEvent.choices.map((c, idx) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`${btnCls} text-left`}
+                      onClick={() => onChooseStoryOption(c.id)}
+                    >
+                      [{idx + 1}] {c.label}
+                      {c.oddsLabel ? ` [${c.oddsLabel}]` : ''}
+                      <span className="ml-1 font-normal text-[var(--text-muted)]">({c.effectHint})</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Pending Action Notice Row (remaining non-inline actions) */}
         {pendingActions.length > 0 && (
           <section className="border border-[var(--border-strong)] bg-[var(--bg-surface)]">
             <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-              待处理事项 ({pendingActions.length})
+              提示事项 ({pendingActions.length})
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse">
@@ -227,7 +456,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                       </td>
                       <td className={`${tdCls} text-right w-28`}>
                         <button type="button" className={btnCls} onClick={act.onTrigger}>
-                          处理
+                          跳转
                         </button>
                       </td>
                     </tr>
@@ -440,7 +669,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
         {showContract && (
           <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between text-[var(--text-secondary)]">
-              <span>协议条款与个人账目</span>
+              <span>协议条款与个人账目{isFreeAgent ? ' [当前自由身]' : ''}</span>
               <span className="tabular-nums font-normal text-[var(--text-muted)]">
                 待处理报价：{pendingOffersCount} 份
               </span>
@@ -461,10 +690,10 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                 </thead>
                 <tbody>
                   <tr>
-                    <td className={tdCls}>{SQUAD_STATUS_META[contract.squadStatus].label}</td>
-                    <td className={tdCls}>{contract.endSeason + 1}/06</td>
-                    <td className={tdCls}>{formatMoney(contract.weeklyWageGross)}</td>
-                    <td className={tdCls}>{formatMoney(contract.weeklyWageNet)}</td>
+                    <td className={tdCls}>{isFreeAgent ? '自由球员' : SQUAD_STATUS_META[contract.squadStatus].label}</td>
+                    <td className={tdCls}>{isFreeAgent ? '无合同' : `${contract.endSeason + 1}/06`}</td>
+                    <td className={tdCls}>{formatMoney(isFreeAgent ? 0 : contract.weeklyWageGross)}</td>
+                    <td className={tdCls}>{formatMoney(isFreeAgent ? 0 : contract.weeklyWageNet)}</td>
                     <td className={tdCls}>{Math.round(contract.taxRate * 100)}%</td>
                     <td className={tdCls}>
                       {contract.releaseClauseType === 'none'
@@ -477,6 +706,155 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {/* Inline Pending Offers Table */}
+            {pendingOffers.length > 0 && (
+              <div className="border-t border-[var(--border-subtle)] overflow-x-auto">
+                <div className="px-2.5 py-1 text-[10.5px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  收到的报价清单（内联处理）
+                </div>
+                <table className="w-full border-collapse min-w-[640px]">
+                  <thead>
+                    <tr>
+                      <th className={thCls}>对方单位</th>
+                      <th className={thCls}>方式</th>
+                      <th className={thCls}>税后周薪</th>
+                      <th className={thCls}>年限</th>
+                      <th className={thCls}>承诺定位</th>
+                      <th className={thCls}>契合度</th>
+                      <th className={thCls}>费用</th>
+                      <th className={thCls}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pendingOffers.map((o) => {
+                      const routeText =
+                        o.acquisitionRoute === 'release_clause'
+                          ? '砸解约金'
+                          : o.acquisitionRoute === 'relegation_clause'
+                            ? '降级违约金'
+                            : o.acquisitionRoute === 'ucl_clause'
+                              ? '欧冠违约金'
+                              : o.acquisitionRoute === 'free_agent'
+                                ? '自由试训'
+                                : o.type === 'bosman'
+                                  ? '博斯曼'
+                                  : o.type === 'loan'
+                                    ? '租借'
+                                    : '转会';
+                      const netW = computeNetWage(o.initialTerms.weeklyWageGross, o.initialTerms.taxRate);
+                      return (
+                        <tr key={o.id} className="hover:bg-[var(--bg-hover)]">
+                          <td className={`${tdCls} font-semibold`}>{o.clubName}</td>
+                          <td className={tdCls}>{routeText}</td>
+                          <td className={tdCls}>{formatWage(netW)}</td>
+                          <td className={tdCls}>{o.initialTerms.years}年</td>
+                          <td className={tdCls}>{SQUAD_STATUS_META[o.initialTerms.squadStatus].label}</td>
+                          <td className={tdCls}>{o.tacticalFitScore}</td>
+                          <td className={tdCls}>{o.type === 'bosman' || o.acquisitionRoute === 'free_agent' ? '€0' : formatMoney(o.transferFee)}</td>
+                          <td className={`${tdCls} whitespace-nowrap space-x-1`}>
+                            {onStartOfferNegotiation && (
+                              <button
+                                type="button"
+                                className={btnCls}
+                                disabled={Boolean(activeNegotiation)}
+                                onClick={() => onStartOfferNegotiation(o.id)}
+                              >
+                                议价
+                              </button>
+                            )}
+                            {onDeclineOffer && (
+                              <button type="button" className={btnCls} onClick={() => onDeclineOffer(o.id)}>
+                                拒绝
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* Inline Active Negotiation Desk */}
+            {activeNegotiation && (
+              <div className="border-t border-[var(--border-strong)] p-2.5 bg-[var(--bg-elevated)] space-y-2 text-[11.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">
+                    议价中：{activeNegotiation.clubName}（R{activeNegotiation.round} · 耐心 {Math.round(activeNegotiation.patience)}/100）
+                  </span>
+                  <span className="tabular-nums text-[var(--text-muted)]">
+                    对方当前报价：{formatWage(activeNegotiation.clubOffer.weeklyWageGross)} 税前 / {activeNegotiation.clubOffer.years}年 / {SQUAD_STATUS_META[activeNegotiation.clubOffer.squadStatus].label}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-[var(--text-muted)]">反提周薪:</span>
+                    <input
+                      type="number"
+                      min={300}
+                      step={500}
+                      value={counterWage}
+                      onChange={(e) => setCounterWage(Math.max(300, Number(e.target.value)))}
+                      className="w-24 border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] tabular-nums"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-[var(--text-muted)]">年限:</span>
+                    <select
+                      value={counterYears}
+                      onChange={(e) => setCounterYears(Number(e.target.value))}
+                      className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
+                    >
+                      {[1, 2, 3, 4, 5].map((y) => (
+                        <option key={y} value={y}>{y}年</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1">
+                    <span className="text-[var(--text-muted)]">定位:</span>
+                    <select
+                      value={counterStatus}
+                      onChange={(e) => setCounterStatus(e.target.value as SquadStatus)}
+                      className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
+                    >
+                      {(['key_player', 'first_team', 'rotation', 'impact_sub', 'youth'] as SquadStatus[]).map((st) => (
+                        <option key={st} value={st}>{SQUAD_STATUS_META[st].label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {onSubmitCounterOffer && (
+                    <button
+                      type="button"
+                      className={btnCls}
+                      onClick={() =>
+                        onSubmitCounterOffer({
+                          ...activeNegotiation.playerDemand,
+                          weeklyWageGross: counterWage,
+                          weeklyWageNet: computeNetWage(counterWage, activeNegotiation.clubOffer.taxRate),
+                          years: counterYears,
+                          endSeason: activeNegotiation.playerDemand.startSeason + counterYears,
+                          squadStatus: counterStatus,
+                        })
+                      }
+                    >
+                      提交反提案
+                    </button>
+                  )}
+                  {onAcceptDeal && (
+                    <button type="button" className={`${btnCls} font-semibold`} onClick={onAcceptDeal}>
+                      接受报价
+                    </button>
+                  )}
+                  {onWalkAwayDeal && (
+                    <button type="button" className={btnCls} onClick={onWalkAwayDeal}>
+                      离席
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
         )}
 
