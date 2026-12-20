@@ -28,8 +28,12 @@ import type {
 import {
   LIFESTYLE_META,
   SQUAD_STATUS_META,
+  calculateContractEndSeason,
   clamp,
+  getRegisteredClubId,
+  hasActiveClubRegistration,
   isSummerWindow,
+  isTransferWindowOpen,
   isWinterWindow,
 } from './constants';
 import { SeededRNG } from './prng';
@@ -267,11 +271,11 @@ function buildBaselineContractTerms(
     imageRightsPercent: clamp(player.reputation >= 80 ? 60 : player.reputation >= 60 ? 45 : 30, 0, 100),
     extensionOption: type === 'loan' ? 'none' : player.age <= 21 ? 'club_1yr' : 'none',
     startSeason,
-    endSeason: startSeason + clamp(Math.round(years), 1, 5) - 1,
+    endSeason: calculateContractEndSeason(startSeason, clamp(Math.round(years), 1, 5)),
     ...(type === 'loan'
       ? {
           isLoan: true,
-          parentClubId: player.clubId,
+          parentClubId: getRegisteredClubId(player) ?? player.clubId,
           loanOptionType: options.loanOptionType ?? 'pure',
           loanBuyFee: options.loanBuyFee ?? 0,
         }
@@ -687,7 +691,7 @@ export function evaluateCounterOffer(
       {
         ...cloneContractTerms(demand),
         startSeason: offer.startSeason,
-        endSeason: offer.startSeason + demand.years - 1,
+        endSeason: calculateContractEndSeason(offer.startSeason, demand.years),
         clubId: club.id,
       },
       country.taxRate,
@@ -831,7 +835,7 @@ export function evaluateCounterOffer(
       const deltaYears = demand.years > offer.years ? 1 : -1;
       if (Math.abs(offer.years + deltaYears - idealYears) <= 1) {
         nextOffer.years = clamp(offer.years + deltaYears, 1, 5);
-        nextOffer.endSeason = nextOffer.startSeason + nextOffer.years - 1;
+        nextOffer.endSeason = calculateContractEndSeason(nextOffer.startSeason, nextOffer.years);
       }
     }
     if (demand.agentFeePercent > offer.agentFeePercent) {
@@ -1298,6 +1302,7 @@ export type NegotiationActionInput =
   | { kind: 'submit_counter'; session: NegotiationSession }
   | { kind: 'accept_session'; session: NegotiationSession }
   | { kind: 'sign_pre_contract'; clubId: string; isBosman?: boolean }
+  | { kind: 'loan_buyout'; clubId: string }
   | { kind: 'request_transfer' };
 
 export interface NegotiationValidationResult {
@@ -1306,38 +1311,247 @@ export interface NegotiationValidationResult {
     | 'retired'
     | 'cooldown'
     | 'offer_expired'
+    | 'offer_missing'
     | 'window_closed'
     | 'bosman_conflict'
     | 'renewal_blocked_by_presign'
+    | 'presign_locked'
+    | 'same_club'
+    | 'free_agent_renewal'
     | 'session_inactive'
     | 'invalid_club';
   reason?: string;
 }
 
-export function validateNegotiationAction(
+const PRESIGN_LOCK_REASON =
+  '你已与目标俱乐部签署下赛季博斯曼预合同，现有注册期内不得另签其他俱乐部或续约覆盖';
+
+function isClauseRoute(route?: AcquisitionRoute): boolean {
+  return (
+    route === 'release_clause' ||
+    route === 'relegation_clause' ||
+    route === 'ucl_clause'
+  );
+}
+
+function isWindowExemptContract(
+  player: PlayerState,
+  type: 'renewal' | 'transfer' | 'loan' | 'bosman',
+  acquisitionRoute?: AcquisitionRoute,
+): boolean {
+  if (type === 'renewal' || type === 'bosman') return true;
+  if (type === 'loan') return false;
+  if (!hasActiveClubRegistration(player) || acquisitionRoute === 'free_agent') return true;
+  return isClauseRoute(acquisitionRoute);
+}
+
+function checkPreSignedLock(
+  player: PlayerState,
+  code: 'bosman_conflict' | 'renewal_blocked_by_presign' | 'presign_locked',
+): NegotiationValidationResult | null {
+  if (player.preSignedContract !== null && player.preSignedContract !== undefined) {
+    return {
+      allowed: false,
+      code,
+      reason: PRESIGN_LOCK_REASON,
+    };
+  }
+  return null;
+}
+
+function checkClubCooldown(state: GameState, clubId: string): NegotiationValidationResult | null {
+  const until = state.negotiationCooldowns[clubId] ?? 0;
+  if (until > state.week) {
+    return {
+      allowed: false,
+      code: 'cooldown',
+      reason: `与该俱乐部的谈判仍处冷却期，需等到第 ${until} 周方可重启接触。`,
+    };
+  }
+  return null;
+}
+
+function checkClubConsistency(
+  player: PlayerState,
+  targetClubId: string,
+  kind: 'renewal' | 'transfer' | 'loan' | 'bosman' | 'loan_buyout',
+): NegotiationValidationResult | null {
+  const registeredClubId = getRegisteredClubId(player);
+  if (kind === 'renewal') {
+    if (registeredClubId === null) {
+      return {
+        allowed: false,
+        code: 'free_agent_renewal',
+        reason: '当前为自由球员身份，无法与旧俱乐部发起续约，请通过免签报价签约。',
+      };
+    }
+    if (targetClubId !== registeredClubId) {
+      return {
+        allowed: false,
+        code: 'invalid_club',
+        reason: '续约目标必须与当前注册俱乐部一致。',
+      };
+    }
+    return null;
+  }
+
+  if (registeredClubId !== null && targetClubId === registeredClubId) {
+    return {
+      allowed: false,
+      code: 'same_club',
+      reason: '无法将当前注册俱乐部作为新转会、租借或博斯曼签约目标。',
+    };
+  }
+  return null;
+}
+
+function checkOfferValidity(
   state: GameState,
-  action: NegotiationActionInput,
+  offer: TransferOffer,
+  requireInPending: boolean,
+): NegotiationValidationResult | null {
+  const { player, world, week } = state;
+  if (!world.clubs[offer.clubId]) {
+    return { allowed: false, code: 'invalid_club', reason: '报价俱乐部不存在。' };
+  }
+  const activeOffer = requireInPending
+    ? state.pendingOffers.find((o) => o.id === offer.id)
+    : offer;
+  if (!activeOffer) {
+    return {
+      allowed: false,
+      code: 'offer_missing',
+      reason: '源转会报价已不存在（可能已被拒绝、撤回或到期清理），无法提交签约。',
+    };
+  }
+  if (activeOffer.expiresWeek < week) {
+    return {
+      allowed: false,
+      code: 'offer_expired',
+      reason: `来自${activeOffer.clubName}的报价已于第 ${activeOffer.expiresWeek} 周过期失效。`,
+    };
+  }
+
+  const lockCode = activeOffer.type === 'bosman' ? 'bosman_conflict' : 'presign_locked';
+  const lockErr = checkPreSignedLock(player, lockCode);
+  if (lockErr) return lockErr;
+
+  const clubErr = checkClubConsistency(player, activeOffer.clubId, activeOffer.type);
+  if (clubErr) return clubErr;
+
+  const cdErr = checkClubCooldown(state, activeOffer.clubId);
+  if (cdErr) return cdErr;
+
+  if (
+    !isWindowExemptContract(player, activeOffer.type, activeOffer.acquisitionRoute) &&
+    !isTransferWindowOpen(week)
+  ) {
+    return {
+      allowed: false,
+      code: 'window_closed',
+      reason: '当前非转会窗期间，仅自由身签约、博斯曼预签与触发解约金报价可执行。',
+    };
+  }
+  return null;
+}
+
+/**
+ * Authoritative final pre-commit gate shared by counter, accept, and contract execution.
+ * Closes Bosman double-signing/cross-deal exploits, missing/expired offer commits,
+ * closed-window completions, cooldown bypasses, and free-agent/same-club inconsistencies.
+ */
+export function validateContractCommit(
+  state: GameState,
+  session: NegotiationSession,
+  sourceOffer?: TransferOffer,
 ): NegotiationValidationResult {
   const { player, world, week } = state;
 
   if (player.retired) {
     return { allowed: false, code: 'retired', reason: '球员已退役，无法发起或签署任何合同谈判。' };
   }
+  if (session.status !== 'active') {
+    return {
+      allowed: false,
+      code: 'session_inactive',
+      reason: '当前谈判已结束，无法继续操作。',
+    };
+  }
+  if (!world.clubs[session.clubId]) {
+    return { allowed: false, code: 'invalid_club', reason: '目标俱乐部不存在。' };
+  }
 
-  const checkCooldown = (clubId: string): NegotiationValidationResult | null => {
-    const until = state.negotiationCooldowns[clubId] ?? 0;
-    if (until > week) {
+  // Global Bosman exclusivity lock: blocks second bosman, transfer (incl. clauses), loan, and renewal
+  const lockCode =
+    session.type === 'bosman'
+      ? 'bosman_conflict'
+      : session.type === 'renewal'
+        ? 'renewal_blocked_by_presign'
+        : 'presign_locked';
+  const lockErr = checkPreSignedLock(player, lockCode);
+  if (lockErr) return lockErr;
+
+  const clubErr = checkClubConsistency(player, session.clubId, session.type);
+  if (clubErr) return clubErr;
+
+  const cdErr = checkClubCooldown(state, session.clubId);
+  if (cdErr) return cdErr;
+
+  // Source offer existence, expiry & window re-check for all non-renewal deals
+  if (session.type !== 'renewal') {
+    const pendingMatch = session.offerId
+      ? state.pendingOffers.find((o) => o.id === session.offerId)
+      : undefined;
+    const resolvedOffer =
+      pendingMatch && (!sourceOffer || sourceOffer.id === pendingMatch.id)
+        ? pendingMatch
+        : undefined;
+
+    if (!resolvedOffer) {
       return {
         allowed: false,
-        code: 'cooldown',
-        reason: `与该俱乐部的谈判仍处冷却期，需等到第 ${until} 周方可重启接触。`,
+        code: 'offer_missing',
+        reason: '源转会报价已不存在（可能已被拒绝、撤回或到期清理），无法提交签约。',
       };
     }
-    return null;
-  };
+    if (resolvedOffer.clubId !== session.clubId) {
+      return {
+        allowed: false,
+        code: 'invalid_club',
+        reason: '谈判会话目标俱乐部与源报价不一致，已拦截提交。',
+      };
+    }
+    if (resolvedOffer.expiresWeek < week) {
+      return {
+        allowed: false,
+        code: 'offer_expired',
+        reason: `来自${resolvedOffer.clubName}的报价已于第 ${resolvedOffer.expiresWeek} 周过期失效，无法继续签约。`,
+      };
+    }
+    if (
+      !isWindowExemptContract(player, session.type, resolvedOffer.acquisitionRoute) &&
+      !isTransferWindowOpen(week)
+    ) {
+      return {
+        allowed: false,
+        code: 'window_closed',
+        reason: '当前转会窗已关闭，普通转会与租借交易无法继续成交。',
+      };
+    }
+  }
 
-  const isClauseRoute = (route?: AcquisitionRoute) =>
-    route === 'release_clause' || route === 'relegation_clause' || route === 'ucl_clause';
+  return { allowed: true };
+}
+
+export function validateNegotiationAction(
+  state: GameState,
+  action: NegotiationActionInput,
+): NegotiationValidationResult {
+  const { player, world } = state;
+
+  if (player.retired) {
+    return { allowed: false, code: 'retired', reason: '球员已退役，无法发起或签署任何合同谈判。' };
+  }
 
   switch (action.kind) {
     case 'request_transfer':
@@ -1347,14 +1561,11 @@ export function validateNegotiationAction(
       if (!world.clubs[action.clubId]) {
         return { allowed: false, code: 'invalid_club', reason: '目标俱乐部不存在。' };
       }
-      if (player.preSignedContract) {
-        return {
-          allowed: false,
-          code: 'renewal_blocked_by_presign',
-          reason: '你已签署下赛季博斯曼预合同，禁止通过续约覆盖已生效的预签协议。',
-        };
-      }
-      const cd = checkCooldown(action.clubId);
+      const lockErr = checkPreSignedLock(player, 'renewal_blocked_by_presign');
+      if (lockErr) return lockErr;
+      const clubErr = checkClubConsistency(player, action.clubId, 'renewal');
+      if (clubErr) return clubErr;
+      const cd = checkClubCooldown(state, action.clubId);
       if (cd) return cd;
       return { allowed: true };
     }
@@ -1363,83 +1574,36 @@ export function validateNegotiationAction(
       if (!world.clubs[action.clubId]) {
         return { allowed: false, code: 'invalid_club', reason: '目标俱乐部不存在。' };
       }
-      if (player.preSignedContract) {
-        return {
-          allowed: false,
-          code: 'bosman_conflict',
-          reason: '你已签署一份博斯曼预合同，同一时期禁止签署第二份预签协议。',
-        };
+      const lockErr = checkPreSignedLock(player, 'bosman_conflict');
+      if (lockErr) return lockErr;
+      const clubErr = checkClubConsistency(player, action.clubId, 'bosman');
+      if (clubErr) return clubErr;
+      const cd = checkClubCooldown(state, action.clubId);
+      if (cd) return cd;
+      return { allowed: true };
+    }
+
+    case 'loan_buyout': {
+      if (!world.clubs[action.clubId]) {
+        return { allowed: false, code: 'invalid_club', reason: '买断俱乐部不存在。' };
       }
-      const cd = checkCooldown(action.clubId);
+      const lockErr = checkPreSignedLock(player, 'presign_locked');
+      if (lockErr) return lockErr;
+      const cd = checkClubCooldown(state, action.clubId);
       if (cd) return cd;
       return { allowed: true };
     }
 
     case 'start_offer':
     case 'accept_offer': {
-      const { offer } = action;
-      if (!world.clubs[offer.clubId]) {
-        return { allowed: false, code: 'invalid_club', reason: '报价俱乐部不存在。' };
-      }
-      if (offer.expiresWeek < week) {
-        return {
-          allowed: false,
-          code: 'offer_expired',
-          reason: `来自${offer.clubName}的报价已于第 ${offer.expiresWeek} 周过期失效。`,
-        };
-      }
-      if (offer.type === 'bosman' && player.preSignedContract) {
-        return {
-          allowed: false,
-          code: 'bosman_conflict',
-          reason: '你已持有生效中的博斯曼预合同，无法再签署第二份预签报价。',
-        };
-      }
-      const cd = checkCooldown(offer.clubId);
-      if (cd) return cd;
-
-      const openWindow = isSummerWindow(week) || isWinterWindow(week);
-      const isFreeAgentSigning = Boolean(player.isFreeAgent) || offer.acquisitionRoute === 'free_agent';
-      const isBosmanOffer = offer.type === 'bosman';
-      const isReleaseClauseOffer = isClauseRoute(offer.acquisitionRoute);
-
-      if (!openWindow && !isFreeAgentSigning && !isBosmanOffer && !isReleaseClauseOffer) {
-        return {
-          allowed: false,
-          code: 'window_closed',
-          reason: '当前非转会窗期间，仅自由身签约、博斯曼预签与触发解约金报价可执行。',
-        };
-      }
+      const offerErr = checkOfferValidity(state, action.offer, false);
+      if (offerErr) return offerErr;
       return { allowed: true };
     }
 
     case 'submit_counter':
     case 'accept_session': {
-      const { session } = action;
-      if (session.status !== 'active') {
-        return {
-          allowed: false,
-          code: 'session_inactive',
-          reason: '当前谈判已结束，无法继续操作。',
-        };
-      }
-      if (session.type === 'bosman' && player.preSignedContract) {
-        return {
-          allowed: false,
-          code: 'bosman_conflict',
-          reason: '已存在博斯曼预签合同，禁止签署第二份预签。',
-        };
-      }
-      if (session.type === 'renewal' && player.preSignedContract) {
-        return {
-          allowed: false,
-          code: 'renewal_blocked_by_presign',
-          reason: '已存在博斯曼预签合同，续约无法覆盖既有预签协议。',
-        };
-      }
-      const cd = checkCooldown(session.clubId);
-      if (cd) return cd;
-      return { allowed: true };
+      return validateContractCommit(state, action.session);
     }
   }
 }
@@ -1476,11 +1640,12 @@ export function generateTransferOffers(
   if (player.retired) return [];
 
   // Free agents are handled by the dedicated free-agent trial/agent channel
-  if (player.isFreeAgent) {
+  const registeredClubId = getRegisteredClubId(player);
+  if (!registeredClubId) {
     return generateFreeAgentOffers(state, countryMap, rng);
   }
 
-  const currentClub = world.clubs[player.clubId];
+  const currentClub = world.clubs[registeredClubId];
   if (!currentClub) return [];
 
   const summer = isSummerWindow(week);
@@ -1759,7 +1924,7 @@ export function generateFreeAgentOffers(
 ): TransferOffer[] {
   const { player, world, week, season } = state;
   if (player.retired) return [];
-  if (!player.isFreeAgent && player.contract.endSeason >= season) return [];
+  if (hasActiveClubRegistration(player) && player.contract.endSeason >= season) return [];
 
   const unemployedWeeks = Math.max(0, weeksUnemployed ?? Math.max(0, week - 1));
   const wageDecay = clamp(1 - unemployedWeeks * 0.035, 0.55, 1.0);
@@ -1852,7 +2017,9 @@ export function evaluateLoanBuyoutDecision(
   if (player.retired || !contract.isLoan || !contract.parentClubId) return null;
   if (!contract.loanOptionType || contract.loanOptionType === 'pure') return null;
 
-  const borrowerClub = world.clubs[player.clubId];
+  const borrowerClubId = getRegisteredClubId(player);
+  if (!borrowerClubId) return null;
+  const borrowerClub = world.clubs[borrowerClubId];
   const parentClub = world.clubs[contract.parentClubId];
   if (!borrowerClub || !parentClub) return null;
 

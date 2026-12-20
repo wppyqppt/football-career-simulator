@@ -59,7 +59,9 @@ const memoryHallOfFame = new Map<string, HallOfFameEntry>();
 const memoryCustomPacks = new Map<string, StoredCustomPack>();
 
 function buildSaveSummary(state: GameState): SaveSlotSummary {
-  const clubName = state.world.clubs[state.player.clubId]?.name ?? state.player.clubId;
+  const clubName = state.player.isFreeAgent
+    ? '自由球员'
+    : (state.world.clubs[state.player.clubId]?.name ?? state.player.clubId);
   return {
     saveId: state.saveId,
     playerName: state.player.name,
@@ -206,6 +208,10 @@ export interface ImportSaveOptions {
   asCopy?: boolean;
 }
 
+export interface ExportShareReportOptions {
+  includeSeed?: boolean;
+}
+
 export function exportSaveToJson(state: GameState): string {
   const payload = {
     format: 'pitchside-save',
@@ -220,9 +226,15 @@ export function exportSaveToJson(state: GameState): string {
  * Exports a spoiler-free public career share report JSON.
  * Strictly strips ALL hidden values (hidden.pa, injuryProneness, tierErrorOffset,
  * internalSuccessProb, injectionRiskProb, ovrInternal, prngState, etc.).
+ * Raw `seed` is omitted by default unless `options?.includeSeed === true`.
  */
-export function exportCareerShareReport(state: GameState): string {
-  const currentClub = state.world.clubs[state.player.clubId];
+export function exportCareerShareReport(
+  state: GameState,
+  options?: ExportShareReportOptions,
+): string {
+  const currentClub = state.player.isFreeAgent
+    ? undefined
+    : state.world.clubs[state.player.clubId];
   const currentLeague = currentClub ? state.world.leagues[currentClub.leagueId] : undefined;
   const allSeasonStats =
     state.player.currentSeasonStats.appearances > 0 &&
@@ -247,7 +259,7 @@ export function exportCareerShareReport(state: GameState): string {
     format: 'pitchside-career-share',
     schemaVersion: 1,
     exportedAt: Date.now(),
-    seed: state.seed,
+    ...(options?.includeSeed === true ? { seed: state.seed } : {}),
     mode: state.mode,
     eraStartYear: state.world.eraStartYear,
     currentSeason: state.season,

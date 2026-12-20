@@ -1,6 +1,8 @@
 import {
   clamp,
   formatMoney,
+  getRegisteredClubId,
+  hasActiveClubRegistration,
   isSummerWindow,
   isWinterWindow,
   POSITION_META,
@@ -18,6 +20,7 @@ import type {
   FactionId,
   GameState,
   ManagerEntity,
+  MatchFixture,
   MentalAttributes,
   NewsVoice,
   NpcRelationship,
@@ -220,38 +223,64 @@ function getMentorName(state: GameState): string {
 
 function hasTransferredAwayFrom(state: GameState, clubId: string | undefined | null): boolean {
   if (!clubId) return false;
-  return state.player.clubId !== clubId;
+  const regClubId = getRegisteredClubId(state.player);
+  return regClubId !== null && regClubId !== clubId;
 }
 
-function hasUpcomingOrRecentAwayAtClub(state: GameState, clubId: string): boolean {
-  if (!clubId) return false;
-  return state.fixtures.some(
-    (f) => !f.isHome && f.homeClubId === clubId && Math.abs(f.week - state.week) <= 3,
-  );
+function getUpcomingAwayFixtureAtClub(state: GameState, clubId: string): MatchFixture | null {
+  if (!clubId) return null;
+  const matches = state.fixtures
+    .filter(
+      (f) =>
+        !f.played &&
+        !f.isHome &&
+        f.homeClubId === clubId &&
+        f.week >= state.week &&
+        f.week <= state.week + 2,
+    )
+    .sort((a, b) => a.week - b.week);
+  return matches[0] ?? null;
 }
 
 function getFormerClubIds(state: GameState): string[] {
+  const regClubId = getRegisteredClubId(state.player);
+  if (regClubId === null) return [];
   const ids = new Set<string>();
   for (const id of state.player.formerClubIds ?? []) {
-    if (id && id !== state.player.clubId) ids.add(id);
+    if (id && id !== regClubId) ids.add(id);
   }
   for (const row of state.seasonHistory ?? []) {
-    if (row.clubId && row.clubId !== state.player.clubId) ids.add(row.clubId);
+    if (row.clubId && row.clubId !== regClubId) ids.add(row.clubId);
   }
   return [...ids];
 }
 
-function getMatchedFormerClubReturn(state: GameState): { id: string; name: string } | null {
+function getMatchedFormerClubReturn(state: GameState): {
+  id: string;
+  name: string;
+  stadiumName: string;
+  fixture: MatchFixture;
+} | null {
+  const regClubId = getRegisteredClubId(state.player);
+  if (regClubId === null) return null;
+
   const formerIds = getFormerClubIds(state);
   if (formerIds.length === 0) return null;
 
-  const awayMatchClubId = formerIds.find((id) => hasUpcomingOrRecentAwayAtClub(state, id));
-  const chosenId = awayMatchClubId ?? (state.fixtures.length === 0 ? formerIds[0] : null);
-  if (!chosenId) return null;
-
-  const fromWorld = state.world.clubs[chosenId]?.name;
-  const fromHistory = state.seasonHistory.find((h) => h.clubId === chosenId)?.clubName;
-  return { id: chosenId, name: fromWorld ?? fromHistory ?? '旧主' };
+  for (const id of formerIds) {
+    const fixture = getUpcomingAwayFixtureAtClub(state, id);
+    if (fixture) {
+      const club = state.world.clubs[id];
+      const fromHistory = state.seasonHistory.find((h) => h.clubId === id)?.clubName;
+      return {
+        id,
+        name: club?.name ?? fixture.opponentName ?? fromHistory ?? '旧主',
+        stadiumName: club?.stadiumName ?? `${club?.name ?? fixture.opponentName ?? '旧主'}主场`,
+        fixture,
+      };
+    }
+  }
+  return null;
 }
 
 function getRivalNpc(state: GameState): NpcRelationship | null {
@@ -2968,17 +2997,21 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
       if (getArcStage(s, 'arc_oath_temptation') !== 2 || isArcCompleted(s, 'arc_oath_temptation')) {
         return false;
       }
+      const regClubId = getRegisteredClubId(s.player);
+      if (regClubId === null) {
+        return false;
+      }
       const arc = getArc(s, 'arc_oath_temptation');
       const flags = arc?.flags ?? {};
       const oathClubId = String(flags.oathClubId ?? s.player.lockerRoom.publicLoyaltyClubId ?? '');
       const hasOathbreakerAway = s.player.imprints.some(
-        (i) => i.id === 'oathbreaker' && i.clubId && i.clubId !== s.player.clubId,
+        (i) => i.id === 'oathbreaker' && i.clubId && i.clubId !== regClubId,
       );
       const pledgedAndTempted =
         flags.pledged === true && (flags.tempted === true || flags.broken === true);
 
-      // Betrayal return boos path: MUST have actually transferred away from oath club
-      // AND have a real away fixture against that former club (or recorded formerClubIds entry)
+      // Betrayal return boos path: MUST be registered at a different club
+      // AND have a real unplayed upcoming away fixture at the former oath club's stadium
       if (pledgedAndTempted || hasOathbreakerAway) {
         const targetClubId =
           oathClubId ||
@@ -2987,17 +3020,16 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
         if (!hasTransferredAwayFrom(s, targetClubId)) {
           return false;
         }
-        const awaySoon = hasUpcomingOrRecentAwayAtClub(s, targetClubId);
-        const isRecordedFormer = (s.player.formerClubIds ?? []).includes(targetClubId);
-        return awaySoon || isRecordedFormer;
+        return getUpcomingAwayFixtureAtClub(s, targetClubId) !== null;
       }
 
-      // Loyal totem coronation path: must still be at the oath club
-      return !oathClubId || s.player.clubId === oathClubId;
+      // Loyal totem coronation path: must still be registered at the oath club
+      return !oathClubId || regClubId === oathClubId;
     },
     build: (s) => {
       const arc = getArc(s, 'arc_oath_temptation');
       const flags = arc?.flags ?? {};
+      const regClubId = getRegisteredClubId(s.player);
       const oathClubId = String(
         flags.oathClubId ??
           s.player.imprints.find((i) => i.id === 'oathbreaker')?.clubId ??
@@ -3005,24 +3037,32 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
           '',
       );
       const actuallyLeft = hasTransferredAwayFrom(s, oathClubId);
+      const awayFixture = oathClubId ? getUpcomingAwayFixtureAtClub(s, oathClubId) : null;
       const broken =
         actuallyLeft &&
+        awayFixture !== null &&
         ((flags.pledged === true && (flags.tempted === true || flags.broken === true)) ||
-          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== s.player.clubId));
+          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== regClubId));
       const oathClubName = String(
-        flags.oathClubName ?? (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ?? getClubName(s),
+        flags.oathClubName ??
+          (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ??
+          awayFixture?.opponentName ??
+          getClubName(s),
       );
+      const awayStadiumName =
+        (oathClubId ? s.world.clubs[oathClubId]?.stadiumName : undefined) ??
+        `${oathClubName}主场`;
       return {
         id: 'arc_ot_3_return_boos',
         arcId: 'arc_oath_temptation',
         arcStage: 3,
         priority: 'S',
-        title: broken ? '重返旧主：震耳欲聋的漫天嘘声' : '一人一城：永恒图腾的加冕',
+        title: broken ? `重返${awayStadiumName}：震耳欲聋的漫天嘘声` : '一人一城：永恒图腾的加冕',
         category: 'rival',
         speakerName: broken ? `${oathClubName} 南看台` : `${oathClubName} 死忠看台`,
-        speakerRole: '命运审判夜',
+        speakerRole: broken && awayFixture ? `第${awayFixture.week}周 客战${oathClubName}` : '命运审判夜',
         body: broken
-          ? `当你以新东家球员身份再次踏入 ${oathClubName} 的客场草坪热身时，四面看台掀起了海啸般的嘘声与漫天飞舞的假钞纸片。昔日高喊你名字的人，如今眼里满是被背叛的怒火。这是一场最残酷的心态检定！`
+          ? `第${awayFixture?.week ?? s.week}周客场挑战 ${oathClubName}，当你以新东家球员身份再次踏入 ${awayStadiumName} 的草坪热身时，四面看台掀起了海啸般的嘘声与漫天飞舞的假钞纸片。昔日高喊你名字的人，如今眼里满是被背叛的怒火。这是一场最残酷的心态检定！`
           : `拒掉豪门天价邀约后，你用行动守住了南看台的誓言。赛前热身时，看台展开了覆盖整整三层楼的巨幅 Tifo，画面正是你亲吻队徽的身影。`,
         choices: broken
           ? [
@@ -3054,6 +3094,7 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
       const log: string[] = [];
       const arc = getArc(s, 'arc_oath_temptation');
       const flags = arc?.flags ?? {};
+      const regClubId = getRegisteredClubId(s.player);
       const oathClubId = String(
         flags.oathClubId ??
           s.player.imprints.find((i) => i.id === 'oathbreaker')?.clubId ??
@@ -3061,12 +3102,17 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
           '',
       );
       const actuallyLeft = hasTransferredAwayFrom(s, oathClubId);
+      const awayFixture = oathClubId ? getUpcomingAwayFixtureAtClub(s, oathClubId) : null;
       const broken =
         actuallyLeft &&
+        awayFixture !== null &&
         ((flags.pledged === true && (flags.tempted === true || flags.broken === true)) ||
-          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== s.player.clubId));
+          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== regClubId));
       const oathClubName = String(
-        flags.oathClubName ?? (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ?? getClubName(s),
+        flags.oathClubName ??
+          (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ??
+          awayFixture?.opponentName ??
+          getClubName(s),
       );
       if (broken) {
         addOrFlipImprint(
@@ -4974,12 +5020,17 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
       const isOathbreaker = s.player.imprints.some(
         (i) => i.id === 'oathbreaker' && (!former || i.clubId === former.id),
       );
+      const stadiumText = former?.stadiumName ?? `${former?.name ?? '旧主'}主场`;
+      const weekText = former ? `第${former.fixture.week}周客战` : '客战';
       return isOathbreaker
-        ? `大巴驶入 ${former?.name ?? '旧主'} 所在的城市，街角早已贴满针对你的抗议标语。背负着旧日的争议誓言重返故地，明天踏上那块草皮迎接你的将是震天嘘声！`
-        : `大巴驶入 ${former?.name ?? '旧主'} 所在的城市，街角的面包店和熟悉的球场灯塔一一掠过窗外。明天踏上那块草皮，迎接你的究竟是掌声还是嘘声？`;
+        ? `${weekText} ${former?.name ?? '旧主'} 前夕，大巴驶入熟悉的城市，通往 ${stadiumText} 的街角早已贴满针对你的抗议标语。背负着旧日的争议誓言重返故地，踏上那块草皮迎接你的将是震天嘘声！`
+        : `${weekText} ${former?.name ?? '旧主'} 前夕，大巴驶入熟悉的城市，街角的面包店和 ${stadiumText} 的灯塔一一掠过窗外。明天踏上那块草皮，迎接你的究竟是掌声还是嘘声？`;
     },
     speakerName: (s) => s.player.name,
-    speakerRole: '客队酒店窗边',
+    speakerRole: (s) => {
+      const former = getMatchedFormerClubReturn(s);
+      return former ? `${former.stadiumName} 客队酒店` : '客队酒店窗边';
+    },
     choices: [
       {
         id: 'iron_mind',
@@ -5579,6 +5630,13 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
   }),
 ];
 
+// Events that make narrative sense without an active club registration (Free Agent safe)
+const FREE_AGENT_SAFE_EVENT_IDS = new Set<string>([
+  'dyn_ag_superagent_pitch',
+  'dyn_ag_exotic_gold',
+  'dyn_ps_hometown_academy',
+]);
+
 // Combine all event templates into the master pool with normalized S/A/B/C priorities
 export const STORY_EVENT_TEMPLATES: StoryEventTemplate[] = [
   ...TUTORIAL_EVENTS,
@@ -5586,9 +5644,16 @@ export const STORY_EVENT_TEMPLATES: StoryEventTemplate[] = [
   ...DYNAMIC_EVENTS,
 ].map((tpl) => {
   const priority = inferEventPriority(tpl);
+  const freeAgentSafe = FREE_AGENT_SAFE_EVENT_IDS.has(tpl.id);
   return {
     ...tpl,
     priority,
+    condition: (state: GameState): boolean => {
+      if (!freeAgentSafe && !hasActiveClubRegistration(state.player)) {
+        return false;
+      }
+      return tpl.condition(state);
+    },
     build: (state: GameState, rng: SeededRNG): ActiveStoryEvent => {
       const built = tpl.build(state, rng);
       return {

@@ -21,14 +21,16 @@ import type {
   MatchCompetitionType,
   MatchFixture,
   NewsArticle,
+  PlayerState,
   Position,
+  TrophyRecord,
   WorldAwardEntry,
   WorldRuntimeState,
   WorldTransferLogItem,
 } from './types';
-import { clamp, formatSeasonLabel } from './constants';
+import { clamp, formatSeasonLabel, getRegisteredClubId } from './constants';
 import { hashSeedString, SeededRNG } from './prng';
-import { COUNTRIES_MAP } from '../data/countries';
+import { COUNTRIES, COUNTRIES_MAP } from '../data/countries';
 import {
   simulateManagerCarousel,
   updateMediaPersonaAndImprints,
@@ -69,12 +71,19 @@ const CUP_ROUND_META: { roundIndex: number; roundName: string; week: number }[] 
 const GROUP_IDS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
 const UCL_GROUP_WEEKS = [10, 13, 16, 19, 22, 25];
 const UCL_SWISS_WEEKS = [10, 13, 16, 19, 22, 25, 28, 30];
-const CONT_KO_WEEKS: Record<'playoff' | 'r16' | 'qf' | 'sf' | 'final', number> = {
-  playoff: 33,
-  r16: 36,
-  qf: 41,
-  sf: 45,
-  final: 49,
+const CONT_KO_LEG_WEEKS: Record<'playoff' | 'r16' | 'qf' | 'sf' | 'final', [number] | [number, number]> = {
+  playoff: [32, 33],
+  r16: [35, 36],
+  qf: [40, 41],
+  sf: [44, 45],
+  final: [49],
+};
+const CONT_KO_STAGE_MATCHDAY: Record<'playoff' | 'r16' | 'qf' | 'sf' | 'final', number> = {
+  playoff: 9,
+  r16: 10,
+  qf: 11,
+  sf: 12,
+  final: 13,
 };
 const CONT_STAGE_LABELS: Record<ContinentalFixture['stage'], string> = {
   group: '小组赛',
@@ -103,6 +112,13 @@ export interface SeasonEndWorldResult {
   internationalSummary?: string;
   managerHeadlines: string[];
   transferHeadlines: string[];
+}
+
+export interface TrophyEligibilityResult {
+  eligible: boolean;
+  appearances: number;
+  required: number;
+  reason: string;
 }
 
 export interface WorldMatchSettlementResult {
@@ -233,7 +249,9 @@ function getCountryCupName(world: WorldRuntimeState, countryCode: string): strin
 }
 
 function getPlayerLeagueRank(state: GameState): number {
-  const club = state.world.clubs[state.player.clubId];
+  const registeredClubId = getRegisteredClubId(state.player);
+  if (!registeredClubId) return 0;
+  const club = state.world.clubs[registeredClubId];
   if (!club) return 0;
   const rows = state.world.standings[club.leagueId] ?? [];
   const idx = rows.findIndex((r) => r.clubId === club.id);
@@ -839,25 +857,63 @@ function buildKnockoutStageFixtures(
   stage: 'playoff' | 'r16' | 'qf' | 'sf' | 'final',
   pairs: [string, string][],
 ): ContinentalFixture[] {
-  const week = CONT_KO_WEEKS[stage];
+  const legWeeks = CONT_KO_LEG_WEEKS[stage];
   const label = CONT_STAGE_LABELS[stage];
+  const matchday = CONT_KO_STAGE_MATCHDAY[stage];
   const created: ContinentalFixture[] = [];
+  if (!comp.fixtures) comp.fixtures = [];
 
-  pairs.forEach(([homeClubId, awayClubId], idx) => {
-    const cf: ContinentalFixture = {
-      id: `cont_${season}_${comp.id}_${stage}_${idx}`,
+  pairs.forEach(([clubA, clubB], idx) => {
+    const tieId = `cont_tie_${season}_${comp.id}_${stage}_${idx}`;
+
+    if (stage === 'final') {
+      const cf: ContinentalFixture = {
+        id: `cont_${season}_${comp.id}_${stage}_${idx}`,
+        competitionId: comp.id,
+        stage,
+        roundName: label,
+        matchday,
+        week: legWeeks[0],
+        tieId,
+        homeClubId: clubA,
+        awayClubId: clubB,
+        played: false,
+      };
+      comp.fixtures!.push(cf);
+      created.push(cf);
+      return;
+    }
+
+    // Two-legged tie: Leg 1 at clubA, Leg 2 at clubB
+    const [leg1Week, leg2Week] = legWeeks as [number, number];
+    const leg1: ContinentalFixture = {
+      id: `cont_${season}_${comp.id}_${stage}_${idx}_leg1`,
       competitionId: comp.id,
       stage,
-      roundName: label,
-      matchday: stage === 'playoff' ? 9 : stage === 'r16' ? 10 : stage === 'qf' ? 11 : stage === 'sf' ? 12 : 13,
-      week,
-      homeClubId,
-      awayClubId,
+      roundName: `${label} 首回合`,
+      matchday,
+      week: leg1Week,
+      tieId,
+      leg: 1,
+      homeClubId: clubA,
+      awayClubId: clubB,
       played: false,
     };
-    if (!comp.fixtures) comp.fixtures = [];
-    comp.fixtures.push(cf);
-    created.push(cf);
+    const leg2: ContinentalFixture = {
+      id: `cont_${season}_${comp.id}_${stage}_${idx}_leg2`,
+      competitionId: comp.id,
+      stage,
+      roundName: `${label} 次回合`,
+      matchday,
+      week: leg2Week,
+      tieId,
+      leg: 2,
+      homeClubId: clubB,
+      awayClubId: clubA,
+      played: false,
+    };
+    comp.fixtures!.push(leg1, leg2);
+    created.push(leg1, leg2);
   });
 
   return created;
@@ -908,6 +964,41 @@ function syncCombinedGroupTable(
   comp.leaguePhaseTable = sortStandings(rows, clubs);
 }
 
+function getStageTieWinners(
+  fixtures: ContinentalFixture[],
+  stage: 'playoff' | 'r16' | 'qf' | 'sf',
+): string[] {
+  const tieMap = new Map<string, ContinentalFixture[]>();
+  for (let i = 0; i < fixtures.length; i++) {
+    const f = fixtures[i];
+    if (f.stage !== stage) continue;
+    const key = f.tieId ?? f.id;
+    let list = tieMap.get(key);
+    if (!list) {
+      list = [];
+      tieMap.set(key, list);
+    }
+    list.push(f);
+  }
+
+  const orderedKeys = [...tieMap.keys()].sort((a, b) => {
+    const numA = Number(a.split('_').pop());
+    const numB = Number(b.split('_').pop());
+    if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) return numA - numB;
+    return a.localeCompare(b);
+  });
+
+  const winners: string[] = [];
+  for (const key of orderedKeys) {
+    const group = tieMap.get(key)!;
+    const deciding = group.find((f) => f.leg === 2) ?? group[group.length - 1];
+    if (deciding?.winnerClubId) {
+      winners.push(deciding.winnerClubId);
+    }
+  }
+  return winners;
+}
+
 function advanceContinentalStageIfReady(
   comp: ContinentalCompetitionState,
   season: number,
@@ -950,7 +1041,7 @@ function advanceContinentalStageIfReady(
       const pairs: [string, string][] = [];
       const half = Math.floor(playoffField.length / 2);
       for (let i = 0; i < half; i++) {
-        // Seed 9 vs 24, 10 vs 23, ... (higher seed at home)
+        // Seed 9 vs 24, 10 vs 23, ...
         pairs.push([playoffField[i], playoffField[playoffField.length - 1 - i]]);
       }
       return buildKnockoutStageFixtures(comp, season, 'playoff', pairs);
@@ -962,15 +1053,11 @@ function advanceContinentalStageIfReady(
     if (pairs.length > 0) return buildKnockoutStageFixtures(comp, season, 'qf', pairs);
   }
 
-  // 3. Playoff (swiss_36) -> R16 (top 8 direct qualifiers vs 8 playoff winners)
+  // 3. Playoff (swiss_36) -> R16 (top 8 direct qualifiers vs 8 playoff aggregate winners)
   if (hasStage('playoff') && !hasStage('r16') && stageComplete('playoff')) {
     comp.leaguePhaseTable = sortStandings(comp.leaguePhaseTable, clubs);
     const top8 = comp.leaguePhaseTable.slice(0, 8).map((r) => r.clubId);
-    const poWinners = fixtures
-      .filter((f) => f.stage === 'playoff')
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map((f) => f.winnerClubId!)
-      .filter(Boolean);
+    const poWinners = getStageTieWinners(fixtures, 'playoff');
     const pairs: [string, string][] = [];
     const n = Math.min(top8.length, poWinners.length);
     for (let i = 0; i < n; i++) {
@@ -990,11 +1077,7 @@ function advanceContinentalStageIfReady(
 
   for (const { from, to } of koProgression) {
     if (hasStage(from) && !hasStage(to) && stageComplete(from)) {
-      const winners = fixtures
-        .filter((f) => f.stage === from)
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .map((f) => f.winnerClubId!)
-        .filter(Boolean);
+      const winners = getStageTieWinners(fixtures, from);
       const pairs: [string, string][] = [];
       for (let i = 0; i + 1 < winners.length; i += 2) {
         pairs.push([winners[i], winners[i + 1]]);
@@ -1023,10 +1106,11 @@ function applyContinentalFixtureResult(
   season: number,
   clubs: Record<string, ClubData>,
   penRng?: SeededRNG,
-): { winnerClubId?: string; createdFixtures: ContinentalFixture[] } {
+): { winnerClubId?: string; decidedByPenalties?: boolean; createdFixtures: ContinentalFixture[] } {
   cf.played = true;
   cf.homeScore = homeGoals;
   cf.awayScore = awayGoals;
+  let decidedByPenalties: boolean | undefined;
 
   if (cf.stage === 'group') {
     const group = comp.groups?.find((g) => g.groupId === cf.groupId);
@@ -1043,11 +1127,15 @@ function applyContinentalFixtureResult(
     comp.leaguePhaseTable = sortStandings(comp.leaguePhaseTable, clubs);
     if (homeGoals > awayGoals) cf.winnerClubId = cf.homeClubId;
     else if (awayGoals > homeGoals) cf.winnerClubId = cf.awayClubId;
-  } else {
-    // Knockout tie: draw resolved by penalties
-    if (homeGoals > awayGoals) cf.winnerClubId = cf.homeClubId;
-    else if (awayGoals > homeGoals) cf.winnerClubId = cf.awayClubId;
-    else {
+  } else if (cf.stage === 'final') {
+    // Single-leg final: draw resolved by penalties
+    if (homeGoals > awayGoals) {
+      cf.winnerClubId = cf.homeClubId;
+      decidedByPenalties = false;
+    } else if (awayGoals > homeGoals) {
+      cf.winnerClubId = cf.awayClubId;
+      decidedByPenalties = false;
+    } else {
       const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.id}`));
       cf.winnerClubId = resolvePenaltyWinner(
         clubs[cf.homeClubId],
@@ -1056,25 +1144,114 @@ function applyContinentalFixtureResult(
         cf.awayClubId,
         rng,
       );
+      decidedByPenalties = true;
     }
+    cf.decidedByPenalties = decidedByPenalties;
 
-    const bracketItem: ContinentalBracketItem = {
+    comp.knockoutRounds.push({
       round: CONT_STAGE_LABELS[cf.stage],
       homeClubId: cf.homeClubId,
       awayClubId: cf.awayClubId,
       homeScore: homeGoals,
       awayScore: awayGoals,
       winnerClubId: cf.winnerClubId,
-    };
-    comp.knockoutRounds.push(bracketItem);
+    });
+    comp.championClubId = cf.winnerClubId;
+  } else {
+    // Two-legged knockout stage (playoff / r16 / qf / sf)
+    const pairedLeg = cf.tieId
+      ? comp.fixtures?.find((f) => f.tieId === cf.tieId && f.id !== cf.id)
+      : undefined;
 
-    if (cf.stage === 'final') {
-      comp.championClubId = cf.winnerClubId;
+    if (pairedLeg) {
+      if (pairedLeg.played) {
+        // Both legs are now complete — decide tie strictly by two-legged aggregate score!
+        const leg1 = cf.leg === 1 ? cf : pairedLeg;
+        const leg2 = cf.leg === 2 ? cf : pairedLeg;
+        const clubA = leg1.homeClubId;
+        const clubB = leg1.awayClubId;
+
+        let clubAGoals = 0;
+        let clubBGoals = 0;
+        for (const legFx of [leg1, leg2]) {
+          if (legFx.homeClubId === clubA) {
+            clubAGoals += legFx.homeScore ?? 0;
+            clubBGoals += legFx.awayScore ?? 0;
+          } else {
+            clubBGoals += legFx.homeScore ?? 0;
+            clubAGoals += legFx.awayScore ?? 0;
+          }
+        }
+
+        let tieWinner: string;
+        if (clubAGoals > clubBGoals) {
+          tieWinner = clubA;
+          decidedByPenalties = false;
+        } else if (clubBGoals > clubAGoals) {
+          tieWinner = clubB;
+          decidedByPenalties = false;
+        } else {
+          const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.tieId ?? cf.id}`));
+          tieWinner = resolvePenaltyWinner(
+            clubs[leg2.homeClubId],
+            clubs[leg2.awayClubId],
+            leg2.homeClubId,
+            leg2.awayClubId,
+            rng,
+          );
+          decidedByPenalties = true;
+        }
+
+        leg1.winnerClubId = tieWinner;
+        leg2.winnerClubId = tieWinner;
+        leg1.decidedByPenalties = decidedByPenalties;
+        leg2.decidedByPenalties = decidedByPenalties;
+
+        const bracketItem: ContinentalBracketItem = {
+          round: CONT_STAGE_LABELS[cf.stage],
+          homeClubId: clubA,
+          awayClubId: clubB,
+          homeScore: clubAGoals,
+          awayScore: clubBGoals,
+          winnerClubId: tieWinner,
+        };
+        comp.knockoutRounds.push(bracketItem);
+      }
+      // If pairedLeg is not played yet, defer winnerClubId until aggregate is decided
+    } else {
+      // Legacy single-leg fallback (backward compatibility for pre-existing saves)
+      if (homeGoals > awayGoals) {
+        cf.winnerClubId = cf.homeClubId;
+        decidedByPenalties = false;
+      } else if (awayGoals > homeGoals) {
+        cf.winnerClubId = cf.awayClubId;
+        decidedByPenalties = false;
+      } else {
+        const rng = penRng ?? new SeededRNG(hashSeedString(`${season}|cont_pen|${cf.id}`));
+        cf.winnerClubId = resolvePenaltyWinner(
+          clubs[cf.homeClubId],
+          clubs[cf.awayClubId],
+          cf.homeClubId,
+          cf.awayClubId,
+          rng,
+        );
+        decidedByPenalties = true;
+      }
+      cf.decidedByPenalties = decidedByPenalties;
+
+      comp.knockoutRounds.push({
+        round: CONT_STAGE_LABELS[cf.stage],
+        homeClubId: cf.homeClubId,
+        awayClubId: cf.awayClubId,
+        homeScore: homeGoals,
+        awayScore: awayGoals,
+        winnerClubId: cf.winnerClubId,
+      });
     }
   }
 
   const createdFixtures = advanceContinentalStageIfReady(comp, season, clubs);
-  return { winnerClubId: cf.winnerClubId, createdFixtures };
+  return { winnerClubId: cf.winnerClubId, decidedByPenalties, createdFixtures };
 }
 
 function selectContinentalParticipants(
@@ -1482,9 +1659,9 @@ function deriveContinentalMatchFixture(
     cf.stage === 'final'
       ? `${comp.name}巅峰决赛！`
       : cf.stage === 'sf'
-        ? `${comp.name}半决赛生死战`
+        ? `${comp.name}${cf.roundName}生死战`
         : isKo
-          ? `${comp.name}${CONT_STAGE_LABELS[cf.stage]}`
+          ? `${comp.name}${cf.roundName}`
           : undefined;
 
   return makePlayerMatchFixture({
@@ -1649,7 +1826,9 @@ export function generatePlayerSeasonFixtures(
   rng: SeededRNG,
 ): MatchFixture[] {
   const { player, world, season } = state;
-  const club = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  if (!registeredClubId) return [];
+  const club = world.clubs[registeredClubId];
   if (!club) return [];
 
   // Ensure the player's club is inside the domestic cup draw if opening round hasn't started
@@ -1779,7 +1958,8 @@ export function settleWorldMatchResult(
 
     const res = applyDomesticCupTieResult(cup, tie, homeGoals, awayGoals, world.clubs, rng);
     const derived: MatchFixture[] = [];
-    const playerClub = world.clubs[player.clubId];
+    const registeredClubId = getRegisteredClubId(player);
+    const playerClub = registeredClubId ? world.clubs[registeredClubId] : undefined;
     if (playerClub) {
       for (const nextTie of res.createdTies) {
         if (nextTie.homeClubId === playerClub.id || nextTie.awayClubId === playerClub.id) {
@@ -1812,6 +1992,7 @@ export function settleWorldMatchResult(
       comp.fixtures.find(
         (f) =>
           !f.played &&
+          f.week === fixture.week &&
           f.homeClubId === fixture.homeClubId &&
           f.awayClubId === fixture.awayClubId,
       );
@@ -1820,13 +2001,15 @@ export function settleWorldMatchResult(
       return {
         settled: false,
         winnerClubId: cf.winnerClubId,
+        decidedByPenalties: cf.decidedByPenalties,
         progressedFixtures: [],
       };
     }
 
     const res = applyContinentalFixtureResult(comp, cf, homeGoals, awayGoals, season, world.clubs, rng);
     const derived: MatchFixture[] = [];
-    const playerClub = world.clubs[player.clubId];
+    const registeredClubId = getRegisteredClubId(player);
+    const playerClub = registeredClubId ? world.clubs[registeredClubId] : undefined;
     if (playerClub) {
       for (const nextCf of res.createdFixtures) {
         if (nextCf.homeClubId === playerClub.id || nextCf.awayClubId === playerClub.id) {
@@ -1839,6 +2022,7 @@ export function settleWorldMatchResult(
     return {
       settled: true,
       winnerClubId: res.winnerClubId,
+      decidedByPenalties: res.decidedByPenalties,
       progressedFixtures,
     };
   }
@@ -1883,6 +2067,7 @@ function simulateLeagueRoundBySchedule(
   roundIndex: number,
   playerFixtures: MatchFixture[],
   forceFinishUnplayedPlayerMatch: boolean,
+  registeredClubId: string | null,
   playerFxIndex?: { byId: Map<string, MatchFixture>; byPair: Map<string, MatchFixture> } | null,
   rowByClubId?: Map<string, LeagueTableRow>,
   settledSet?: Set<string>,
@@ -1931,8 +2116,11 @@ function simulateLeagueRoundBySchedule(
         if (localSettled) localSettled.add(fxId);
         continue;
       }
-      if (!forceFinishUnplayedPlayerMatch) {
-        // Wait for the player to play this scheduled match
+      const playerOwnsFixture =
+        registeredClubId !== null &&
+        (pair.homeClubId === registeredClubId || pair.awayClubId === registeredClubId);
+      if (!forceFinishUnplayedPlayerMatch && playerOwnsFixture) {
+        // Wait for the currently registered player to play this scheduled match
         continue;
       }
     }
@@ -1975,15 +2163,29 @@ function simulateDomesticCupsUpToWeek(
   const { world, player, season } = state;
   if (!world.domesticCups) return;
 
-  const playerClub = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  const playerClub = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const derivedForPlayer: MatchFixture[] = [];
+
+  // Pre-index existing domestic cup player fixtures once (O(1) per tie)
+  let cupFxById: Map<string, MatchFixture> | null = null;
+  let cupFxByKey: Map<string, MatchFixture> | null = null;
+  for (let i = 0; i < state.fixtures.length; i++) {
+    const f = state.fixtures[i];
+    if (f.competitionType !== 'domestic_cup') continue;
+    if (!cupFxById) {
+      cupFxById = new Map();
+      cupFxByKey = new Map();
+    }
+    cupFxById.set(f.id, f);
+    if (f.season === season && f.roundIndex !== undefined) {
+      const k = `${f.roundIndex}|${f.homeClubId}|${f.awayClubId}`;
+      if (!cupFxByKey!.has(k)) cupFxByKey!.set(k, f);
+    }
+  }
 
   for (const cup of Object.values(world.domesticCups)) {
     if (cup.championClubId) continue;
-    const cupPlayerFixtures =
-      playerClub && cup.countryCode === playerClub.countryCode
-        ? state.fixtures.filter((f) => f.competitionType === 'domestic_cup')
-        : null;
     let safety = 0;
     while (safety < 6) {
       safety += 1;
@@ -2000,32 +2202,21 @@ function simulateDomesticCupsUpToWeek(
 
       let progressedAny = false;
       for (const tie of dueTies) {
-        const playerFx = cupPlayerFixtures
-          ? cupPlayerFixtures.find(
-              (f) =>
-                f.id === tie.id ||
-                (f.season === season &&
-                  f.homeClubId === tie.homeClubId &&
-                  f.awayClubId === tie.awayClubId &&
-                  f.roundIndex === tie.roundIndex),
-            )
+        const playerFx = cupFxById
+          ? (cupFxById.get(tie.id) ??
+              cupFxByKey?.get(`${tie.roundIndex}|${tie.homeClubId}|${tie.awayClubId}`))
           : undefined;
+        const playerOwnsTie = Boolean(
+          playerClub && (tie.homeClubId === playerClub.id || tie.awayClubId === playerClub.id),
+        );
 
         let homeGoals: number;
         let awayGoals: number;
-        if (playerFx) {
-          if (playerFx.played && playerFx.result) {
-            homeGoals = playerFx.result.homeGoals;
-            awayGoals = playerFx.result.awayGoals;
-          } else if (!forceFinishUnplayedPlayerTie) {
-            continue; // Wait for player to play their cup tie
-          } else {
-            const h = world.clubs[tie.homeClubId];
-            const a = world.clubs[tie.awayClubId];
-            if (!h || !a) continue;
-            const matchRng = new SeededRNG(hashSeedString(`${season}|cup|${tie.id}`));
-            ({ homeGoals, awayGoals } = simulateAiPairing(h, a, matchRng));
-          }
+        if (playerFx?.played && playerFx.result) {
+          homeGoals = playerFx.result.homeGoals;
+          awayGoals = playerFx.result.awayGoals;
+        } else if (playerFx && playerOwnsTie && !forceFinishUnplayedPlayerTie) {
+          continue; // Wait for registered player to play their cup tie
         } else {
           const h = world.clubs[tie.homeClubId];
           const a = world.clubs[tie.awayClubId];
@@ -2041,7 +2232,14 @@ function simulateDomesticCupsUpToWeek(
           for (const nextTie of res.createdTies) {
             if (nextTie.homeClubId === playerClub.id || nextTie.awayClubId === playerClub.id) {
               const fx = deriveDomesticCupFixture(season, playerClub, cup, nextTie, world.clubs);
-              if (fx) derivedForPlayer.push(fx);
+              if (fx) {
+                derivedForPlayer.push(fx);
+                if (!cupFxById) {
+                  cupFxById = new Map();
+                  cupFxByKey = new Map();
+                }
+                cupFxById.set(fx.id, fx);
+              }
             }
           }
         }
@@ -2062,14 +2260,32 @@ function simulateContinentalUpToWeek(
   forceFinishUnplayedPlayerMatch: boolean,
 ): void {
   const { world, player, season } = state;
-  const playerClub = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  const playerClub = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const derivedForPlayer: MatchFixture[] = [];
 
   for (const comp of Object.values(world.continental)) {
     if (comp.championClubId || !comp.fixtures || comp.fixtures.length === 0) continue;
 
+    // Pre-index player fixtures for this continental competition once (O(1) per fixture)
+    let compFxById: Map<string, MatchFixture> | null = null;
+    let compFxByKey: Map<string, MatchFixture> | null = null;
+    for (let i = 0; i < state.fixtures.length; i++) {
+      const f = state.fixtures[i];
+      if (f.competitionType !== comp.id) continue;
+      if (!compFxById) {
+        compFxById = new Map();
+        compFxByKey = new Map();
+      }
+      compFxById.set(f.id, f);
+      if (f.season === season) {
+        const k = `${f.week}|${f.homeClubId}|${f.awayClubId}`;
+        if (!compFxByKey!.has(k)) compFxByKey!.set(k, f);
+      }
+    }
+
     let safety = 0;
-    while (safety < 10) {
+    while (safety < 12) {
       safety += 1;
       let hasDue = false;
       for (let fi = 0; fi < comp.fixtures.length; fi++) {
@@ -2085,31 +2301,21 @@ function simulateContinentalUpToWeek(
 
       let progressedAny = false;
       for (const cf of due) {
-        const playerFx = state.fixtures.find(
-          (f) =>
-            f.competitionType === comp.id &&
-            (f.id === cf.id ||
-              (f.season === season &&
-                f.homeClubId === cf.homeClubId &&
-                f.awayClubId === cf.awayClubId &&
-                f.week === cf.week)),
+        const playerFx = compFxById
+          ? (compFxById.get(cf.id) ??
+              compFxByKey?.get(`${cf.week}|${cf.homeClubId}|${cf.awayClubId}`))
+          : undefined;
+        const playerOwnsFixture = Boolean(
+          playerClub && (cf.homeClubId === playerClub.id || cf.awayClubId === playerClub.id),
         );
 
         let homeGoals: number;
         let awayGoals: number;
-        if (playerFx) {
-          if (playerFx.played && playerFx.result) {
-            homeGoals = playerFx.result.homeGoals;
-            awayGoals = playerFx.result.awayGoals;
-          } else if (!forceFinishUnplayedPlayerMatch) {
-            continue;
-          } else {
-            const h = world.clubs[cf.homeClubId];
-            const a = world.clubs[cf.awayClubId];
-            if (!h || !a) continue;
-            const matchRng = new SeededRNG(hashSeedString(`${season}|${comp.id}|${cf.id}`));
-            ({ homeGoals, awayGoals } = simulateAiPairing(h, a, matchRng));
-          }
+        if (playerFx?.played && playerFx.result) {
+          homeGoals = playerFx.result.homeGoals;
+          awayGoals = playerFx.result.awayGoals;
+        } else if (playerFx && playerOwnsFixture && !forceFinishUnplayedPlayerMatch) {
+          continue; // Wait for registered player; free agents / former clubs are simulated by AI!
         } else {
           const h = world.clubs[cf.homeClubId];
           const a = world.clubs[cf.awayClubId];
@@ -2125,7 +2331,14 @@ function simulateContinentalUpToWeek(
           for (const nextCf of res.createdFixtures) {
             if (nextCf.homeClubId === playerClub.id || nextCf.awayClubId === playerClub.id) {
               const fx = deriveContinentalMatchFixture(season, playerClub, comp, nextCf, world.clubs);
-              if (fx) derivedForPlayer.push(fx);
+              if (fx) {
+                derivedForPlayer.push(fx);
+                if (!compFxById) {
+                  compFxById = new Map();
+                  compFxByKey = new Map();
+                }
+                compFxById.set(fx.id, fx);
+              }
             }
           }
         }
@@ -2142,6 +2355,7 @@ function simulateContinentalUpToWeek(
 
 export function simulateWorldWeek(state: GameState, _rng: SeededRNG): void {
   const { world, week, season } = state;
+  const registeredClubId = getRegisteredClubId(state.player);
   const leagueIds = Object.keys(world.leagues);
 
   // 1. Advance all 21 leagues strictly via their frozen Circle Method roundCalendar
@@ -2179,6 +2393,7 @@ export function simulateWorldWeek(state: GameState, _rng: SeededRNG): void {
         r,
         state.fixtures,
         false,
+        registeredClubId,
         playerFxIndex,
         rowByClubId,
         settledSet,
@@ -2200,6 +2415,7 @@ export function simulateWorldWeek(state: GameState, _rng: SeededRNG): void {
 
 function finishAllLeagues(state: GameState): void {
   const { world, season } = state;
+  const registeredClubId = getRegisteredClubId(state.player);
   const leagueIds = Object.keys(world.leagues);
   for (let li = 0; li < leagueIds.length; li++) {
     const leagueId = leagueIds[li];
@@ -2251,6 +2467,7 @@ function finishAllLeagues(state: GameState): void {
           r,
           state.fixtures,
           true,
+          registeredClubId,
           playerFxIndex,
           rowByClubId,
           settledSet,
@@ -2275,7 +2492,7 @@ function finishAllContinentalCompetitions(state: GameState): void {
 
 function executePromotionAndRelegation(
   world: WorldRuntimeState,
-  playerClubId: string,
+  playerClubId: string | null,
   rng: SeededRNG,
 ): { playerNote?: string; headlines: NewsArticle[]; seasonNote: string } {
   const headlines: NewsArticle[] = [];
@@ -2319,9 +2536,9 @@ function executePromotionAndRelegation(
       proClub.leagueId = topId;
       proClub.reputation = clamp(proClub.reputation + 3, 45, 96);
 
-      if (relClub.id === playerClubId) {
+      if (playerClubId && relClub.id === playerClubId) {
         playerNote = `随 ${relClub.name} 遗憾降入 ${lowLeague.shortName}`;
-      } else if (proClub.id === playerClubId) {
+      } else if (playerClubId && proClub.id === playerClubId) {
         playerNote = `随 ${proClub.name} 成功升入 ${topLeague.shortName}！`;
       }
     }
@@ -2333,6 +2550,40 @@ function executePromotionAndRelegation(
   return { playerNote, headlines, seasonNote: playerNote ?? '' };
 }
 
+function buildTournamentCandidateCodes(
+  tourType: InternationalTournamentState['type'],
+  playerNationality: string,
+): string[] {
+  const poolSet = new Set<string>();
+  const addByConf = (conf: CountryData['confederation']) => {
+    for (const c of COUNTRIES) {
+      if (c.confederation === conf) poolSet.add(c.code);
+    }
+  };
+
+  if (tourType === 'euro') {
+    addByConf('UEFA');
+  } else if (tourType === 'copa_america') {
+    addByConf('CONMEBOL');
+  } else if (tourType === 'asian_cup') {
+    addByConf('AFC');
+  } else if (tourType === 'afcon') {
+    addByConf('CAF');
+  } else {
+    // World Cup: dynamic pool covering every confederation in COUNTRIES
+    for (const c of COUNTRIES) {
+      poolSet.add(c.code);
+    }
+  }
+
+  // Always include the player's national team if present in COUNTRIES
+  if (COUNTRIES_MAP[playerNationality]) {
+    poolSet.add(playerNationality);
+  }
+
+  return [...poolSet];
+}
+
 function simulateInternationalTournament(
   state: GameState,
   rng: SeededRNG,
@@ -2342,6 +2593,7 @@ function simulateInternationalTournament(
   if (!tour) return { trophiesWon: [] };
 
   const trophiesWon: string[] = [];
+  const registeredClubId = getRegisteredClubId(player);
   const country = getCountrySafe(player.nationality);
   const strength = country.nationalTeamStrength;
 
@@ -2352,21 +2604,20 @@ function simulateInternationalTournament(
   tour.calledUp = calledUp;
   player.nationalTeamCallUp = calledUp;
 
-  const candidateCodes =
-    tour.type === 'euro'
-      ? ['FRA', 'ESP', 'ENG', 'GER', 'POR', 'NED', 'ITA', 'BEL', 'CRO']
-      : tour.type === 'copa_america'
-        ? ['ARG', 'BRA', 'URU', 'COL', 'CHI', 'ECU']
-        : tour.type === 'asian_cup'
-          ? ['JPN', 'KOR', 'IRN', 'AUS', 'KSA', 'CHN']
-          : tour.type === 'afcon'
-            ? ['MAR', 'SEN', 'NGA', 'EGY', 'CIV', 'GHA', 'CMR']
-            : ['ARG', 'FRA', 'ESP', 'ENG', 'BRA', 'GER', 'POR', 'NED', 'ITA'];
+  const candidateCodes = buildTournamentCandidateCodes(tour.type, player.nationality);
+  const bigMatch = player.hidden?.bigMatchTendency ?? 10;
 
   const weighted = candidateCodes.map((code) => {
     const c = getCountrySafe(code);
-    const boost = code === player.nationality && calledUp ? Math.max(0, (player.ovr - 78) * 1.4) : 0;
-    return { item: code, weight: Math.pow(Math.max(10, c.nationalTeamStrength - 52 + boost), 2.1) };
+    let playerBoost = 0;
+    if (code === player.nationality && calledUp) {
+      const ovrLift = Math.max(0, (player.ovr - 74) * 0.9);
+      const bigMatchLift = Math.max(0, (bigMatch - 10) * 0.45);
+      const formLift = Math.max(0, (player.currentSeasonStats.avgRating - 6.8) * 2.5);
+      playerBoost = clamp(ovrLift + bigMatchLift + formLift, 0, 22);
+    }
+    const effective = Math.max(8, c.nationalTeamStrength - 55 + playerBoost);
+    return { item: code, weight: Math.pow(effective, 3.2) };
   });
 
   const champCode = rng.weightedPick(weighted);
@@ -2427,8 +2678,7 @@ function simulateInternationalTournament(
   player.currentSeasonStats.nationalGoals += goals;
 
   if (isChamp) {
-    trophiesWon.push(tour.name);
-    state.trophies.push({
+    const added = grantPlayerTrophyOnce(state, {
       id: `tr_nt_${tour.type}_${season}`,
       season,
       name: tour.name,
@@ -2436,19 +2686,22 @@ function simulateInternationalTournament(
       clubName: country.name,
       tier: tour.type === 'world_cup' ? 'legendary' : 'major',
     });
-    updateMediaPersonaAndImprints(player, {
-      type: 'national_hero',
-      season,
-      clubId: player.clubId,
-      clubName: country.name,
-    });
-    state.milestones.push({
-      season,
-      week: 52,
-      title: `率领${country.name}夺得 ${tour.name}`,
-      detail: `大赛出场 ${matches} 次，贡献 ${goals} 球 ${assists} 助攻，站上国际足坛之巅！`,
-      category: 'international',
-    });
+    if (added) {
+      trophiesWon.push(tour.name);
+      updateMediaPersonaAndImprints(player, {
+        type: 'national_hero',
+        season,
+        clubId: registeredClubId ?? undefined,
+        clubName: country.name,
+      });
+      state.milestones.push({
+        season,
+        week: 52,
+        title: `率领${country.name}夺得 ${tour.name}`,
+        detail: `大赛出场 ${matches} 次，贡献 ${goals} 球 ${assists} 助攻，站上国际足坛之巅！`,
+        category: 'international',
+      });
+    }
   }
 
   return {
@@ -2459,7 +2712,7 @@ function simulateInternationalTournament(
 
 function simulateAiTransfers(
   world: WorldRuntimeState,
-  playerClubId: string,
+  playerClubId: string | null,
   season: number,
   rng: SeededRNG,
 ): string[] {
@@ -2475,7 +2728,9 @@ function simulateAiTransfers(
     if (headlines.length >= moveCount) break;
     if (headlines.length >= 2 && rng.chance(0.42)) continue;
     const fromClub = world.clubs[star.clubId];
-    const targetPool = richClubs.filter((c) => c.id !== star.clubId && c.id !== playerClubId);
+    const targetPool = richClubs.filter(
+      (c) => c.id !== star.clubId && (!playerClubId || c.id !== playerClubId),
+    );
     if (!fromClub || targetPool.length === 0) continue;
     const toClub = rng.pick(targetPool);
     const feeMillion = Math.round(clamp((star.ovr - 72) * 5.8 + rng.range(-10, 22), 18, 185));
@@ -2589,32 +2844,158 @@ function aggregatePlayerSeasonStats(state: GameState): AggregatedSeasonStats {
   };
 }
 
-function getSeasonCompetitionAppearances(
-  state: GameState,
+/**
+ * Single authoritative trophy/medal eligibility check shared by gameController and worldSim.
+ * Strictly reads per-season, per-club, per-competition appearances from `player.competitionStats`
+ * (zero fallback to global appearances — prevents freeloading UCL/cup/league medals with 0 mins).
+ */
+export function getTrophyEligibility(
+  player: PlayerState,
   clubId: string,
   competitionId: string,
-): { appearances: number; hasSeasonCompStats: boolean } {
-  const { player, season } = state;
-  const compStats = player.competitionStats;
-  const hasSeasonCompStats = Boolean(
-    compStats && Object.values(compStats).some((s) => s.season === season),
-  );
-  if (!hasSeasonCompStats || !compStats) {
-    return { appearances: 0, hasSeasonCompStats: false };
+  competitionType: MatchCompetitionType,
+  league?: LeagueData,
+  season?: number,
+): TrophyEligibilityResult {
+  if (!clubId) {
+    return {
+      eligible: false,
+      appearances: 0,
+      required: 1,
+      reason: '缺少有效俱乐部注册记录，无法获得团队奖杯资格',
+    };
   }
-  const key = `${season}|${clubId}|${competitionId}`;
+
+  const targetSeason = season ?? player.currentSeasonStats.season;
+  const compStats = player.competitionStats;
+  let appearances = 0;
+
+  if (compStats) {
+    const exactKey = `${targetSeason}|${clubId}|${competitionId}`;
+    const exact = compStats[exactKey];
+    if (exact) {
+      appearances = exact.appearances;
+    } else if (competitionType !== 'league' && competitionType !== 'friendly') {
+      // Allow matching cup/continental stats recorded under either competitionId (e.g. 'cup_ENG')
+      // or competitionType (e.g. 'domestic_cup'), while strictly isolating club, season, and type.
+      const entries = Object.values(compStats);
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (
+          e.season === targetSeason &&
+          e.clubId === clubId &&
+          e.competitionType === competitionType
+        ) {
+          appearances += e.appearances;
+        }
+      }
+    }
+  }
+
+  if (competitionType === 'league') {
+    const required = Math.max(1, league?.rules.medalMinAppearances ?? 5);
+    const eligible = appearances >= required;
+    return {
+      eligible,
+      appearances,
+      required,
+      reason: eligible
+        ? `本季代表该队联赛出场 ${appearances} 次，达到奖牌门槛（${required} 次）`
+        : `本季代表该队联赛出场 ${appearances} 次，未达奖牌门槛（需至少 ${required} 次）`,
+    };
+  }
+
+  if (competitionType === 'domestic_cup') {
+    const required = 1;
+    const eligible = appearances >= required;
+    return {
+      eligible,
+      appearances,
+      required,
+      reason: eligible
+        ? `本季代表该队国内杯赛出场 ${appearances} 次，具备冠军奖牌资格`
+        : '本季代表该队国内杯赛 0 出场，无缘个人冠军奖牌',
+    };
+  }
+
+  if (
+    competitionType === 'ucl' ||
+    competitionType === 'uel' ||
+    competitionType === 'uecl' ||
+    competitionType === 'libertadores' ||
+    competitionType === 'afc_cl'
+  ) {
+    const required = 1;
+    const eligible = appearances >= required;
+    return {
+      eligible,
+      appearances,
+      required,
+      reason: eligible
+        ? `本季代表该队该洲际赛事出场 ${appearances} 次，具备冠军奖杯资格`
+        : '本季代表该队该洲际赛事 0 出场，无缘个人洲际奖杯',
+    };
+  }
+
+  if (competitionType === 'friendly') {
+    return {
+      eligible: false,
+      appearances,
+      required: 0,
+      reason: '热身赛不颁发正式冠军奖杯',
+    };
+  }
+
+  const required = 1;
+  const eligible = appearances >= required;
   return {
-    appearances: compStats[key]?.appearances ?? 0,
-    hasSeasonCompStats: true,
+    eligible,
+    appearances,
+    required,
+    reason: eligible ? `本季参赛出场 ${appearances} 次，具备荣誉资格` : '本季未在该赛事登场，无缘个人奖杯',
   };
 }
 
-function pushTrophyUnique(
+/**
+ * Idempotently grants a trophy to `state.trophies` and `player.currentSeasonStats.trophies`
+ * deduplicated strictly by `(season, competitionType, name, clubName)` (and `id` if supplied).
+ * Prevents duplicate awards between instant final settlement and season-end aggregation.
+ */
+export function grantPlayerTrophyOnce(
   state: GameState,
-  trophy: GameState['trophies'][number],
+  trophy: Omit<TrophyRecord, 'id'> & { id?: string },
 ): boolean {
-  if (state.trophies.some((t) => t.id === trophy.id)) return false;
-  state.trophies.push(trophy);
+  const duplicate = state.trophies.some(
+    (t) =>
+      (Boolean(trophy.id) && t.id === trophy.id) ||
+      (t.season === trophy.season &&
+        t.competitionType === trophy.competitionType &&
+        t.name === trophy.name &&
+        t.clubName === trophy.clubName),
+  );
+  if (duplicate) return false;
+
+  const id =
+    trophy.id ??
+    `tr_${trophy.competitionType}_${trophy.season}_${hashSeedString(
+      `${trophy.season}|${trophy.competitionType}|${trophy.name}|${trophy.clubName}`,
+    ).toString(36)}`;
+
+  state.trophies.push({
+    id,
+    season: trophy.season,
+    name: trophy.name,
+    competitionType: trophy.competitionType,
+    clubName: trophy.clubName,
+    tier: trophy.tier,
+  });
+
+  if (
+    trophy.season === state.player.currentSeasonStats.season &&
+    !state.player.currentSeasonStats.trophies.includes(trophy.name)
+  ) {
+    state.player.currentSeasonStats.trophies.push(trophy.name);
+  }
   return true;
 }
 
@@ -2626,7 +3007,8 @@ function computeWorldAwards(
   rng: SeededRNG,
 ): { entry: WorldAwardEntry; playerAwards: string[] } {
   const { world, player, season } = state;
-  const playerClub = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
+  const playerClub = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const playerLeague: LeagueData | undefined = playerClub ? world.leagues[playerClub.leagueId] : undefined;
   const playerCountry = getCountrySafe(player.nationality);
   const playerAgg = aggregatePlayerSeasonStats(state);
@@ -2718,7 +3100,7 @@ function computeWorldAwards(
 
   if (ballonDorTop[0]?.isPlayer) {
     playerAwards.push('金球奖');
-    pushTrophyUnique(state, {
+    grantPlayerTrophyOnce(state, {
       id: `tr_bdor_${season}`,
       season,
       name: `${season} 金球奖`,
@@ -2744,7 +3126,7 @@ function computeWorldAwards(
   };
   if (goldenBoyWinner.isPlayer) {
     playerAwards.push('欧洲金童奖');
-    pushTrophyUnique(state, {
+    grantPlayerTrophyOnce(state, {
       id: `tr_gboy_${season}`,
       season,
       name: `${season} 欧洲金童奖`,
@@ -2766,7 +3148,7 @@ function computeWorldAwards(
   };
   if (goldenShoeWinner.isPlayer && goldenShoeWinner.leagueGoals >= 18) {
     playerAwards.push('欧洲金靴奖');
-    pushTrophyUnique(state, {
+    grantPlayerTrophyOnce(state, {
       id: `tr_gshoe_${season}`,
       season,
       name: `${season} 欧洲金靴奖`,
@@ -2795,7 +3177,7 @@ function computeWorldAwards(
       if (inLeague[0].isPlayer && lid === playerLeague?.id) {
         const name = `${playerLeague.shortName}金靴`;
         playerAwards.push(name);
-        pushTrophyUnique(state, {
+        grantPlayerTrophyOnce(state, {
           id: `tr_lgs_${lid}_${season}`,
           season,
           name: `${formatSeasonLabel(season)} ${name}`,
@@ -2831,7 +3213,7 @@ function computeWorldAwards(
 
 function scoreManagerCarouselEvent(
   ev: ManagerCarouselEvent,
-  playerClubId: string,
+  playerClubId: string | null,
   formerClubIds: Set<string>,
 ): number {
   let score = 0;
@@ -2841,7 +3223,7 @@ function scoreManagerCarouselEvent(
   else if (ev.type === 'poached') score += 40;
   else score += 10;
 
-  if (ev.toClubId === playerClubId || ev.fromClubId === playerClubId) {
+  if (playerClubId && (ev.toClubId === playerClubId || ev.fromClubId === playerClubId)) {
     score += 50;
   } else if (
     (ev.toClubId && formerClubIds.has(ev.toClubId)) ||
@@ -2857,14 +3239,14 @@ export function processSeasonEndWorld(
   rng: SeededRNG,
 ): SeasonEndWorldResult {
   const { world, player, season } = state;
-  const playerClub = world.clubs[player.clubId];
+  const registeredClubId = getRegisteredClubId(player);
   const trophiesWon: string[] = [];
 
   // 1. Finish all 21 league tables strictly via remaining Circle Method rounds
   finishAllLeagues(state);
   const leagueFinish = getPlayerLeagueRank(state);
 
-  // League medals: strictly check per-club league appearances (retroactively awards former club winter-exit medal too!)
+  // League medals: strictly checked via authoritative getTrophyEligibility (winter-exit old club eligible too!)
   let playerLeagueWon = false;
   for (const league of Object.values(world.leagues)) {
     const champClubId = world.standings[league.id]?.[0]?.clubId;
@@ -2872,19 +3254,11 @@ export function processSeasonEndWorld(
     const champClub = world.clubs[champClubId];
     if (!champClub) continue;
 
-    const minApps = league.rules.medalMinAppearances ?? 5;
-    const { appearances, hasSeasonCompStats } = getSeasonCompetitionAppearances(
-      state,
-      champClubId,
-      league.id,
-    );
-    const qualified = hasSeasonCompStats
-      ? appearances >= minApps
-      : champClubId === playerClub?.id && player.currentSeasonStats.appearances >= minApps;
-
-    if (qualified) {
+    const elig = getTrophyEligibility(player, champClubId, league.id, 'league', league, season);
+    if (elig.eligible) {
+      playerLeagueWon = true;
       const titleName = `${league.shortName}冠军`;
-      const added = pushTrophyUnique(state, {
+      const added = grantPlayerTrophyOnce(state, {
         id: `tr_lg_${league.id}_${season}`,
         season,
         name: `${formatSeasonLabel(season)} ${titleName}`,
@@ -2894,7 +3268,6 @@ export function processSeasonEndWorld(
       });
       if (added) {
         trophiesWon.push(titleName);
-        playerLeagueWon = true;
       }
     }
   }
@@ -2907,17 +3280,16 @@ export function processSeasonEndWorld(
     const champClub = world.clubs[champClubId];
     if (!champClub) continue;
 
-    const { appearances, hasSeasonCompStats } = getSeasonCompetitionAppearances(
-      state,
+    const elig = getTrophyEligibility(
+      player,
       champClubId,
       `cup_${cup.countryCode}`,
+      'domestic_cup',
+      undefined,
+      season,
     );
-    const qualified = hasSeasonCompStats
-      ? appearances >= 1
-      : champClubId === playerClub?.id && player.currentSeasonStats.appearances >= 2;
-
-    if (qualified) {
-      const added = pushTrophyUnique(state, {
+    if (elig.eligible) {
+      const added = grantPlayerTrophyOnce(state, {
         id: `tr_cup_${cup.countryCode}_${season}`,
         season,
         name: `${formatSeasonLabel(season)} ${cup.name}`,
@@ -2938,17 +3310,10 @@ export function processSeasonEndWorld(
     const champClub = world.clubs[champClubId];
     if (!champClub) continue;
 
-    const { appearances, hasSeasonCompStats } = getSeasonCompetitionAppearances(
-      state,
-      champClubId,
-      comp.id,
-    );
-    const qualified = hasSeasonCompStats
-      ? appearances >= 1
-      : champClubId === playerClub?.id && player.currentSeasonStats.appearances >= 3;
-
-    if (qualified) {
-      const added = pushTrophyUnique(state, {
+    const elig = getTrophyEligibility(player, champClubId, comp.id, comp.id, undefined, season);
+    if (elig.eligible) {
+      if (comp.id === 'ucl') playerUclWon = true;
+      const added = grantPlayerTrophyOnce(state, {
         id: `tr_cont_${comp.id}_${season}`,
         season,
         name: `${formatSeasonLabel(season)} ${comp.name}`,
@@ -2958,7 +3323,6 @@ export function processSeasonEndWorld(
       });
       if (added) {
         trophiesWon.push(comp.name);
-        if (comp.id === 'ucl') playerUclWon = true;
       }
     }
   }
@@ -2977,16 +3341,16 @@ export function processSeasonEndWorld(
   );
 
   // 6. Execute promotion/relegation & playoffs across the 5 linked top-2 tiers
-  const prRes = executePromotionAndRelegation(world, player.clubId, rng);
+  const prRes = executePromotionAndRelegation(world, registeredClubId, rng);
 
   // 7. Global AI blockbuster transfers & manager carousel (SORTED BY PLAYER RELEVANCE FIRST!)
-  const transferHeadlines = simulateAiTransfers(world, player.clubId, season, rng);
+  const transferHeadlines = simulateAiTransfers(world, registeredClubId, season, rng);
   const rawCarouselEvents = simulateManagerCarousel(world, player, season, rng);
   const formerClubSet = new Set(player.formerClubIds ?? []);
   const prioritizedCarousel = [...rawCarouselEvents].sort(
     (a, b) =>
-      scoreManagerCarouselEvent(b, player.clubId, formerClubSet) -
-      scoreManagerCarouselEvent(a, player.clubId, formerClubSet),
+      scoreManagerCarouselEvent(b, registeredClubId, formerClubSet) -
+      scoreManagerCarouselEvent(a, registeredClubId, formerClubSet),
   );
   const managerHeadlines = prioritizedCarousel.map((e) => e.headline);
 
@@ -3006,8 +3370,8 @@ export function processSeasonEndWorld(
           ev.type === 'mentor_arrived' ||
           ev.type === 'rival_arrived' ||
           ev.type === 'mentor_promoted' ||
-          ev.toClubId === player.clubId ||
-          ev.fromClubId === player.clubId,
+          (registeredClubId !== null &&
+            (ev.toClubId === registeredClubId || ev.fromClubId === registeredClubId)),
       })),
     );
   }

@@ -120,15 +120,19 @@ export interface GameStoreState {
   toasts: ToastMessage[];
   lastAdvanceNotice: LastAdvanceNotice | null;
   lastHallOfFameEntry: HallOfFameEntry | null;
+  lastSuccessfulSaveAt: number | null;
+  pendingSaveRevision: number;
+  persistedSaveRevision: number;
+  lastSaveError: string | null;
   initialized: boolean;
 
   // Bootstrap & Persistence
   hydrateStorage: () => Promise<void>;
-  saveNow: () => Promise<void>;
+  saveNow: () => Promise<boolean>;
   loadSave: (saveId: string) => Promise<boolean>;
   deleteSave: (saveId: string) => Promise<void>;
   exportCurrentSaveJson: () => string | null;
-  exportCareerShareReportJson: () => string | null;
+  exportCareerShareReportJson: (includeSeed?: boolean) => string | null;
   importSaveJson: (
     json: string,
     options?: { asCopy?: boolean },
@@ -210,6 +214,13 @@ interface PendingSaveSnapshot {
   state: GameState;
 }
 
+export interface PersistResult {
+  ok: boolean;
+  error?: string;
+  revision: number;
+  savedAt?: number;
+}
+
 const saveRevisionBySlot = new Map<string, number>();
 const lastPersistedRevisionBySlot = new Map<string, number>();
 let pendingSaveSnapshot: PendingSaveSnapshot | null = null;
@@ -221,20 +232,52 @@ function nextRevisionForSave(saveId: string): number {
   return next;
 }
 
-function enqueuePersistSnapshot(snapshot: PendingSaveSnapshot): Promise<void> {
-  activeSaveChain = activeSaveChain.then(async () => {
+function enqueuePersistSnapshot(snapshot: PendingSaveSnapshot): Promise<PersistResult> {
+  const task = activeSaveChain.then(async (): Promise<PersistResult> => {
     const persisted = lastPersistedRevisionBySlot.get(snapshot.saveId) ?? 0;
-    if (snapshot.revision <= persisted) return;
-    await saveGameSlot(snapshot.state);
-    lastPersistedRevisionBySlot.set(snapshot.saveId, snapshot.revision);
-    const slots = await listSaveSlots();
-    useGameStore.setState((draft) => {
-      draft.saveSlots = slots;
-    });
-  }).catch(() => {
-    // Keep queue alive even if a single transient storage write fails
+    if (snapshot.revision <= persisted) {
+      return {
+        ok: true,
+        revision: snapshot.revision,
+        savedAt: useGameStore.getState().lastSuccessfulSaveAt ?? undefined,
+      };
+    }
+    try {
+      await saveGameSlot(snapshot.state);
+      const savedAt = Date.now();
+      lastPersistedRevisionBySlot.set(snapshot.saveId, snapshot.revision);
+      let slots: SaveSlotSummary[] | null = null;
+      try {
+        slots = await listSaveSlots();
+      } catch {
+        // Non-fatal: durable write succeeded even if listing slots failed
+      }
+      useGameStore.setState((draft) => {
+        if (slots) draft.saveSlots = slots;
+        if (draft.game?.saveId === snapshot.saveId) {
+          draft.persistedSaveRevision = Math.max(draft.persistedSaveRevision, snapshot.revision);
+          draft.lastSuccessfulSaveAt = savedAt;
+          draft.lastSaveError = null;
+        }
+      });
+      return { ok: true, revision: snapshot.revision, savedAt };
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err ?? '本地存储写入失败');
+      useGameStore.setState((draft) => {
+        if (draft.game?.saveId === snapshot.saveId) {
+          draft.lastSaveError = errorMsg;
+        }
+      });
+      return { ok: false, error: errorMsg, revision: snapshot.revision };
+    }
   });
-  return activeSaveChain;
+  // Keep internal queue chain alive even if a single write fails,
+  // while returning the exact PersistResult promise to the caller!
+  activeSaveChain = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
 }
 
 function applyThemeToDom(theme: ThemeMode): void {
@@ -279,6 +322,11 @@ function scheduleAutoSave(stateToSave: GameState | null): void {
     revision,
     state: cloneGameState(stateToSave),
   };
+  useGameStore.setState((draft) => {
+    if (draft.game?.saveId === stateToSave.saveId) {
+      draft.pendingSaveRevision = Math.max(draft.pendingSaveRevision, revision);
+    }
+  });
   if (saveTimer) {
     clearTimeout(saveTimer);
   }
@@ -287,11 +335,23 @@ function scheduleAutoSave(stateToSave: GameState | null): void {
     const snap = pendingSaveSnapshot;
     pendingSaveSnapshot = null;
     if (!snap) return;
-    void enqueuePersistSnapshot(snap);
+    void enqueuePersistSnapshot(snap).then((res) => {
+      if (!res.ok) {
+        useGameStore.setState((draft) => {
+          draft.toasts = [
+            ...draft.toasts.slice(-4),
+            makeToast(
+              `自动保存失败（${res.error ?? '存储异常'}）！请尽快导出 JSON 备份以防进度丢失。`,
+              'danger',
+            ),
+          ];
+        });
+      }
+    });
   }, 350);
 }
 
-async function flushPendingSave(): Promise<void> {
+async function flushPendingSave(): Promise<PersistResult> {
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;
@@ -299,10 +359,10 @@ async function flushPendingSave(): Promise<void> {
   const snap = pendingSaveSnapshot;
   pendingSaveSnapshot = null;
   if (snap) {
-    await enqueuePersistSnapshot(snap);
-  } else {
-    await activeSaveChain;
+    return enqueuePersistSnapshot(snap);
   }
+  await activeSaveChain;
+  return { ok: true, revision: 0 };
 }
 
 function makeToast(text: string, tone: ToastMessage['tone'] = 'info'): ToastMessage {
@@ -345,6 +405,10 @@ export const useGameStore = create<GameStoreState>()(
       toasts: [],
       lastAdvanceNotice: null,
       lastHallOfFameEntry: null,
+      lastSuccessfulSaveAt: null,
+      pendingSaveRevision: 0,
+      persistedSaveRevision: 0,
+      lastSaveError: null,
       initialized: false,
 
       // ---- Bootstrap & Persistence ----
@@ -366,16 +430,34 @@ export const useGameStore = create<GameStoreState>()(
       saveNow: async () => {
         await flushPendingSave();
         const current = get().game;
-        if (!current) return;
+        if (!current) return false;
         const rev = nextRevisionForSave(current.saveId);
-        await enqueuePersistSnapshot({
+        set((s) => {
+          s.pendingSaveRevision = Math.max(s.pendingSaveRevision, rev);
+        });
+        const res = await enqueuePersistSnapshot({
           saveId: current.saveId,
           revision: rev,
           state: cloneGameState(current),
         });
+        if (res.ok) {
+          set((s) => {
+            s.persistedSaveRevision = Math.max(s.persistedSaveRevision, rev);
+            s.lastSuccessfulSaveAt = res.savedAt ?? Date.now();
+            s.lastSaveError = null;
+            s.toasts = [...s.toasts.slice(-4), makeToast('进度已安全保存至本地数据库。', 'success')];
+          });
+          return true;
+        }
+        const errMsg = res.error ?? '本地数据库写入失败';
         set((s) => {
-          s.toasts = [...s.toasts.slice(-4), makeToast('进度已安全保存至本地数据库。', 'success')];
+          s.lastSaveError = errMsg;
+          s.toasts = [
+            ...s.toasts.slice(-4),
+            makeToast(`存档写入失败（${errMsg}）！请立即导出 JSON 备份以防进度丢失。`, 'danger'),
+          ];
         });
+        return false;
       },
 
       loadSave: async (saveId) => {
@@ -385,12 +467,17 @@ export const useGameStore = create<GameStoreState>()(
           get().pushToast('未找到指定存档。', 'danger');
           return false;
         }
+        const persistedRev = lastPersistedRevisionBySlot.get(loaded.saveId) ?? 0;
         set((s) => {
           s.game = loaded;
           s.creationDraft = null;
           s.activeTab = loaded.activeLiveMatch ? 'match' : 'hub';
           s.lastAdvanceNotice = null;
           s.lastHallOfFameEntry = null;
+          s.pendingSaveRevision = persistedRev;
+          s.persistedSaveRevision = persistedRev;
+          s.lastSuccessfulSaveAt = loaded.lastUpdatedAt ?? null;
+          s.lastSaveError = null;
           s.toasts = [...s.toasts.slice(-4), makeToast(`已读取 ${loaded.player.name} 的生涯存档。`, 'success')];
         });
         return true;
@@ -416,10 +503,10 @@ export const useGameStore = create<GameStoreState>()(
         return exportSaveToJson(current);
       },
 
-      exportCareerShareReportJson: () => {
+      exportCareerShareReportJson: (includeSeed = false) => {
         const current = get().game;
         if (!current) return null;
-        return exportCareerShareReport(current);
+        return exportCareerShareReport(current, { includeSeed });
       },
 
       importSaveJson: async (json, options?: ImportSaveOptions) => {
@@ -427,12 +514,19 @@ export const useGameStore = create<GameStoreState>()(
           await flushPendingSave();
           const parsed = importSaveFromJson(json, options);
           await saveGameSlot(parsed);
+          const savedAt = Date.now();
+          const rev = nextRevisionForSave(parsed.saveId);
+          lastPersistedRevisionBySlot.set(parsed.saveId, rev);
           const slots = await listSaveSlots();
           set((s) => {
             s.game = parsed;
             s.saveSlots = slots;
             s.creationDraft = null;
             s.activeTab = parsed.activeLiveMatch ? 'match' : 'hub';
+            s.pendingSaveRevision = rev;
+            s.persistedSaveRevision = rev;
+            s.lastSuccessfulSaveAt = savedAt;
+            s.lastSaveError = null;
             s.toasts = [
               ...s.toasts.slice(-4),
               makeToast(
@@ -491,6 +585,10 @@ export const useGameStore = create<GameStoreState>()(
           s.activeTab = 'hub';
           s.lastAdvanceNotice = null;
           s.lastHallOfFameEntry = null;
+          s.pendingSaveRevision = 0;
+          s.persistedSaveRevision = 0;
+          s.lastSuccessfulSaveAt = null;
+          s.lastSaveError = null;
         });
       },
 
@@ -600,8 +698,17 @@ export const useGameStore = create<GameStoreState>()(
         const draft = get().creationDraft;
         if (!draft) return;
         const newState = createGameStateFromDraft(draft, chosenClubId, customPack);
-        await saveGameSlot(newState);
-        const slots = await listSaveSlots();
+        let saveError: string | null = null;
+        let savedAt: number | null = null;
+        const rev = nextRevisionForSave(newState.saveId);
+        try {
+          await saveGameSlot(newState);
+          savedAt = Date.now();
+          lastPersistedRevisionBySlot.set(newState.saveId, rev);
+        } catch (err) {
+          saveError = err instanceof Error ? err.message : String(err ?? '本地存储写入失败');
+        }
+        const slots = await listSaveSlots().catch(() => get().saveSlots);
         set((s) => {
           s.game = newState;
           s.creationDraft = null;
@@ -609,7 +716,16 @@ export const useGameStore = create<GameStoreState>()(
           s.saveSlots = slots;
           s.lastAdvanceNotice = null;
           s.lastHallOfFameEntry = null;
-          s.toasts = [...s.toasts.slice(-4), makeToast(`欢迎加盟！${newState.player.name} 的职业生涯正式启航！`, 'success')];
+          s.pendingSaveRevision = rev;
+          s.persistedSaveRevision = saveError ? 0 : rev;
+          s.lastSuccessfulSaveAt = savedAt;
+          s.lastSaveError = saveError;
+          s.toasts = [
+            ...s.toasts.slice(-4),
+            saveError
+              ? makeToast(`生涯已创建，但初始存档写入失败（${saveError}）！请导出 JSON 备份。`, 'danger')
+              : makeToast(`欢迎加盟！${newState.player.name} 的职业生涯正式启航！`, 'success'),
+          ];
         });
       },
 
@@ -805,9 +921,10 @@ export const useGameStore = create<GameStoreState>()(
         const cur = get().game;
         if (!cur) return;
         const res = acceptNegotiationDeal(cur);
+        const tone: ToastMessage['tone'] = res.success === false ? 'warning' : 'success';
         set((s) => {
           s.game = res.state;
-          s.toasts = [...s.toasts.slice(-4), makeToast(res.message, 'success')];
+          s.toasts = [...s.toasts.slice(-4), makeToast(res.message, tone)];
         });
         scheduleAutoSave(res.state);
       },
@@ -826,10 +943,23 @@ export const useGameStore = create<GameStoreState>()(
       declineOffer: (offerId) => {
         const cur = get().game;
         if (!cur) return;
+        const prevOffer = cur.pendingOffers.find((o) => o.id === offerId);
+        const isClause =
+          prevOffer?.acquisitionRoute === 'release_clause' ||
+          prevOffer?.acquisitionRoute === 'relegation_clause' ||
+          prevOffer?.acquisitionRoute === 'ucl_clause';
         const next = rejectOffer(cur, offerId);
         set((s) => {
           s.game = next;
-          s.toasts = [...s.toasts.slice(-4), makeToast('已拒绝该报价。', 'info')];
+          s.toasts = [
+            ...s.toasts.slice(-4),
+            makeToast(
+              isClause && prevOffer
+                ? `你拒绝了 ${prevOffer.clubName} 触发解约金的强挖，选择坚守阵地！`
+                : '已拒绝该报价。',
+              isClause ? 'success' : 'info',
+            ),
+          ];
         });
         scheduleAutoSave(next);
       },
@@ -948,15 +1078,36 @@ export const useGameStore = create<GameStoreState>()(
         const cur = get().game;
         if (!cur) return null;
         const res = retirePlayerCareer(cur, reason);
-        await saveRetirementAtomically(res.state, res.hallOfFameEntry);
-        const [slots, hof] = await Promise.all([listSaveSlots(), listHallOfFame()]);
+        const rev = nextRevisionForSave(res.state.saveId);
+        let saveError: string | null = null;
+        let savedAt: number | null = null;
+        try {
+          await saveRetirementAtomically(res.state, res.hallOfFameEntry);
+          savedAt = Date.now();
+          lastPersistedRevisionBySlot.set(res.state.saveId, rev);
+        } catch (err) {
+          saveError = err instanceof Error ? err.message : String(err ?? '退役存档写入失败');
+        }
+        const [slots, hof] = await Promise.all([
+          listSaveSlots().catch(() => get().saveSlots),
+          listHallOfFame().catch(() => get().hallOfFame),
+        ]);
         set((s) => {
           s.game = res.state;
           s.saveSlots = slots;
           s.hallOfFame = hof;
           s.lastHallOfFameEntry = res.hallOfFameEntry;
           s.activeTab = 'archive';
-          s.toasts = [...s.toasts.slice(-4), makeToast(`${res.state.player.name} 正式退役，已载入传奇殿堂！`, 'success')];
+          s.pendingSaveRevision = rev;
+          s.persistedSaveRevision = saveError ? s.persistedSaveRevision : rev;
+          s.lastSuccessfulSaveAt = savedAt ?? s.lastSuccessfulSaveAt;
+          s.lastSaveError = saveError;
+          s.toasts = [
+            ...s.toasts.slice(-4),
+            saveError
+              ? makeToast(`退役已完成，但写入本地数据库失败（${saveError}）！请立即导出 JSON 备份。`, 'danger')
+              : makeToast(`${res.state.player.name} 正式退役，已载入传奇殿堂！`, 'success'),
+          ];
         });
         return res.hallOfFameEntry;
       },
