@@ -722,8 +722,7 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
 // Core Weekly Advance
 // ============================================================================
 
-export function advanceOneWeek(inputState: GameState): AdvanceWeekResult {
-  const state = cloneGameState(inputState);
+function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
   const { player } = state;
   const messages: string[] = [];
 
@@ -921,18 +920,21 @@ export function advanceOneWeek(inputState: GameState): AdvanceWeekResult {
   return { state, stopReason, messages };
 }
 
+export function advanceOneWeek(inputState: GameState): AdvanceWeekResult {
+  return runWeekTickInPlace(cloneGameState(inputState));
+}
+
 // ============================================================================
 // Smart Advance Scheduler (Zero-Junk-Time Core)
 // ============================================================================
 
 export function smartAdvance(inputState: GameState, maxWeeks = 16): SmartAdvanceResult {
-  let current = inputState;
+  const current = cloneGameState(inputState);
   let weeksAdvanced = 0;
   const allMessages: string[] = [];
 
   for (let i = 0; i < Math.max(1, maxWeeks); i++) {
-    const res = advanceOneWeek(current);
-    current = res.state;
+    const res = runWeekTickInPlace(current);
     if (res.stopReason !== 'key_match' && res.stopReason !== 'pending_action') {
       weeksAdvanced += 1;
     } else if (weeksAdvanced === 0 && res.stopReason === 'key_match') {

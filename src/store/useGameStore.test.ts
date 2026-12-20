@@ -1,0 +1,522 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { useGameStore } from './useGameStore';
+import { AGENT_CATALOG } from '../data/rolesAndTraits';
+import type { CustomWorldPack, GameState } from '../engine/types';
+
+function assertNoInvalidNumbers(value: unknown, path = 'root'): void {
+  if (typeof value === 'number') {
+    expect(Number.isNaN(value), `NaN at ${path}`).toBe(false);
+    expect(Number.isFinite(value), `Infinity at ${path}`).toBe(true);
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => assertNoInvalidNumbers(item, `${path}[${idx}]`));
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      assertNoInvalidNumbers(v, `${path}.${k}`);
+    }
+  }
+}
+
+function fastForwardCurrentSeasonThroughStore(maxSteps = 90): void {
+  const store = useGameStore.getState();
+  store.updateAutoStop({
+    stopOnKeyMatch: false,
+    stopOnHighAcwrOrInjury: false,
+    stopOnTransferOrContract: false,
+    stopOnStoryEvent: false,
+    stopOnTransferWindow: false,
+    stopOnMonthEnd: false,
+  });
+
+  let guard = 0;
+  while (guard < maxSteps) {
+    guard += 1;
+    const g = useGameStore.getState().game;
+    if (!g) throw new Error('Game disappeared during season fast-forward');
+    if (g.pendingSeasonSummary) return;
+
+    if (g.activeLiveMatch) {
+      if (g.activeLiveMatch.pendingPreMatchDilemma) {
+        useGameStore.getState().decidePreMatchMedical('rest');
+      } else {
+        useGameStore.getState().skipLiveMatch();
+        if (useGameStore.getState().game?.activeLiveMatch) {
+          useGameStore.getState().finishLiveMatch();
+        }
+      }
+      continue;
+    }
+
+    if (g.pendingEvent) {
+      useGameStore.getState().chooseStoryOption(g.pendingEvent.choices[0].id);
+      continue;
+    }
+
+    useGameStore.getState().advanceWeek();
+  }
+
+  throw new Error(`Season did not finish within ${maxSteps} steps`);
+}
+
+function resetStore(): void {
+  useGameStore.setState({
+    game: null,
+    creationDraft: null,
+    activeTab: 'hub',
+    toasts: [],
+    lastAdvanceNotice: null,
+    lastHallOfFameEntry: null,
+  });
+}
+
+describe('useGameStore Full E2E Integration', () => {
+  beforeEach(async () => {
+    resetStore();
+    await useGameStore.getState().hydrateStorage();
+    expect(useGameStore.getState().initialized).toBe(true);
+  });
+
+  it('covers full creation wizard flow without leaking PA', async () => {
+    const store = useGameStore.getState();
+
+    // 1. Start draft & edit fields
+    store.startCreationDraft('modern', 2025, 'STORE-WIZARD-01');
+    let draft = useGameStore.getState().creationDraft;
+    expect(draft).not.toBeNull();
+    const initialName = draft!.name;
+    const initialRerolls = draft!.rerollsRemaining;
+
+    store.updateCreationDraft({
+      position: 'LW',
+      roleId: 'lw_inside_forward',
+      nationality: 'BRA',
+      preferredFoot: 'left',
+      weakFoot: 4,
+      shirtNumber: 11,
+    });
+    draft = useGameStore.getState().creationDraft!;
+    expect(draft.position).toBe('LW');
+    expect(draft.roleId).toBe('lw_inside_forward');
+    expect(draft.nationality).toBe('BRA');
+    expect(draft.shirtNumber).toBe(11);
+
+    // 2. Randomize name
+    store.randomizeDraftName();
+    draft = useGameStore.getState().creationDraft!;
+    expect(typeof draft.name).toBe('string');
+    expect(draft.name.length).toBeGreaterThan(0);
+    // Keep checking that name randomization succeeds (could rarely match on tiny list, just ensure valid string)
+    expect(draft.name).not.toContain('undefined');
+    void initialName;
+
+    // 3. Reroll scout profile & verify fog-of-war (no PA leaked)
+    store.rerollCreationScout('talent');
+    draft = useGameStore.getState().creationDraft!;
+    expect(draft.rerollsRemaining).toBe(initialRerolls - 1);
+    const profile = draft.generatedProfile!;
+    expect(profile).not.toBeNull();
+    const rawPaStr = String(profile.hidden.pa);
+    expect(profile.scoutReport.perceivedPotentialLabel).not.toContain(rawPaStr);
+    expect(profile.scoutReport.personalitySummary).not.toContain(rawPaStr);
+    expect(profile.scoutReport.growthHint).not.toContain(rawPaStr);
+    expect(profile.scoutReport.scoutNotes.join(' ')).not.toContain(rawPaStr);
+
+    // 4. Quick 3 candidates & select one
+    const candidates = store.getQuickThreeCandidates('modern', 2025, 'QUICK3-STORE');
+    expect(candidates).toHaveLength(3);
+    expect(new Set(candidates.map((c) => c.position)).size).toBe(3);
+
+    store.selectQuickCandidate(candidates[1]);
+    const selected = useGameStore.getState().creationDraft!;
+    expect(selected.name).toBe(candidates[1].name);
+    const chosenClubId = selected.generatedProfile!.academyOffers[1].clubId;
+
+    // 5. Confirm career creation
+    await store.confirmCreateCareer(chosenClubId);
+    const game = useGameStore.getState().game!;
+    expect(game).not.toBeNull();
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(useGameStore.getState().activeTab).toBe('hub');
+    expect(game.player.clubId).toBe(chosenClubId);
+    expect(useGameStore.getState().saveSlots.some((s) => s.saveId === game.saveId)).toBe(true);
+    assertNoInvalidNumbers(game.player, 'created.player');
+
+    // Cancel creation sanity check
+    store.startCreationDraft('modern', 2025, 'CANCEL-TEST');
+    expect(useGameStore.getState().creationDraft).not.toBeNull();
+    store.cancelCreation();
+    expect(useGameStore.getState().creationDraft).toBeNull();
+  });
+
+  it('verifies historical 2015/16 starts with UCL group_32 and auto-evolves to swiss_36 in 2024', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('historical', 2015, 'HIST-UCL-EVOLVE');
+    const offerClub = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(offerClub);
+
+    const startGame = useGameStore.getState().game!;
+    expect(startGame.mode).toBe('historical');
+    expect(startGame.season).toBe(2015);
+    expect(startGame.world.continental.ucl.format).toBe('group_32');
+    expect(startGame.world.continental.ucl.participants.length).toBe(32);
+
+    // Advance season by season from 2015 -> 2024 (9 seasons)
+    for (let targetYear = 2016; targetYear <= 2024; targetYear++) {
+      fastForwardCurrentSeasonThroughStore();
+      expect(useGameStore.getState().game!.pendingSeasonSummary).not.toBeNull();
+      useGameStore.getState().confirmSeasonSummary();
+      const g = useGameStore.getState().game!;
+      expect(g.season).toBe(targetYear);
+      expect(g.week).toBe(1);
+
+      if (targetYear < 2024) {
+        expect(g.world.continental.ucl.format, `UCL format in ${targetYear}`).toBe('group_32');
+        expect(g.world.continental.ucl.participants.length).toBe(32);
+      } else {
+        expect(g.world.continental.ucl.format, 'UCL format must switch to swiss_36 in 2024').toBe('swiss_36');
+        expect(g.world.continental.ucl.participants.length).toBe(36);
+      }
+    }
+
+    assertNoInvalidNumbers(useGameStore.getState().game!.player, 'hist2024.player');
+  }, 60_000);
+
+  it('triggers tutorial mode steps sequentially 1 -> 5', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('tutorial', 2025, 'TUTORIAL-E2E-01');
+    const offerClub = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(offerClub);
+
+    expect(useGameStore.getState().game!.mode).toBe('tutorial');
+    expect(useGameStore.getState().game!.tutorialStep).toBe(0);
+
+    store.updateAutoStop({
+      stopOnKeyMatch: false,
+      stopOnHighAcwrOrInjury: false,
+      stopOnTransferOrContract: false,
+      stopOnStoryEvent: true,
+      stopOnTransferWindow: false,
+      stopOnMonthEnd: false,
+    });
+
+    const seenSteps: number[] = [];
+    const seenEventIds: string[] = [];
+    let guard = 0;
+
+    while (seenSteps.length < 5 && guard < 80) {
+      guard += 1;
+      const g = useGameStore.getState().game!;
+      if (g.pendingSeasonSummary) break;
+      if (g.pendingEvent) {
+        seenEventIds.push(g.pendingEvent.id);
+        const beforeStep = g.tutorialStep;
+        const summary = useGameStore.getState().chooseStoryOption(g.pendingEvent.choices[0].id);
+        expect(summary).toBeTruthy();
+        const afterStep = useGameStore.getState().game!.tutorialStep;
+        if (afterStep > beforeStep) {
+          seenSteps.push(afterStep);
+        }
+        continue;
+      }
+      useGameStore.getState().advanceWeek();
+    }
+
+    expect(seenSteps).toEqual([1, 2, 3, 4, 5]);
+    expect(new Set(seenEventIds).size).toBeGreaterThanOrEqual(5);
+  });
+
+  it('reproduces 100% identical state on dual seed runs', async () => {
+    const runSeed = async () => {
+      resetStore();
+      const s = useGameStore.getState();
+      s.startCreationDraft('seed', 2025, 'DUAL-SEED-4242');
+      const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[1].clubId;
+      await s.confirmCreateCareer(clubId);
+      fastForwardCurrentSeasonThroughStore();
+      useGameStore.getState().confirmSeasonSummary();
+      const g = useGameStore.getState().game!;
+      return {
+        playerName: g.player.name,
+        position: g.player.position,
+        ovr: g.player.ovr,
+        attributes: g.player.attributes,
+        season1: g.seasonHistory[0],
+        balance: g.player.finance.balance,
+        ballonDor: g.world.awardsHistory[0]?.ballonDor[0],
+        fixturesCount: g.fixtures.length,
+        uclChampion: g.world.continental.ucl.championClubId,
+      };
+    };
+
+    const runA = await runSeed();
+    const runB = await runSeed();
+    expect(runA).toEqual(runB);
+  });
+
+  it('exercises live match, renewal, lifestyle ratchet, staff, agent, save/load JSON, custom packs & retirement HoF', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-ACTIONS-ALL');
+    const offerClub = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[1].clubId;
+    await store.confirmCreateCareer(offerClub);
+
+    // Theme & stealth mode
+    store.setTheme('light');
+    expect(useGameStore.getState().theme).toBe('light');
+    store.toggleStealthMode();
+    expect(useGameStore.getState().theme).toBe('stealth');
+    store.toggleStealthMode();
+    expect(useGameStore.getState().theme).toBe('light');
+    store.setTheme('dark');
+
+    // Training plan & auto-stop
+    store.updateTrainingPlan('shooting', 'high');
+    expect(useGameStore.getState().game!.player.trainingFocus).toBe('shooting');
+    expect(useGameStore.getState().game!.player.trainingIntensity).toBe('high');
+    store.updateAutoStop({ stopOnKeyMatch: true, stopOnStoryEvent: true, stopOnMonthEnd: false });
+    expect(useGameStore.getState().game!.autoStop.stopOnKeyMatch).toBe(true);
+
+    // Smart advance & single advanceWeek
+    store.smartAdvanceWeeks(10);
+    expect(useGameStore.getState().lastAdvanceNotice).not.toBeNull();
+    store.clearAdvanceNotice();
+    expect(useGameStore.getState().lastAdvanceNotice).toBeNull();
+
+    // Advance until we reach a live key match (resolve any intervening events)
+    let guard = 0;
+    while (!useGameStore.getState().game!.activeLiveMatch && guard < 35) {
+      guard += 1;
+      const cur = useGameStore.getState().game!;
+      if (cur.pendingEvent) {
+        const res = useGameStore.getState().chooseStoryOption(cur.pendingEvent.choices[0].id);
+        expect(res).toBeTruthy();
+        continue;
+      }
+      if (cur.pendingSeasonSummary) break;
+      useGameStore.getState().smartAdvanceWeeks(6);
+    }
+
+    const liveBefore = useGameStore.getState().game!.activeLiveMatch;
+    expect(liveBefore).not.toBeNull();
+
+    if (liveBefore!.pendingPreMatchDilemma) {
+      useGameStore.getState().decidePreMatchMedical('bench');
+    }
+
+    // Step live match and handle at least one choice if prompted
+    let tickGuard = 0;
+    let choiceMade = false;
+    while (tickGuard < 12) {
+      tickGuard += 1;
+      const live = useGameStore.getState().game!.activeLiveMatch;
+      if (!live || live.finished) break;
+      if (live.pendingMoment) {
+        const cid = live.pendingMoment.choices[0].id;
+        const choiceRes = useGameStore.getState().makeLiveMatchChoice(cid);
+        expect(typeof choiceRes.message).toBe('string');
+        choiceMade = true;
+        break;
+      }
+      useGameStore.getState().stepLiveMatch();
+    }
+    expect(tickGuard).toBeGreaterThan(0);
+    void choiceMade;
+
+    // Skip rest of live match -> MUST remain in finished state (NOT cleared!)
+    useGameStore.getState().skipLiveMatch();
+    const skippedLive = useGameStore.getState().game!.activeLiveMatch;
+    expect(skippedLive).not.toBeNull();
+    expect(skippedLive!.finished).toBe(true);
+    expect(skippedLive!.minute).toBe(90);
+
+    // Finish live match -> now cleared and returns to hub
+    useGameStore.getState().finishLiveMatch();
+    expect(useGameStore.getState().game!.activeLiveMatch).toBeNull();
+    expect(useGameStore.getState().activeTab).toBe('hub');
+
+    // Contract renewal -> counter offer -> walk away
+    useGameStore.getState().startRenewal();
+    const neg = useGameStore.getState().game!.activeNegotiation;
+    expect(neg).not.toBeNull();
+    const counterTerms = {
+      ...neg!.clubOffer,
+      weeklyWageGross: Math.round(neg!.clubOffer.weeklyWageGross * 1.15),
+    };
+    const outcome = useGameStore.getState().submitCounterOffer(counterTerms);
+    expect(['countered', 'accepted', 'rejected_patience_hit', 'collapsed']).toContain(outcome);
+    if (useGameStore.getState().game!.activeNegotiation) {
+      useGameStore.getState().walkAwayDeal();
+    }
+    expect(useGameStore.getState().game!.activeNegotiation).toBeNull();
+
+    // Lifestyle ratchet: upgrade to 'luxury', then downgrade to 'frugal' -> sticky ratchet floor + morale penalty
+    const floorBefore = useGameStore.getState().game!.player.finance.ratchetFloorWeeklyExpense;
+    useGameStore.getState().setLifestyle('luxury');
+    const afterUpgrade = useGameStore.getState().game!.player;
+    expect(afterUpgrade.finance.lifestyleTier).toBe('luxury');
+    expect(afterUpgrade.finance.ratchetFloorWeeklyExpense).toBeGreaterThanOrEqual(8000);
+    expect(afterUpgrade.finance.ratchetFloorWeeklyExpense).toBeGreaterThanOrEqual(floorBefore);
+    const floorAtLuxury = afterUpgrade.finance.ratchetFloorWeeklyExpense;
+    const moraleAtLuxury = afterUpgrade.morale;
+
+    useGameStore.getState().setLifestyle('frugal');
+    const afterDowngrade = useGameStore.getState().game!.player;
+    expect(afterDowngrade.finance.lifestyleTier).toBe('frugal');
+    // Sticky ratchet floor must stay well above frugal baseline (€400/wk)
+    expect(afterDowngrade.finance.ratchetFloorWeeklyExpense).toBeGreaterThan(400);
+    expect(afterDowngrade.finance.ratchetFloorWeeklyExpense).toBeLessThan(floorAtLuxury);
+    expect(afterDowngrade.morale).toBeLessThan(moraleAtLuxury);
+
+    // Upgrade private staff (seed enough balance to test real upgrade path cleanly)
+    useGameStore.setState((s) => {
+      if (s.game) s.game.player.finance.balance = 5_000_000;
+    });
+    const physioBefore = useGameStore.getState().game!.player.finance.privateStaff.physioLevel;
+    useGameStore.getState().upgradeStaff('physio');
+    expect(useGameStore.getState().game!.player.finance.privateStaff.physioLevel).toBe(physioBefore + 1);
+
+    // Change agent
+    const currentAgentId = useGameStore.getState().game!.player.agent.id;
+    const altAgent = AGENT_CATALOG.find((a) => a.id !== currentAgentId && a.tier <= 2)!;
+    useGameStore.getState().changeAgent(altAgent.id);
+    expect(useGameStore.getState().game!.player.agent.id).toBe(altAgent.id);
+
+    // Export -> Import save JSON lossless round-trip
+    const snapshotBeforeExport: GameState = structuredClone(useGameStore.getState().game!);
+    const exportedJson = useGameStore.getState().exportCurrentSaveJson();
+    expect(exportedJson).toBeTruthy();
+
+    // Mutate state away, then import back
+    useGameStore.getState().returnToTitle();
+    expect(useGameStore.getState().game).toBeNull();
+
+    const importRes = await useGameStore.getState().importSaveJson(exportedJson!);
+    expect(importRes.ok).toBe(true);
+    const reimported = useGameStore.getState().game!;
+    expect(reimported.saveId).toBe(snapshotBeforeExport.saveId);
+    expect(reimported.player.name).toBe(snapshotBeforeExport.player.name);
+    expect(reimported.player.ovr).toBe(snapshotBeforeExport.player.ovr);
+    expect(reimported.player.attributes).toEqual(snapshotBeforeExport.player.attributes);
+    expect(reimported.player.finance.lifestyleTier).toBe('frugal');
+    expect(reimported.player.finance.ratchetFloorWeeklyExpense).toBe(snapshotBeforeExport.player.finance.ratchetFloorWeeklyExpense);
+    expect(reimported.player.finance.privateStaff.physioLevel).toBe(physioBefore + 1);
+    expect(reimported.player.agent.id).toBe(altAgent.id);
+    expect(reimported.world.continental.ucl.format).toBe(snapshotBeforeExport.world.continental.ucl.format);
+
+    // Invalid save JSON rejected
+    const badSaveRes = await useGameStore.getState().importSaveJson('{"broken": true}');
+    expect(badSaveRes.ok).toBe(false);
+
+    // Custom pack import: valid pack accepted & invalid pack rejected
+    const validPack: CustomWorldPack = {
+      packName: 'Store测试补丁包',
+      packVersion: '1.0.0',
+      author: 'QA',
+      description: '用于 E2E 验证的合法数据包',
+      clubs: [
+        {
+          id: 'fcb',
+          name: '巴塞罗那（测试）',
+          reputation: 94,
+        },
+      ],
+    };
+    const validPackRes = await useGameStore.getState().importCustomPackJson(JSON.stringify(validPack));
+    expect(validPackRes.ok).toBe(true);
+    const packsAfterAdd = useGameStore.getState().customPacks;
+    expect(packsAfterAdd.some((p) => p.packName === 'Store测试补丁包')).toBe(true);
+
+    // Malformed pack with required top-level strings but invalid nested fields MUST be rejected
+    const invalidPack = {
+      packName: '非法测试包',
+      packVersion: '1.0.0',
+      leagues: [{ id: '', tier: 99, reputation: 500 }],
+      clubs: 'not-an-array',
+    };
+    const invalidPackRes = await useGameStore.getState().importCustomPackJson(JSON.stringify(invalidPack));
+    expect(invalidPackRes.ok).toBe(false);
+
+    const badJsonPackRes = await useGameStore.getState().importCustomPackJson('{not valid json');
+    expect(badJsonPackRes.ok).toBe(false);
+
+    // Clean up custom pack
+    const addedPack = packsAfterAdd.find((p) => p.packName === 'Store测试补丁包')!;
+    await useGameStore.getState().removeCustomPack(addedPack.id);
+    expect(useGameStore.getState().customPacks.some((p) => p.id === addedPack.id)).toBe(false);
+
+    // Verify locker room factions integrity before retirement
+    const factions = useGameStore.getState().game!.player.lockerRoom.factions;
+    const totalInf = factions.academy.influence + factions.foreign.influence + factions.veterans.influence;
+    expect(factions.academy.influence).toBeGreaterThan(0);
+    expect(factions.foreign.influence).toBeGreaterThan(0);
+    expect(factions.veterans.influence).toBeGreaterThan(0);
+    expect(totalInf).toBe(100);
+
+    // Retire career -> Hall of Fame entry persisted!
+    const hofEntry = await useGameStore.getState().retireCareer('在测试聚光灯下圆满挂靴');
+    expect(hofEntry).not.toBeNull();
+    expect(useGameStore.getState().game!.player.retired).toBe(true);
+    expect(useGameStore.getState().activeTab).toBe('archive');
+    expect(useGameStore.getState().lastHallOfFameEntry?.id).toBe(hofEntry!.id);
+    expect(useGameStore.getState().hallOfFame.some((h) => h.id === hofEntry!.id)).toBe(true);
+    expect(hofEntry!.biography).not.toContain('undefined');
+    expect(hofEntry!.biography).not.toContain('NaN');
+    assertNoInvalidNumbers(hofEntry, 'hofEntry');
+
+    // Delete save slot check
+    const saveId = useGameStore.getState().game!.saveId;
+    await useGameStore.getState().deleteSave(saveId);
+    expect(useGameStore.getState().game).toBeNull();
+  });
+
+  it('initializes all 12 historical era snapshots (2014-2025) and applies customPack overrides on creation', async () => {
+    const store = useGameStore.getState();
+
+    for (let year = 2014; year <= 2025; year++) {
+      resetStore();
+      store.startCreationDraft(year === 2025 ? 'modern' : 'historical', year, `ERA-CHECK-${year}`);
+      const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+      await store.confirmCreateCareer(clubId);
+      const g = useGameStore.getState().game!;
+      expect(g.season).toBe(year);
+      if (year < 2024) {
+        expect(g.world.continental.ucl.format, `UCL ${year}`).toBe('group_32');
+        expect(g.world.continental.ucl.participants.length).toBe(32);
+      } else {
+        expect(g.world.continental.ucl.format, `UCL ${year}`).toBe('swiss_36');
+        expect(g.world.continental.ucl.participants.length).toBe(36);
+      }
+      expect(Object.keys(g.world.leagues)).toHaveLength(21);
+      expect(g.fixtures.length).toBeGreaterThanOrEqual(25);
+      await store.deleteSave(g.saveId);
+    }
+
+    // Custom pack override applied into created game world
+    resetStore();
+    const overridePack: CustomWorldPack = {
+      packName: '覆盖验证包',
+      packVersion: '1.0.0',
+      clubs: [{ id: 'fcb', name: '加泰罗尼亚测试队', reputation: 97 }],
+    };
+    store.startCreationDraft('modern', 2025, 'CUSTOM-APPLY-01');
+    const chosenId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(chosenId, overridePack);
+    const created = useGameStore.getState().game!;
+    expect(created.world.clubs['fcb']?.name).toBe('加泰罗尼亚测试队');
+    expect(created.world.clubs['fcb']?.reputation).toBe(97);
+
+    // Save/load slot round-trip & transfer request
+    const savedId = created.saveId;
+    store.submitTransferRequest();
+    expect(useGameStore.getState().game!.player.lockerRoom.promiseTracker.transferRequested).toBe(true);
+    await store.saveNow();
+    store.returnToTitle();
+    expect(useGameStore.getState().game).toBeNull();
+    const loadedOk = await store.loadSave(savedId);
+    expect(loadedOk).toBe(true);
+    expect(useGameStore.getState().game!.player.lockerRoom.promiseTracker.transferRequested).toBe(true);
+    await store.deleteSave(savedId);
+  });
+});

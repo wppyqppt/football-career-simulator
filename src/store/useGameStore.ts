@@ -53,6 +53,7 @@ import {
   walkAwayNegotiationDeal,
   type AdvanceStopReason,
 } from '../engine/gameController';
+import { validateCustomWorldPack } from '../data/schema/worldSchema';
 import {
   deleteCustomPack,
   deleteSaveSlot,
@@ -359,8 +360,14 @@ export const useGameStore = create<GameStoreState>()(
 
       importCustomPackJson: async (json) => {
         try {
-          const parsed = JSON.parse(json) as CustomWorldPack;
-          const stored = await saveCustomPack(parsed);
+          const parsed: unknown = JSON.parse(json);
+          const validation = validateCustomWorldPack(parsed);
+          if (!validation.valid || !validation.pack) {
+            const msg = `自定义数据包校验失败：${validation.errors.slice(0, 3).join('；')}`;
+            get().pushToast(msg, 'danger');
+            return { ok: false, message: msg };
+          }
+          const stored = await saveCustomPack(validation.pack);
           const packs = await loadCustomPacks();
           set((s) => {
             s.customPacks = packs;
