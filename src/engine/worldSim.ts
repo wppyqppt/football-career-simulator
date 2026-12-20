@@ -173,15 +173,12 @@ function samplePoisson(lambda: number, rng: SeededRNG): number {
   return Math.max(0, k - 1);
 }
 
-export function applyMatchToStandings(
-  rows: LeagueTableRow[],
-  homeClubId: string,
-  awayClubId: string,
+function applyGoalsToRows(
+  h: LeagueTableRow | undefined,
+  a: LeagueTableRow | undefined,
   homeGoals: number,
   awayGoals: number,
 ): void {
-  const h = rows.find((r) => r.clubId === homeClubId);
-  const a = rows.find((r) => r.clubId === awayClubId);
   if (h) {
     h.played += 1;
     h.gf += homeGoals;
@@ -210,6 +207,18 @@ export function applyMatchToStandings(
       a.lost += 1;
     }
   }
+}
+
+export function applyMatchToStandings(
+  rows: LeagueTableRow[],
+  homeClubId: string,
+  awayClubId: string,
+  homeGoals: number,
+  awayGoals: number,
+): void {
+  const h = rows.find((r) => r.clubId === homeClubId);
+  const a = rows.find((r) => r.clubId === awayClubId);
+  applyGoalsToRows(h, a, homeGoals, awayGoals);
 }
 
 function getLeagueClubs(world: WorldRuntimeState, leagueId: string): ClubData[] {
@@ -1841,26 +1850,31 @@ export function settleWorldMatchResult(
 // 7. Weekly Global League, Domestic Cup & Continental Simulation
 // ============================================================================
 
-function findMatchingPlayerLeagueFixture(
-  fixtures: MatchFixture[],
+function buildPlayerLeagueFixtureIndex(
+  playerFixtures: MatchFixture[],
   season: number,
   leagueId: string,
-  roundIndex: number,
-  homeClubId: string,
-  awayClubId: string,
-): MatchFixture | undefined {
-  const exactId = makeLeagueFixtureId(season, leagueId, roundIndex, homeClubId, awayClubId);
-  return (
-    fixtures.find((f) => f.id === exactId) ??
-    fixtures.find(
-      (f) =>
-        f.competitionType === 'league' &&
-        f.season === season &&
-        f.homeClubId === homeClubId &&
-        f.awayClubId === awayClubId &&
-        (f.roundIndex === undefined || f.roundIndex === roundIndex),
-    )
-  );
+): { byId: Map<string, MatchFixture>; byPair: Map<string, MatchFixture> } | null {
+  let byId: Map<string, MatchFixture> | null = null;
+  let byPair: Map<string, MatchFixture> | null = null;
+  for (let i = 0; i < playerFixtures.length; i++) {
+    const f = playerFixtures[i];
+    if (f.competitionType !== 'league' || f.season !== season) continue;
+    if (f.competitionId !== undefined && f.competitionId !== leagueId) continue;
+    if (!byId) {
+      byId = new Map();
+      byPair = new Map();
+    }
+    byId.set(f.id, f);
+    const key =
+      f.roundIndex !== undefined
+        ? `${f.roundIndex}|${f.homeClubId}|${f.awayClubId}`
+        : `*|${f.homeClubId}|${f.awayClubId}`;
+    if (!byPair!.has(key)) {
+      byPair!.set(key, f);
+    }
+  }
+  return byId && byPair ? { byId, byPair } : null;
 }
 
 function simulateLeagueRoundBySchedule(
@@ -1869,37 +1883,52 @@ function simulateLeagueRoundBySchedule(
   roundIndex: number,
   playerFixtures: MatchFixture[],
   forceFinishUnplayedPlayerMatch: boolean,
+  playerFxIndex?: { byId: Map<string, MatchFixture>; byPair: Map<string, MatchFixture> } | null,
+  rowByClubId?: Map<string, LeagueTableRow>,
+  settledSet?: Set<string>,
 ): void {
   const rows = world.standings[schedule.leagueId];
   if (!rows || rows.length < 2) return;
 
   const pairings = getCircleMethodRoundPairings(schedule.orderedClubIds, roundIndex);
-  const settledSet = new Set(schedule.settledFixtureIds);
+  const hasSettled = schedule.settledFixtureIds.length > 0;
+  const localSettled =
+    settledSet ?? (hasSettled ? new Set(schedule.settledFixtureIds) : null);
+  const localRowMap =
+    rowByClubId ?? new Map(rows.map((r) => [r.clubId, r] as const));
+  const localFxIdx =
+    playerFxIndex !== undefined
+      ? playerFxIndex
+      : buildPlayerLeagueFixtureIndex(playerFixtures, schedule.season, schedule.leagueId);
+  const roundRng = new SeededRNG(
+    ((schedule.seasonSeed ^ Math.imul(roundIndex + 1, 0x9e3779b1)) >>> 0) || 0x6d2b79f5,
+  );
 
-  for (const pair of pairings) {
-    const fxId = makeLeagueFixtureId(
-      schedule.season,
-      schedule.leagueId,
-      roundIndex,
-      pair.homeClubId,
-      pair.awayClubId,
-    );
-    if (settledSet.has(fxId)) continue;
+  for (let i = 0; i < pairings.length; i++) {
+    const pair = pairings[i];
+    let fxId = '';
+    if (localSettled !== null || localFxIdx !== null) {
+      fxId = makeLeagueFixtureId(
+        schedule.season,
+        schedule.leagueId,
+        roundIndex,
+        pair.homeClubId,
+        pair.awayClubId,
+      );
+      if (localSettled !== null && localSettled.has(fxId)) continue;
+    }
 
-    const matchingPlayerFx = findMatchingPlayerLeagueFixture(
-      playerFixtures,
-      schedule.season,
-      schedule.leagueId,
-      roundIndex,
-      pair.homeClubId,
-      pair.awayClubId,
-    );
+    const matchingPlayerFx = localFxIdx
+      ? (localFxIdx.byId.get(fxId) ??
+          localFxIdx.byPair.get(`${roundIndex}|${pair.homeClubId}|${pair.awayClubId}`) ??
+          localFxIdx.byPair.get(`*|${pair.homeClubId}|${pair.awayClubId}`))
+      : undefined;
 
     if (matchingPlayerFx) {
       if (matchingPlayerFx.played) {
         // Already settled by gameController (either via settleWorldMatchResult or legacy applyMatchToStandings)
         schedule.settledFixtureIds.push(matchingPlayerFx.id);
-        settledSet.add(fxId);
+        if (localSettled) localSettled.add(fxId);
         continue;
       }
       if (!forceFinishUnplayedPlayerMatch) {
@@ -1912,19 +1941,26 @@ function simulateLeagueRoundBySchedule(
     const away = world.clubs[pair.awayClubId];
     if (!home || !away) continue;
 
-    const matchRng = makeLeagueMatchRng(
-      schedule.season,
-      schedule.leagueId,
-      roundIndex,
-      pair.homeClubId,
-      pair.awayClubId,
-    );
+    const matchRng = matchingPlayerFx
+      ? makeLeagueMatchRng(
+          schedule.season,
+          schedule.leagueId,
+          roundIndex,
+          pair.homeClubId,
+          pair.awayClubId,
+        )
+      : roundRng;
     const { homeGoals, awayGoals } = simulateAiPairing(home, away, matchRng);
-    applyMatchToStandings(rows, pair.homeClubId, pair.awayClubId, homeGoals, awayGoals);
+    applyGoalsToRows(
+      localRowMap.get(pair.homeClubId),
+      localRowMap.get(pair.awayClubId),
+      homeGoals,
+      awayGoals,
+    );
 
     if (matchingPlayerFx) {
       schedule.settledFixtureIds.push(matchingPlayerFx.id);
-      settledSet.add(fxId);
+      if (localSettled) localSettled.add(fxId);
     }
   }
 
@@ -1943,23 +1979,37 @@ function simulateDomesticCupsUpToWeek(
   const derivedForPlayer: MatchFixture[] = [];
 
   for (const cup of Object.values(world.domesticCups)) {
+    if (cup.championClubId) continue;
+    const cupPlayerFixtures =
+      playerClub && cup.countryCode === playerClub.countryCode
+        ? state.fixtures.filter((f) => f.competitionType === 'domestic_cup')
+        : null;
     let safety = 0;
     while (safety < 6) {
       safety += 1;
+      let hasDue = false;
+      for (let ti = 0; ti < cup.ties.length; ti++) {
+        const t = cup.ties[ti];
+        if (!t.played && t.week <= maxWeek) {
+          hasDue = true;
+          break;
+        }
+      }
+      if (!hasDue) break;
       const dueTies = cup.ties.filter((t) => !t.played && t.week <= maxWeek);
-      if (dueTies.length === 0) break;
 
       let progressedAny = false;
       for (const tie of dueTies) {
-        const playerFx = state.fixtures.find(
-          (f) =>
-            f.competitionType === 'domestic_cup' &&
-            (f.id === tie.id ||
-              (f.season === season &&
-                f.homeClubId === tie.homeClubId &&
-                f.awayClubId === tie.awayClubId &&
-                f.roundIndex === tie.roundIndex)),
-        );
+        const playerFx = cupPlayerFixtures
+          ? cupPlayerFixtures.find(
+              (f) =>
+                f.id === tie.id ||
+                (f.season === season &&
+                  f.homeClubId === tie.homeClubId &&
+                  f.awayClubId === tie.awayClubId &&
+                  f.roundIndex === tie.roundIndex),
+            )
+          : undefined;
 
         let homeGoals: number;
         let awayGoals: number;
@@ -2016,11 +2066,20 @@ function simulateContinentalUpToWeek(
   const derivedForPlayer: MatchFixture[] = [];
 
   for (const comp of Object.values(world.continental)) {
-    if (!comp.fixtures || comp.fixtures.length === 0) continue;
+    if (comp.championClubId || !comp.fixtures || comp.fixtures.length === 0) continue;
 
     let safety = 0;
     while (safety < 10) {
       safety += 1;
+      let hasDue = false;
+      for (let fi = 0; fi < comp.fixtures.length; fi++) {
+        const cf = comp.fixtures[fi];
+        if (!cf.played && cf.week <= maxWeek) {
+          hasDue = true;
+          break;
+        }
+      }
+      if (!hasDue) break;
       const due = comp.fixtures.filter((cf) => !cf.played && cf.week <= maxWeek);
       if (due.length === 0) break;
 
@@ -2083,27 +2142,47 @@ function simulateContinentalUpToWeek(
 
 export function simulateWorldWeek(state: GameState, _rng: SeededRNG): void {
   const { world, week, season } = state;
+  const leagueIds = Object.keys(world.leagues);
 
   // 1. Advance all 21 leagues strictly via their frozen Circle Method roundCalendar
-  for (const leagueId of Object.keys(world.leagues)) {
+  for (let li = 0; li < leagueIds.length; li++) {
+    const leagueId = leagueIds[li];
     const schedule = ensureLeagueSchedule(world, leagueId, season);
     if (!schedule || schedule.nextRoundIndex >= schedule.totalRounds) continue;
 
-    // Collect all scheduled rounds up to current week that have not been dispatched yet
+    // Fast path: collect only scheduled rounds up to current week not yet dispatched
+    const cal = schedule.roundCalendar;
     const roundsToRun: number[] = [];
-    for (const [weekStr, roundList] of Object.entries(schedule.roundCalendar)) {
-      if (Number(weekStr) <= week) {
-        for (const r of roundList) {
-          if (r >= schedule.nextRoundIndex) {
-            roundsToRun.push(r);
-          }
+    for (let w = 1; w <= week; w++) {
+      const roundList = cal[w];
+      if (!roundList) continue;
+      for (let j = 0; j < roundList.length; j++) {
+        const r = roundList[j];
+        if (r >= schedule.nextRoundIndex) {
+          roundsToRun.push(r);
         }
       }
     }
-    roundsToRun.sort((a, b) => a - b);
+    if (roundsToRun.length === 0) continue;
+    if (roundsToRun.length > 1) roundsToRun.sort((a, b) => a - b);
 
-    for (const r of roundsToRun) {
-      simulateLeagueRoundBySchedule(world, schedule, r, state.fixtures, false);
+    const rows = world.standings[leagueId];
+    const rowByClubId = rows ? new Map(rows.map((r) => [r.clubId, r] as const)) : undefined;
+    const playerFxIndex = buildPlayerLeagueFixtureIndex(state.fixtures, season, leagueId);
+    const settledSet = new Set(schedule.settledFixtureIds);
+
+    for (let k = 0; k < roundsToRun.length; k++) {
+      const r = roundsToRun[k];
+      simulateLeagueRoundBySchedule(
+        world,
+        schedule,
+        r,
+        state.fixtures,
+        false,
+        playerFxIndex,
+        rowByClubId,
+        settledSet,
+      );
       schedule.nextRoundIndex = Math.max(schedule.nextRoundIndex, r + 1);
     }
   }
@@ -2121,30 +2200,34 @@ export function simulateWorldWeek(state: GameState, _rng: SeededRNG): void {
 
 function finishAllLeagues(state: GameState): void {
   const { world, season } = state;
-  for (const leagueId of Object.keys(world.leagues)) {
+  const leagueIds = Object.keys(world.leagues);
+  for (let li = 0; li < leagueIds.length; li++) {
+    const leagueId = leagueIds[li];
     const schedule = ensureLeagueSchedule(world, leagueId, season);
     if (!schedule) continue;
+
+    const rows = world.standings[leagueId];
+    const rowByClubId = rows ? new Map(rows.map((r) => [r.clubId, r] as const)) : undefined;
+    const playerFxIndex = buildPlayerLeagueFixtureIndex(state.fixtures, season, leagueId);
+    const settledSet = new Set(schedule.settledFixtureIds);
 
     // Ensure every single round 0..totalRounds-1 is strictly finished (never random catch-up!)
     for (let r = 0; r < schedule.totalRounds; r++) {
       if (r < schedule.nextRoundIndex) {
         // AI matches already ran; only settle any postponed player fixture in this round
+        if (!playerFxIndex) continue;
         const pairings = getCircleMethodRoundPairings(schedule.orderedClubIds, r);
-        const settledSet = new Set(schedule.settledFixtureIds);
         for (const pair of pairings) {
           const fxId = makeLeagueFixtureId(season, leagueId, r, pair.homeClubId, pair.awayClubId);
           if (settledSet.has(fxId)) continue;
-          const matchingPlayerFx = findMatchingPlayerLeagueFixture(
-            state.fixtures,
-            season,
-            leagueId,
-            r,
-            pair.homeClubId,
-            pair.awayClubId,
-          );
+          const matchingPlayerFx =
+            playerFxIndex.byId.get(fxId) ??
+            playerFxIndex.byPair.get(`${r}|${pair.homeClubId}|${pair.awayClubId}`) ??
+            playerFxIndex.byPair.get(`*|${pair.homeClubId}|${pair.awayClubId}`);
           if (!matchingPlayerFx) continue;
           if (matchingPlayerFx.played) {
             schedule.settledFixtureIds.push(matchingPlayerFx.id);
+            settledSet.add(fxId);
             continue;
           }
           const h = world.clubs[pair.homeClubId];
@@ -2152,11 +2235,26 @@ function finishAllLeagues(state: GameState): void {
           if (!h || !a) continue;
           const matchRng = makeLeagueMatchRng(season, leagueId, r, pair.homeClubId, pair.awayClubId);
           const { homeGoals, awayGoals } = simulateAiPairing(h, a, matchRng);
-          applyMatchToStandings(world.standings[leagueId], pair.homeClubId, pair.awayClubId, homeGoals, awayGoals);
+          applyGoalsToRows(
+            rowByClubId?.get(pair.homeClubId),
+            rowByClubId?.get(pair.awayClubId),
+            homeGoals,
+            awayGoals,
+          );
           schedule.settledFixtureIds.push(matchingPlayerFx.id);
+          settledSet.add(fxId);
         }
       } else {
-        simulateLeagueRoundBySchedule(world, schedule, r, state.fixtures, true);
+        simulateLeagueRoundBySchedule(
+          world,
+          schedule,
+          r,
+          state.fixtures,
+          true,
+          playerFxIndex,
+          rowByClubId,
+          settledSet,
+        );
         schedule.nextRoundIndex = r + 1;
       }
     }

@@ -655,14 +655,14 @@ export function processWeeklyTrainingAndLoad(
     med.seasonWeeksInjured = (med.seasonWeeksInjured ?? 0) + 1;
     med.cumulativeFatigueWeeks = Math.max(0, (med.cumulativeFatigueWeeks ?? 0) - 1);
 
-    const rehabLoad = Math.round(10 + physioLevel * 1.5);
+    const rehabLoad = Math.round(14 + physioLevel * 1.5);
     med.acuteLoad7d = rehabLoad;
     med.chronicLoad28d = clamp(
-      Number((med.chronicLoad28d * 0.75 + rehabLoad * 0.25).toFixed(1)),
-      18,
+      Number((med.chronicLoad28d * 0.85 + rehabLoad * 0.15).toFixed(1)),
+      26,
       120,
     );
-    med.acwr = Number((med.acuteLoad7d / Math.max(18, med.chronicLoad28d)).toFixed(2));
+    med.acwr = Number((med.acuteLoad7d / Math.max(26, med.chronicLoad28d)).toFixed(2));
     med.weeklyLoadHistory = [...med.weeklyLoadHistory.slice(-7), rehabLoad];
 
     // Physio accelerates rehab
@@ -738,7 +738,7 @@ export function processWeeklyTrainingAndLoad(
 
   // Track consecutive high-load weeks so chronic load catch-up cannot mask grinding fatigue
   const isHighLoadWeek =
-    totalLoad >= 75 || player.trainingIntensity === 'extreme' || med.acwr >= 1.35;
+    totalLoad >= 75 || (player.trainingIntensity === 'extreme' && safeMatchLoad > 0) || med.acwr >= 1.35;
   if (isHighLoadWeek) {
     med.cumulativeFatigueWeeks = clamp((med.cumulativeFatigueWeeks ?? 0) + 1, 0, 20);
   } else {
@@ -777,7 +777,7 @@ export function processWeeklyTrainingAndLoad(
   const pronenessMult = 0.55 + (clamp(player.hidden.injuryProneness, 1, 20) / 20) * 1.15;
   const fatigueMult = med.condition < 65 ? 1 + ((65 - med.condition) / 65) * 1.2 : 1.0;
   const cumulativeFatigueMult =
-    cumFatigueWeeks >= 2 ? 1 + Math.min(0.75, (cumFatigueWeeks - 1) * 0.15) : 1.0;
+    cumFatigueWeeks >= 2 ? 1 + Math.min(0.45, (cumFatigueWeeks - 1) * 0.10) : 1.0;
   const rehabMult = med.rehabObservationWeeks > 0 ? 1.75 : 1.0;
   const ageMult = player.age >= 29 ? 1 + (player.age - 28) * 0.045 : 1.0;
   const physioMult = [1.0, 0.84, 0.7, 0.56][physioLevel] ?? 1.0;

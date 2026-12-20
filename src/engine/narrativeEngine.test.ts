@@ -665,16 +665,50 @@ describe('Narrative Engine Flow & Story Arc Progression', () => {
     expect(state.storyArcs.arc_oath_temptation.stage).toBe(1);
     expect(state.storyArcs.arc_oath_temptation.completed).toBe(false);
 
-    // Stage 2: Superclub temptation -> break oath
+    // Stage 2: Superclub temptation -> tempted (NOT yet broken until actually transferred away!)
     const stage2 = STORY_EVENT_TEMPLATES.find((t) => t.id === 'arc_ot_2_superclub_gold')!;
     expect(stage2.condition(state)).toBe(true);
     state.pendingEvent = stage2.build(state, rng);
     resolveStoryEventChoice(state, 'tempted_break', rng);
     expect(state.storyArcs.arc_oath_temptation.stage).toBe(2);
-    expect(state.storyArcs.arc_oath_temptation.flags.broken).toBe(true);
+    expect(state.storyArcs.arc_oath_temptation.flags.tempted).toBe(true);
+    expect(state.storyArcs.arc_oath_temptation.flags.broken).toBe(false);
+
+    // Stage 3 MUST NOT trigger while still playing at the oath club
+    const stage3 = STORY_EVENT_TEMPLATES.find((t) => t.id === 'arc_ot_3_return_boos')!;
+    expect(stage3.condition(state)).toBe(false);
+
+    // Simulate an actual transfer away from oath club + recorded formerClubIds + away fixture
+    state.player.formerClubIds = ['club_home'];
+    state.player.clubId = 'club_giant';
+    state.player.contract.clubId = 'club_giant';
+    state.world.transferLog.push({
+      season: state.season,
+      week: state.week,
+      playerName: state.player.name,
+      isPlayer: true,
+      fromClubName: '海港联队',
+      toClubName: '皇家银河',
+      feeMillion: 55,
+    });
+    state.fixtures.push({
+      id: 'fix_return_boos',
+      season: state.season,
+      week: state.week + 1,
+      competitionType: 'ucl',
+      competitionName: '欧冠联赛',
+      roundName: '欧冠八强',
+      opponentName: '海港联队',
+      homeClubId: 'club_home',
+      awayClubId: 'club_giant',
+      isHome: false,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 5,
+      played: false,
+    });
 
     // Stage 3: Return boos -> flips loyal_totem to oathbreaker
-    const stage3 = STORY_EVENT_TEMPLATES.find((t) => t.id === 'arc_ot_3_return_boos')!;
     expect(stage3.condition(state)).toBe(true);
     state.pendingEvent = stage3.build(state, rng);
     resolveStoryEventChoice(state, 'face_boos', rng);

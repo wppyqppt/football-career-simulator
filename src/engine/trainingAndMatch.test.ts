@@ -16,6 +16,7 @@ import {
   computeBaseAcwrInjuryRisk,
   computeOvr,
   createInitialMedicalProfile,
+  evaluatePostMatchMedicalReview,
   getTraitStageMultiplier,
   processWeeklyTrainingAndLoad,
   recalculatePlayerOvrAndMarketValue,
@@ -436,7 +437,29 @@ describe('Training & Medical Engine', () => {
     expect(res.canStart).toBe(true);
     expect(res.moraleDelta).toBeGreaterThan(0);
     expect(p.medical.injectionsTaken).toBe(1);
-    expect(res.chronicRiskAdded).toBeGreaterThan(0);
+    // Wave 6A: pre-match injection defers injury aggravation & chronic scar to post-match review
+    expect(res.aggravatedInjury).toBeNull();
+    expect(res.chronicRiskAdded).toBe(0);
+    expect(res.riskProbability).toBeGreaterThan(0);
+
+    // Post-match medical review evaluates actual aggravation / chronic scar based on minutes & exposure
+    const review = evaluatePostMatchMedicalReview(
+      p,
+      {
+        playedWithInjection: true,
+        decision: 'inject',
+        targetBodyPart: res.targetBodyPart,
+        baseRiskProb: res.riskProbability,
+        minutesPlayed: 90,
+        injuryExposureAccumulated: 0.5,
+      },
+      new SeededRNG('inject_post_review_seed'),
+      2025,
+      11,
+    );
+    expect(review.reviewRiskProb).toBeGreaterThan(0);
+    expect(review.chronicRiskAdded).toBeGreaterThan(0);
+    expect(review.note).toBeTruthy();
   });
 
   it('enforces playing time sovereignty: age >=22 with 0 minutes does not grow positively', () => {

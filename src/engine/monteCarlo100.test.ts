@@ -5,9 +5,11 @@ import {
   rollScoutProfile,
 } from './scoutAndCreation';
 import {
+  acceptNegotiationDeal,
   acknowledgeSeasonSummary,
   finalizeCompletedLiveMatch,
   handlePreMatchMedicalDecision,
+  openOfferNegotiation,
   resolvePendingStoryEvent,
   retirePlayerCareer,
   setTrainingPlan,
@@ -86,6 +88,14 @@ function runFastSeason(state: GameState): GameState {
     if (cur.pendingEvent) {
       cur = resolvePendingStoryEvent(cur, cur.pendingEvent.choices[0].id).state;
       continue;
+    }
+    if (cur.player.isFreeAgent && cur.pendingOffers.length > 0 && !cur.activeNegotiation) {
+      const opened = openOfferNegotiation(cur, cur.pendingOffers[0].id);
+      cur = opened.state;
+      if (cur.activeNegotiation) {
+        cur = acceptNegotiationDeal(cur).state;
+        continue;
+      }
     }
     cur = smartAdvance(cur, 60).state;
   }
