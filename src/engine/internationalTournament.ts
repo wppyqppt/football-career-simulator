@@ -641,9 +641,9 @@ export function settleInternationalPlayerMatch(
 
   match.played = true;
 
-  // Player match stats: penalty shootout kicks are NEVER included in playerGoals
+  // Player match stats: uncalled players never accumulate stats; penalty shootout kicks are NEVER included in playerGoals
   const stats = result.playerStats;
-  if (stats && (stats.minutes > 0 || stats.started)) {
+  if (tournament.calledUp && stats && (stats.minutes > 0 || stats.started)) {
     tournament.playerMatches += 1;
     tournament.playerGoals += Math.max(0, stats.goals);
     tournament.playerAssists += Math.max(0, stats.assists);

@@ -378,6 +378,7 @@ function mergeSeasonTrophies(
   state: GameState,
   season: number,
   baseNames: readonly string[] = [],
+  clubNameFilter?: string,
 ): string[] {
   const seasonLabelPrefix = `${formatSeasonLabel(season)} `;
   const merged: string[] = [];
@@ -392,6 +393,14 @@ function mergeSeasonTrophies(
   for (const name of baseNames) pushUnique(name);
   for (const trophy of state.trophies) {
     if (trophy.season === season && trophy.competitionType !== 'award') {
+      if (
+        clubNameFilter &&
+        trophy.competitionType !== 'world_cup' &&
+        trophy.competitionType !== 'continental_cup' &&
+        trophy.clubName !== clubNameFilter
+      ) {
+        continue;
+      }
       pushUnique(trophy.name);
     }
   }
@@ -2386,8 +2395,20 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
     }
   }
 
+  // Sync club-scoped trophies to any earlier stint in the same season (e.g., winter transfer former club)
+  for (const hist of state.seasonHistory) {
+    if (hist.season === season && hist.clubName) {
+      hist.trophies = mergeSeasonTrophies(state, season, hist.trophies, hist.clubName);
+    }
+  }
+  const currentClubTrophies = mergeSeasonTrophies(
+    state,
+    season,
+    player.currentSeasonStats.trophies,
+    player.currentSeasonStats.clubName || undefined,
+  );
   player.currentSeasonStats.leaguePosition = worldRes.leagueFinish;
-  player.currentSeasonStats.trophies = [...mergedTrophiesWon, ...worldRes.individualAwards];
+  player.currentSeasonStats.trophies = [...currentClubTrophies, ...worldRes.individualAwards];
   player.currentSeasonStats.endOvr = player.ovr;
   state.seasonHistory.push({ ...player.currentSeasonStats });
 
@@ -4391,7 +4412,12 @@ export function retirePlayerCareer(
   state.pendingLoanBuyout = null;
   state.pendingInternationalTournament = null;
 
-  // Ensure current season stats AND any instant non-'award' trophies earned this season are preserved!
+  // Ensure current season stats AND any instant non-'award' trophies earned this season are attributed to their rightful club!
+  for (const hist of state.seasonHistory) {
+    if (hist.season === state.season && hist.clubName) {
+      hist.trophies = mergeSeasonTrophies(state, state.season, hist.trophies, hist.clubName);
+    }
+  }
   const existingSeasonIdx = state.seasonHistory.findIndex(
     (s) =>
       s.season === state.player.currentSeasonStats.season &&
@@ -4399,15 +4425,28 @@ export function retirePlayerCareer(
   );
   if (existingSeasonIdx >= 0) {
     const existing = state.seasonHistory[existingSeasonIdx];
-    existing.trophies = mergeSeasonTrophies(state, state.season, existing.trophies);
+    existing.trophies = mergeSeasonTrophies(
+      state,
+      state.season,
+      existing.trophies,
+      existing.clubName || undefined,
+    );
   } else if (
     state.player.currentSeasonStats.appearances > 0 ||
-    state.trophies.some((t) => t.season === state.season && t.competitionType !== 'award')
+    state.trophies.some(
+      (t) =>
+        t.season === state.season &&
+        t.competitionType !== 'award' &&
+        (t.competitionType === 'world_cup' ||
+          t.competitionType === 'continental_cup' ||
+          t.clubName === state.player.currentSeasonStats.clubName),
+    )
   ) {
     const mergedTrophies = mergeSeasonTrophies(
       state,
       state.season,
       state.player.currentSeasonStats.trophies,
+      state.player.currentSeasonStats.clubName || undefined,
     );
     state.seasonHistory.push({
       ...state.player.currentSeasonStats,

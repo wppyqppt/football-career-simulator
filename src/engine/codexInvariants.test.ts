@@ -45,6 +45,9 @@ import {
   TRAIT_BONUS_MAP,
   walkAwayNegotiationDeal,
   acceptNegotiationDeal,
+  activatePreSignedContract,
+  buildHallOfFameEntry,
+  settleTrophyBonusOnce,
 } from './gameController';
 import {
   buildMatchResultFromLiveState,
@@ -56,9 +59,23 @@ import {
 import {
   computeNetWage,
   evaluateLoanBuyoutDecision,
+  updateWeeklyFinances,
   validateContractCommit,
   validateNegotiationAction,
 } from './contractAndTransfer';
+import {
+  evaluatePostMatchMedicalReview,
+} from './trainingAndMedical';
+import {
+  buildInternationalFixtureForPlayer,
+  createInternationalTournament,
+  finishInternationalTournamentFast,
+  isPlayerCalledUpForNationalTeam,
+  settleInternationalPlayerMatch,
+} from './internationalTournament';
+import {
+  createInitialDisciplineState,
+} from './discipline';
 import {
   createUniqueAutoManagerId,
   simulateManagerCarousel,
@@ -69,6 +86,7 @@ import {
   getContinentalCompetitionForClub,
   getDomesticCupStateForClub,
   getTrophyEligibility,
+  grantPlayerTrophyOnce,
   initializeWorldSeason,
   processSeasonEndWorld,
   simulateWorldWeek,
@@ -2380,8 +2398,8 @@ describe('Codex Round 2 — 11 New Cross-System Regression Invariants (#15-#24, 
     expect(s.player.clubId).toBe(origClubId);
     expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
 
-    // Legitimate activation with matching club & reason='bosman_activation' succeeds
-    const actRes = changeClubRegistration(
+    // Same-season premature activation via direct changeClubRegistration OR activatePreSignedContract is strictly rejected
+    const prematureLowLevel = changeClubRegistration(
       s,
       {
         kind: 'bosman_join',
@@ -2389,12 +2407,33 @@ describe('Codex Round 2 — 11 New Cross-System Regression Invariants (#15-#24, 
         agreedTerms: snapshotPreSigned,
         reason: 'bosman_activation',
       },
-      new SeededRNG('INV-27-ACT'),
+      new SeededRNG('INV-27-PREMATURE-LL'),
     );
+    expect(prematureLowLevel.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    const prematureAct = activatePreSignedContract(s, new SeededRNG('INV-27-PREMATURE-ACT'));
+    expect(prematureAct.activated).toBe(false);
+    expect(prematureAct.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract).toEqual(snapshotPreSigned);
+
+    // Legitimate activation ONLY succeeds once season reaches preSigned.startSeason, with original locked terms
+    s.season = snapshotPreSigned.startSeason;
+    const actRes = activatePreSignedContract(s, new SeededRNG('INV-27-ACT'));
+    expect(actRes.activated).toBe(true);
     expect(actRes.rejected).toBeFalsy();
     expect(actRes.movedToClubId).toBe(bosmanClubId);
     expect(s.player.clubId).toBe(bosmanClubId);
+    expect(s.player.contract.weeklyWageGross).toBe(snapshotPreSigned.weeklyWageGross);
+    expect(s.player.contract.endSeason).toBe(snapshotPreSigned.endSeason);
     expect(s.player.preSignedContract).toBeNull();
+
+    // Second activation attempt must fail idempotently
+    const secondAct = activatePreSignedContract(s, new SeededRNG('INV-27-ACT-2'));
+    expect(secondAct.activated).toBe(false);
+    expect(secondAct.rejected).toBe(true);
   });
 
   // 28. instantFinalTrophyPersistsToSeasonSummaryAndHistory
@@ -2525,5 +2564,1028 @@ describe('Codex Round 2 — 11 New Cross-System Regression Invariants (#15-#24, 
     expect(s.player.contract.extensionOption).toBe('none');
     expect(s.player.contract.isLoan).toBe(false);
     expect(s.player.contract.parentClubId).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// Wave 8C — Remaining Codex Mandatory Invariants (#36–#58)
+// ============================================================================
+
+function findIntlSeedWithLiveLaunch(
+  baseLabel: string,
+  options?: { nationality?: string; startYear?: number; freeAgent?: boolean },
+): GameState {
+  const nationality = options?.nationality ?? 'FRA';
+  const startYear = options?.startYear ?? 2025; // season 2025 -> year 2026 World Cup
+  for (let i = 0; i < 40; i++) {
+    const s = makeFreshState(`${baseLabel}-${i}`, { startYear });
+    s.player.nationality = nationality;
+    s.player.ovr = 91;
+    s.player.reputation = 88;
+    s.player.currentSeasonStats.avgRating = 8.1;
+    s.player.hidden.bigMatchTendency = 18;
+    s.player.medical.activeInjury = null;
+    s.player.discipline = createInitialDisciplineState();
+    s.autoStop = {
+      ...s.autoStop,
+      stopOnKeyMatch: true,
+      stopOnHighAcwrOrInjury: false,
+      stopOnTransferOrContract: false,
+      stopOnStoryEvent: false,
+      stopOnTransferWindow: false,
+      stopOnMonthEnd: false,
+    };
+    if (options?.freeAgent) {
+      s.player.isFreeAgent = true;
+      s.player.contract = {
+        ...s.player.contract,
+        weeklyWageGross: 0,
+        weeklyWageNet: 0,
+        imageRightsPercent: 0,
+        taxRate: 0,
+        trophyBonus: 0,
+      };
+      s.fixtures = [];
+      s.player.currentSeasonStats.clubId = '';
+      s.player.currentSeasonStats.clubName = '自由球员';
+      s.player.currentSeasonStats.appearances = 0;
+    }
+    s.week = 52;
+    for (const fx of s.fixtures) {
+      if (fx.week <= 52) fx.played = true;
+    }
+    s.pendingEvent = null;
+    s.activeLiveMatch = null;
+    s.pendingInternationalTournament = null;
+    s.world.internationalTournament = null;
+    const adv = advanceOneWeek(s);
+    if (adv.state.activeLiveMatch && adv.state.pendingInternationalTournament) {
+      return adv.state;
+    }
+  }
+  throw new Error(`Failed to find seed producing playable international live match for ${baseLabel}`);
+}
+
+describe('Codex Wave 8C — Remaining Mandatory Invariants (#36, #37, #38, #41, #42, #45, #46, #47, #54, #56, #58)', () => {
+  // 36. bosmanActivationCannotBeForged
+  it('36. bosmanActivationCannotBeForged: rejects premature season, altered terms, invalid target club, and enforces single activation', () => {
+    const s = makeFreshState('INV-36-BOSMAN-FORGE');
+    const origClubId = s.player.clubId;
+    const validTargetId = Object.keys(s.world.clubs).find((id) => id !== origClubId)!;
+    const originalTerms = {
+      ...s.player.contract,
+      clubId: validTargetId,
+      startSeason: s.season + 1,
+      endSeason: s.season + 3,
+      years: 3,
+      weeklyWageGross: 88_000,
+      weeklyWageNet: computeNetWage(88_000, 0.35),
+      signingBonus: 1_200_000,
+      trophyBonus: 400_000,
+    };
+    s.player.preSignedContract = { ...originalTerms };
+
+    // 1. Premature season rejected by activatePreSignedContract
+    const earlyRes = activatePreSignedContract(s, new SeededRNG('INV-36-EARLY'));
+    expect(earlyRes.activated).toBe(false);
+    expect(earlyRes.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract?.clubId).toBe(validTargetId);
+
+    // 2. Forged/altered terms via direct changeClubRegistration rejected even in target season
+    s.season = originalTerms.startSeason;
+    const forgedTerms = { ...originalTerms, weeklyWageGross: 999_999, signingBonus: 99_000_000 };
+    const forgedRes = changeClubRegistration(
+      s,
+      {
+        kind: 'bosman_join',
+        targetClubId: validTargetId,
+        agreedTerms: forgedTerms,
+        reason: 'bosman_activation',
+      },
+      new SeededRNG('INV-36-FORGED'),
+    );
+    expect(forgedRes.rejected).toBe(true);
+    expect(s.player.clubId).toBe(origClubId);
+    expect(s.player.preSignedContract?.weeklyWageGross).toBe(88_000);
+
+    // 3. Invalid target club rejected by both activatePreSignedContract & changeClubRegistration
+    const sBadClub = cloneGameState(s);
+    sBadClub.player.preSignedContract = { ...originalTerms, clubId: 'club_does_not_exist_999' };
+    const badClubRes = activatePreSignedContract(sBadClub, new SeededRNG('INV-36-BADCLUB'));
+    expect(badClubRes.activated).toBe(false);
+    expect(badClubRes.rejected).toBe(true);
+    expect(sBadClub.player.clubId).toBe(origClubId);
+    expect(sBadClub.player.preSignedContract?.clubId).toBe('club_does_not_exist_999');
+
+    const badDirect = changeClubRegistration(
+      makeFreshState('INV-36-BADDIRECT'),
+      {
+        kind: 'transfer',
+        targetClubId: 'club_does_not_exist_999',
+        agreedTerms: { ...originalTerms, clubId: 'club_does_not_exist_999' },
+      },
+      new SeededRNG('INV-36-BADDIRECT-RNG'),
+    );
+    expect(badDirect.rejected).toBe(true);
+
+    // 4. Legitimate rollover activates ONCE using locked original terms (no tampering!)
+    const okRes = activatePreSignedContract(s, new SeededRNG('INV-36-OK'));
+    expect(okRes.activated).toBe(true);
+    expect(okRes.rejected).toBeFalsy();
+    expect(okRes.movedToClubId).toBe(validTargetId);
+    expect(s.player.clubId).toBe(validTargetId);
+    expect(s.player.contract.weeklyWageGross).toBe(88_000);
+    expect(s.player.contract.trophyBonus).toBe(400_000);
+    expect(s.player.preSignedContract).toBeNull();
+
+    // 5. Repeat call strictly rejected (exactly once)
+    const repeatRes = activatePreSignedContract(s, new SeededRNG('INV-36-REPEAT'));
+    expect(repeatRes.activated).toBe(false);
+    expect(repeatRes.rejected).toBe(true);
+  });
+
+  // 37. freeAgencyHasNoLegacyBenefits
+  it('37. freeAgencyHasNoLegacyBenefits: drastically different prior imageRightsPercent & taxRate yield identical free-agent weekly commercial income', () => {
+    const buildFreeAgent = (seed: string, imageRights: number, taxRate: number): GameState => {
+      let s = makeFreshState(seed);
+      s.player.reputation = 78;
+      s.player.finance.socialFollowers = 250_000;
+      s.player.finance.lifestyleTier = 'comfortable';
+      s.player.finance.ratchetFloorWeeklyExpense = 10_000;
+      s.player.finance.privateStaff = { physioLevel: 0, fitnessCoachLevel: 0, prTeamLevel: 1 };
+      s.player.contract = {
+        ...s.player.contract,
+        endSeason: s.season,
+        years: 1,
+        extensionOption: 'none',
+        imageRightsPercent: imageRights,
+        taxRate,
+        weeklyWageGross: 120_000,
+        weeklyWageNet: computeNetWage(120_000, taxRate),
+        signingBonus: 1_500_000,
+        trophyBonus: 900_000,
+        goalBonus: 30_000,
+        appearanceFee: 15_000,
+      };
+      s.player.preSignedContract = null;
+      s = runOneSeasonFast(s);
+      s = acknowledgeSeasonSummary(s);
+      expect(s.player.isFreeAgent).toBe(true);
+      // Equalize dynamic state affected by random season performance to isolate legacy contract leakage
+      s.player.reputation = 78;
+      s.player.finance.socialFollowers = 250_000;
+      s.player.finance.lifestyleTier = 'comfortable';
+      s.player.finance.ratchetFloorWeeklyExpense = 10_000;
+      s.player.finance.privateStaff = { physioLevel: 0, fitnessCoachLevel: 0, prTeamLevel: 1 };
+      s.player.finance.balance = 500_000;
+      return s;
+    };
+
+    const sHigh = buildFreeAgent('INV-37-FA-A', 95, 0.05);
+    const sLow = buildFreeAgent('INV-37-FA-A', 5, 0.65);
+
+    expect(sHigh.player.contract.imageRightsPercent).toBe(0);
+    expect(sLow.player.contract.imageRightsPercent).toBe(0);
+    expect(sHigh.player.contract.taxRate).toBe(0);
+    expect(sLow.player.contract.taxRate).toBe(0);
+
+    const rHigh = updateWeeklyFinances(sHigh.player, 80, new SeededRNG('INV-37-FIN-RNG'));
+    const rLow = updateWeeklyFinances(sLow.player, 80, new SeededRNG('INV-37-FIN-RNG'));
+
+    expect(rHigh.netWage).toBe(0);
+    expect(rLow.netWage).toBe(0);
+    expect(rHigh.sponsorIncome).toBeGreaterThan(0);
+    expect(rHigh.sponsorIncome).toBe(rLow.sponsorIncome);
+    expect(rHigh.expense).toBe(rLow.expense);
+    expect(rHigh.netCashflow).toBe(rLow.netCashflow);
+    expect(sHigh.player.finance.balance).toBe(sLow.player.finance.balance);
+  });
+
+  // 38. trophyOwnershipAcrossTransfers
+  it('38. trophyOwnershipAcrossTransfers: winter exit old-club title + instant final win + immediate retirement keep exact club attribution', () => {
+    const s = makeFreshState('INV-38-TROPHY-OWNER');
+    const clubA = s.world.clubs[s.player.clubId];
+    const leagueA = s.world.leagues[clubA.leagueId];
+    const clubB = Object.values(s.world.clubs).find(
+      (c) => c.id !== clubA.id && c.leagueId !== clubA.leagueId,
+    )!;
+
+    // Play eligible autumn stint at Club A
+    const autumnApps = Math.max(10, leagueA.rules.medalMinAppearances);
+    s.player.currentSeasonStats = {
+      ...s.player.currentSeasonStats,
+      season: s.season,
+      clubId: clubA.id,
+      clubName: clubA.name,
+      leagueId: clubA.leagueId,
+      leagueName: leagueA.name,
+      appearances: autumnApps,
+      starts: autumnApps,
+      minutes: autumnApps * 80,
+      goals: 7,
+      assists: 4,
+      avgRating: 7.5,
+    };
+    s.player.competitionStats = {
+      [`${s.season}|${clubA.id}|${leagueA.id}`]: {
+        season: s.season,
+        clubId: clubA.id,
+        clubName: clubA.name,
+        competitionId: leagueA.id,
+        competitionType: 'league',
+        appearances: autumnApps,
+        starts: autumnApps,
+        minutes: autumnApps * 80,
+        goals: 7,
+        assists: 4,
+        cleanSheets: 0,
+        ratingSum: 7.5 * autumnApps,
+      },
+    };
+
+    // Winter transfer to Club B
+    s.week = 27;
+    const moveRes = changeClubRegistration(
+      s,
+      {
+        kind: 'transfer',
+        targetClubId: clubB.id,
+        agreedTerms: { ...s.player.contract, clubId: clubB.id, startSeason: s.season, endSeason: s.season + 3 },
+        transferFee: 25_000_000,
+      },
+      new SeededRNG('INV-38-WINTER-TX'),
+    );
+    expect(moveRes.rejected).toBeFalsy();
+    expect(s.player.clubId).toBe(clubB.id);
+
+    // Club B wins UCL Final instantly
+    const uclComp = s.world.continental.ucl;
+    const oppId = Object.keys(s.world.clubs).find((id) => id !== clubA.id && id !== clubB.id)!;
+    const oppClub = s.world.clubs[oppId];
+    const finalFxId = `fx_inv38_ucl_final_${s.season}`;
+    if (uclComp.fixtures) {
+      for (const f of uclComp.fixtures) f.played = true;
+      uclComp.fixtures.push({
+        id: finalFxId,
+        competitionId: 'ucl',
+        stage: 'final',
+        roundName: '决赛',
+        matchday: 1,
+        week: s.week,
+        homeClubId: clubB.id,
+        awayClubId: oppClub.id,
+        played: false,
+      });
+    }
+    uclComp.championClubId = null;
+    s.fixtures.push({
+      id: finalFxId,
+      season: s.season,
+      week: s.week,
+      competitionType: 'ucl',
+      competitionId: 'ucl',
+      competitionName: uclComp.name,
+      roundName: '决赛',
+      homeClubId: clubB.id,
+      awayClubId: oppClub.id,
+      opponentName: oppClub.name,
+      isHome: true,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 5,
+      played: false,
+    });
+    s.player.competitionStats[`${s.season}|${clubB.id}|ucl`] = {
+      season: s.season,
+      clubId: clubB.id,
+      clubName: clubB.name,
+      competitionId: 'ucl',
+      competitionType: 'ucl',
+      appearances: 3,
+      starts: 3,
+      minutes: 270,
+      goals: 2,
+      assists: 1,
+      cleanSheets: 0,
+      ratingSum: 24,
+    };
+    const finalSettle = settleFixture(s, finalFxId, makeDummyResult(2, 0, 90, true), new SeededRNG('INV-38-UCL'));
+    expect(finalSettle.settled).toBe(true);
+
+    // Former Club A wins its league title (player is eligible from autumn stint!)
+    const clubAElig = getTrophyEligibility(s.player, clubA.id, leagueA.id, 'league', leagueA, s.season);
+    expect(clubAElig.eligible).toBe(true);
+    const leagueTrophyName = `${leagueA.shortName}冠军`;
+    const addedOld = grantPlayerTrophyOnce(s, {
+      id: `tr_lg_${leagueA.id}_${s.season}`,
+      season: s.season,
+      name: `${s.season}/${String(s.season + 1).slice(-2)} ${leagueTrophyName}`,
+      competitionType: 'league',
+      clubName: clubA.name,
+      tier: 'major',
+    });
+    expect(addedOld).toBe(true);
+
+    // Retire IMMEDIATELY after final win!
+    const ret = retirePlayerCareer(s, '欧冠登顶后急流勇退');
+    const rs = ret.state;
+
+    // 1. Trophy cabinet has exact club ownership
+    const trOld = rs.trophies.filter((t) => t.competitionType === 'league' && t.clubName === clubA.name);
+    const trNew = rs.trophies.filter((t) => t.competitionType === 'ucl' && t.clubName === clubB.name);
+    expect(trOld).toHaveLength(1);
+    expect(trNew).toHaveLength(1);
+
+    // 2. seasonHistory attributes Club A's trophy to Club A and Club B's trophy to Club B (no cross-contamination!)
+    const histA = rs.seasonHistory.find((h) => h.season === s.season && h.clubId === clubA.id);
+    const histB = rs.seasonHistory.find((h) => h.season === s.season && h.clubId === clubB.id);
+    expect(histA).toBeDefined();
+    expect(histB).toBeDefined();
+    expect(histA!.trophies.some((n) => n.includes(leagueTrophyName))).toBe(true);
+    expect(histA!.trophies.some((n) => n.includes(uclComp.name))).toBe(false);
+    expect(histB!.trophies.some((n) => n.includes(uclComp.name))).toBe(true);
+    expect(histB!.trophies.some((n) => n.includes(leagueTrophyName))).toBe(false);
+
+    // 3. Biography is clean and lists career honors
+    expect(rs.player.retirementBiography).toBeTruthy();
+    expect(rs.player.retirementBiography).not.toContain('undefined');
+    expect(rs.player.retirementBiography).not.toContain('NaN');
+  });
+
+  // 41. nationalLiveMatchIsolation
+  it('41. nationalLiveMatchIsolation: NT goals/assists/red card/ET/penalties never pollute club standings, promises, bonuses, or club discipline buckets', () => {
+    const s = findIntlSeedWithLiveLaunch('INV-41-ISO');
+    const live = s.activeLiveMatch!;
+    const fx = live.fixture;
+
+    // Snapshot club state BEFORE international match settlement
+    const standingsBefore = JSON.stringify(s.world.standings);
+    const promiseBefore = structuredClone(s.player.lockerRoom.promiseTracker);
+    const balanceBefore = s.player.finance.balance;
+    const earningsBefore = s.player.finance.careerEarningsNet;
+    const paidBonusesBefore = [...(s.player.paidTrophyBonusIds ?? [])];
+    const clubAppsBefore = s.player.currentSeasonStats.appearances;
+    const clubGoalsBefore = s.player.currentSeasonStats.goals;
+    const discBefore = structuredClone(s.player.discipline ?? createInitialDisciplineState());
+    const ntCapsBefore = s.player.nationalTeamCaps;
+    const ntGoalsBefore = s.player.nationalTeamGoals;
+    const ntAssistsBefore = s.player.nationalTeamAssists;
+
+    // Set rich club contract perks to ensure none leak into NT match
+    s.player.contract.goalBonus = 50_000;
+    s.player.contract.appearanceFee = 30_000;
+    s.player.contract.trophyBonus = 2_000_000;
+
+    const intlResult: MatchResult = {
+      homeGoals: 1,
+      awayGoals: 1,
+      extraTime: true,
+      penaltyShootout: { homePen: 5, awayPen: 4 },
+      winnerTeamId: fx.homeClubId,
+      manOfTheMatch: true,
+      summaryLine: '国家队加时点球大战惊险晋级',
+      playerStats: {
+        minutes: 120,
+        started: true,
+        rating: 8.8,
+        goals: 1,
+        assists: 1,
+        xg: 0.7,
+        xa: 0.5,
+        keyPasses: 3,
+        dribbles: 4,
+        tackles: 2,
+        saves: 0,
+        yellowCards: 1,
+        redCard: true,
+        fatigueCost: 22,
+        playedWithInjection: false,
+      },
+    };
+
+    const settled = settleFixture(s, fx.id, intlResult, new SeededRNG('INV-41-SETTLE'), {
+      fixtureOverride: fx,
+      decision: 'normal',
+    });
+    expect(settled.settled).toBe(true);
+
+    // ZERO club pollution!
+    expect(JSON.stringify(s.world.standings)).toBe(standingsBefore);
+    expect(s.player.lockerRoom.promiseTracker).toEqual(promiseBefore);
+    expect(s.player.finance.balance).toBe(balanceBefore);
+    expect(s.player.finance.careerEarningsNet).toBe(earningsBefore);
+    expect(s.player.paidTrophyBonusIds ?? []).toEqual(paidBonusesBefore);
+    expect(s.player.currentSeasonStats.appearances).toBe(clubAppsBefore);
+    expect(s.player.currentSeasonStats.goals).toBe(clubGoalsBefore);
+
+    // Club yellow/suspension buckets UNTOUCHED; NT bucket UPDATED!
+    expect(s.player.discipline!.yellowsByBucket.league).toBe(discBefore.yellowsByBucket.league);
+    expect(s.player.discipline!.yellowsByBucket.domestic_cup).toBe(discBefore.yellowsByBucket.domestic_cup);
+    expect(s.player.discipline!.yellowsByBucket.continental).toBe(discBefore.yellowsByBucket.continental);
+    expect(s.player.discipline!.suspensionsByBucket.league).toBe(discBefore.suspensionsByBucket.league);
+    expect(s.player.discipline!.suspensionsByBucket.domestic_cup).toBe(discBefore.suspensionsByBucket.domestic_cup);
+    expect(s.player.discipline!.suspensionsByBucket.continental).toBe(discBefore.suspensionsByBucket.continental);
+    expect(s.player.discipline!.suspensionsByBucket.international).toBeGreaterThanOrEqual(1);
+    expect(s.player.discipline!.totalRedCards).toBe(discBefore.totalRedCards + 1);
+
+    // Real NT stats updated cleanly
+    expect(s.player.nationalTeamCaps).toBe(ntCapsBefore + 1);
+    expect(s.player.nationalTeamGoals).toBe(ntGoalsBefore + 1);
+    expect(s.player.nationalTeamAssists).toBe(ntAssistsBefore + 1);
+  });
+
+  // 42. internationalEligibilityAndMinutes
+  it('42. internationalEligibilityAndMinutes: uncalled, injured, and suspended players never gain fake international caps or events', () => {
+    // Case A: Injured player is NOT called up
+    const sInj = makeFreshState('INV-42-INJ', { startYear: 2025 });
+    sInj.player.nationality = 'ESP';
+    sInj.player.ovr = 92;
+    sInj.player.medical.activeInjury = {
+      id: 'inj_nt_block',
+      bodyPart: 'ankle',
+      name: '脚踝扭伤',
+      severity: 'moderate',
+      weeksRemaining: 5,
+      totalWeeks: 6,
+      canPlayWithInjection: false,
+      injectionRiskMultiplier: 2,
+      sustainedWeek: 50,
+      sustainedSeason: sInj.season,
+    };
+    expect(isPlayerCalledUpForNationalTeam(sInj.player)).toBe(false);
+    const injTour = createInternationalTournament({
+      year: 2026,
+      season: sInj.season,
+      player: sInj.player,
+      rng: new SeededRNG('INV-42-INJ-TOUR'),
+    })!;
+    expect(injTour.calledUp).toBe(false);
+    expect(buildInternationalFixtureForPlayer(injTour, sInj.season, 'ESP')).toBeNull();
+    // Even passing a bogus played result into settleInternationalPlayerMatch must NOT grant caps/goals!
+    const matchObj = injTour.matches![0];
+    settleInternationalPlayerMatch(
+      injTour,
+      matchObj.id,
+      makeDummyResult(2, 1, 90, true),
+      new SeededRNG('INV-42-BOGUS'),
+      'ESP',
+    );
+    expect(injTour.playerMatches).toBe(0);
+    expect(injTour.playerGoals).toBe(0);
+    expect(injTour.playerAssists).toBe(0);
+
+    // Case B: Suspended player skips live match, consumes ban, gets 0 NT caps & 0 goals
+    const sSusp = findIntlSeedWithLiveLaunch('INV-42-SUSP');
+    const qfMatchId = sSusp.activeLiveMatch!.fixture.id;
+    sSusp.activeLiveMatch = null;
+    sSusp.pendingInternationalTournament!.activeFixtureId = qfMatchId;
+    sSusp.player.discipline = createInitialDisciplineState();
+    sSusp.player.discipline.suspensionsByBucket.international = 1;
+    const capsBefore = sSusp.player.nationalTeamCaps;
+    const goalsBefore = sSusp.player.nationalTeamGoals;
+    const adv = advanceOneWeek(sSusp);
+    // Suspension MUST be consumed on the QF knockout match!
+    expect(adv.state.player.discipline!.suspensionsByBucket.international).toBe(0);
+    expect(adv.state.player.nationalTeamCaps).toBe(capsBefore);
+    expect(adv.state.player.nationalTeamGoals).toBe(goalsBefore);
+    if (adv.state.activeLiveMatch) {
+      // Advanced past QF due to team win without player -> next match is SF (or later), NEVER the same QF
+      expect(adv.state.activeLiveMatch.fixture.id).not.toBe(qfMatchId);
+    }
+  });
+
+  // 45. internationalSaveResumeDeterminism
+  it('45. internationalSaveResumeDeterminism: JSON save/load mid-NT knockout match yields identical scores, winner & champion', () => {
+    const startState = findIntlSeedWithLiveLaunch('INV-45-DET');
+    if (startState.activeLiveMatch!.pendingPreMatchDilemma) {
+      startState.activeLiveMatch = handlePreMatchMedicalDecision(startState, 'bench').state.activeLiveMatch;
+    }
+    const tickState = advanceLiveMatchTick(startState);
+
+    const runToEnd = (initial: GameState, withMidRoundSave: boolean): GameState => {
+      let cur = withMidRoundSave ? (JSON.parse(JSON.stringify(initial)) as GameState) : cloneGameState(initial);
+      let guard = 0;
+      while (!cur.pendingSeasonSummary && guard < 12) {
+        guard += 1;
+        if (cur.activeLiveMatch) {
+          if (cur.activeLiveMatch.pendingPreMatchDilemma) {
+            cur = handlePreMatchMedicalDecision(cur, 'bench').state;
+          }
+          if (cur.activeLiveMatch?.pendingMoment) {
+            cur = chooseLiveMatchDecision(cur, cur.activeLiveMatch.pendingMoment.choices[0].id).state;
+          } else {
+            cur = skipRestOfLiveMatch(cur).state;
+          }
+          if (cur.activeLiveMatch?.finished) {
+            if (withMidRoundSave) {
+              cur = JSON.parse(JSON.stringify(cur)) as GameState;
+            }
+            cur = finalizeCompletedLiveMatch(cur).state;
+          }
+          continue;
+        }
+        cur = advanceOneWeek(cur).state;
+      }
+      return cur;
+    };
+
+    const branchDirect = runToEnd(tickState, false);
+    const branchReloaded = runToEnd(tickState, true);
+
+    expect(branchDirect.pendingSeasonSummary).not.toBeNull();
+    expect(branchReloaded.pendingSeasonSummary).not.toBeNull();
+
+    const tA = branchDirect.world.internationalTournament!;
+    const tB = branchReloaded.world.internationalTournament!;
+    expect(tA.completed).toBe(true);
+    expect(tB.completed).toBe(true);
+    expect(tB.championCountryCode).toBe(tA.championCountryCode);
+    expect(tB.playerMatches).toBe(tA.playerMatches);
+    expect(tB.playerGoals).toBe(tA.playerGoals);
+    expect(tB.playerAssists).toBe(tA.playerAssists);
+    expect(tB.stageReached).toBe(tA.stageReached);
+    expect(
+      (tB.matches ?? []).map((m) => [m.id, m.homeScore, m.awayScore, m.winnerCountryCode]),
+    ).toEqual(
+      (tA.matches ?? []).map((m) => [m.id, m.homeScore, m.awayScore, m.winnerCountryCode]),
+    );
+  });
+
+  // 46. internationalSeasonBoundary
+  it('46. internationalSeasonBoundary: no pendingSeasonSummary before NT completion; wages/aging/contract roll over exactly once', () => {
+    let cur = findIntlSeedWithLiveLaunch('INV-46-BOUNDARY');
+    const ageBefore = cur.player.age;
+    const endSeasonBefore = cur.player.contract.endSeason;
+    const balanceBefore = cur.player.finance.balance;
+    const weekBefore = cur.week;
+
+    // While NT live match is active, season summary MUST be null & repeat advanceOneWeek MUST NOT age/pay/rollover!
+    expect(cur.pendingSeasonSummary).toBeNull();
+    expect(cur.pendingInternationalTournament?.completed).toBe(false);
+    const repeatAdv = advanceOneWeek(cur);
+    expect(repeatAdv.state.pendingSeasonSummary).toBeNull();
+    expect(repeatAdv.state.week).toBe(weekBefore);
+    expect(repeatAdv.state.player.age).toBe(ageBefore);
+    expect(repeatAdv.state.player.finance.history.filter((h) => h.season === cur.season)).toHaveLength(0);
+    expect(repeatAdv.state.player.finance.balance).toBe(balanceBefore);
+    expect(repeatAdv.state.player.contract.endSeason).toBe(endSeasonBefore);
+
+    // Finish tournament completely across all remaining rounds (QF -> SF -> Final)
+    let rounds = 0;
+    while (!cur.pendingSeasonSummary && rounds < 10) {
+      rounds += 1;
+      if (cur.activeLiveMatch) {
+        expect(cur.pendingSeasonSummary).toBeNull();
+        if (cur.activeLiveMatch.pendingPreMatchDilemma) {
+          cur = handlePreMatchMedicalDecision(cur, 'bench').state;
+        }
+        cur = skipRestOfLiveMatch(cur).state;
+        cur = finalizeCompletedLiveMatch(cur).state;
+      } else {
+        cur = advanceOneWeek(cur).state;
+      }
+    }
+
+    expect(cur.pendingSeasonSummary).not.toBeNull();
+    expect(cur.pendingInternationalTournament).toBeNull();
+    expect(cur.world.internationalTournament?.completed).toBe(true);
+    // Aging happened EXACTLY once during endSeasonAndBuildSummary (+1)
+    expect(cur.player.age).toBe(ageBefore + 1);
+    // Finance snapshot recorded EXACTLY once for this season
+    expect(cur.player.finance.history.filter((h) => h.season === cur.season)).toHaveLength(1);
+    // Balance did NOT receive duplicate weekly wages during NT rounds
+    expect(cur.player.finance.balance).toBe(balanceBefore);
+    expect(cur.player.contract.endSeason).toBe(endSeasonBefore);
+  });
+
+  // 47. internationalFreeAgentAndInjury
+  it('47. internationalFreeAgentAndInjury: free agent plays real NT tournament with no fabricated club stats and carries NT injury into next season', () => {
+    let cur = findIntlSeedWithLiveLaunch('INV-47-FA-NT', { freeAgent: true });
+    expect(cur.player.isFreeAgent).toBe(true);
+    expect(cur.pendingInternationalTournament?.calledUp).toBe(true);
+    const fx = cur.activeLiveMatch!.fixture;
+
+    // Settle a tough NT match that results in a guaranteed injury carry-over
+    const injResult: MatchResult = {
+      homeGoals: 1,
+      awayGoals: 2,
+      manOfTheMatch: false,
+      summaryLine: '自由身国脚鏖战负伤',
+      playerStats: {
+        minutes: 90,
+        started: true,
+        rating: 6.8,
+        goals: 1,
+        assists: 0,
+        xg: 0.5,
+        xa: 0.1,
+        keyPasses: 1,
+        dribbles: 2,
+        tackles: 1,
+        saves: 0,
+        yellowCards: 0,
+        redCard: false,
+        fatigueCost: 20,
+        playedWithInjection: true,
+      },
+    };
+    cur.activeLiveMatch = null;
+    const settled = settleFixture(cur, fx.id, injResult, new SeededRNG('INV-47-INJ-RNG'), {
+      fixtureOverride: fx,
+      decision: 'inject',
+      baseRiskProb: 0.99,
+      injuryExposureAccumulated: 0.8,
+    });
+    expect(settled.settled).toBe(true);
+    expect(cur.player.medical.activeInjury).not.toBeNull();
+    const injName = cur.player.medical.activeInjury!.name;
+
+    // Zero fabricated club data!
+    expect(cur.player.isFreeAgent).toBe(true);
+    expect(cur.player.currentSeasonStats.appearances).toBe(0);
+    expect(cur.player.currentSeasonStats.clubId).toBe('');
+    expect(cur.fixtures).toHaveLength(0);
+    expect(cur.player.nationalTeamCaps).toBeGreaterThanOrEqual(1);
+
+    // Finish tournament & roll over to next season -> NT injury MUST persist!
+    if (cur.pendingInternationalTournament && !cur.pendingInternationalTournament.completed) {
+      finishInternationalTournamentFast(
+        cur.pendingInternationalTournament,
+        cur.player,
+        new SeededRNG('INV-47-FIN-TOUR'),
+      );
+    }
+    const endAdv = advanceOneWeek(cur);
+    expect(endAdv.state.pendingSeasonSummary).not.toBeNull();
+    expect(endAdv.state.player.medical.activeInjury?.name).toBe(injName);
+    const nextSeasonState = acknowledgeSeasonSummary(endAdv.state);
+    expect(nextSeasonState.season).toBe(cur.season + 1);
+    expect(nextSeasonState.player.medical.activeInjury?.name).toBe(injName);
+    expect(nextSeasonState.player.medical.activeInjury!.weeksRemaining).toBeGreaterThanOrEqual(1);
+  });
+
+  // 54. medicalRiskMonteCarlo
+  it('54. medicalRiskMonteCarlo: 10,000 trials per decision prove rest===0%, bench < inject significantly', () => {
+    const TRIALS = 10_000;
+    const baseTemplate = makeFreshState('INV-54-MED-MC');
+    baseTemplate.player.age = 27;
+    baseTemplate.player.hidden.injuryProneness = 12;
+    baseTemplate.player.medical.condition = 68;
+    baseTemplate.player.medical.acwr = 1.42;
+    baseTemplate.player.medical.activeInjury = {
+      id: 'inj_mc_54',
+      bodyPart: 'hamstring',
+      name: '腿筋拉伤',
+      severity: 'minor',
+      weeksRemaining: 2,
+      totalWeeks: 3,
+      canPlayWithInjection: true,
+      injectionRiskMultiplier: 2.2,
+      sustainedWeek: 20,
+      sustainedSeason: baseTemplate.season,
+    };
+    baseTemplate.player.finance.privateStaff.physioLevel = 1;
+
+    const runTrials = (decision: 'rest' | 'bench' | 'inject', minutesPlayed: number) => {
+      let aggravated = 0;
+      let totalChronicAdded = 0;
+      let probSample = 0;
+      for (let i = 0; i < TRIALS; i++) {
+        // Clone only minimal mutable player medical slice for blazing speed (~0.2s for 30,000 runs)
+        const p = structuredClone(baseTemplate.player);
+        const res = evaluatePostMatchMedicalReview(
+          p,
+          {
+            decision,
+            targetBodyPart: 'hamstring',
+            playedWithInjection: decision === 'inject',
+            minutesPlayed,
+            injuryExposureAccumulated: decision === 'rest' ? 0 : 0.12,
+          },
+          new SeededRNG(`MED54-${decision}-${i}`),
+          baseTemplate.season,
+          22,
+        );
+        if (i === 0) probSample = res.reviewRiskProb;
+        if (res.aggravatedInjury) aggravated += 1;
+        totalChronicAdded += res.chronicRiskAdded;
+      }
+      return {
+        aggravated,
+        rate: aggravated / TRIALS,
+        avgChronic: totalChronicAdded / TRIALS,
+        probSample,
+      };
+    };
+
+    const restStats = runTrials('rest', 0);
+    const benchStats = runTrials('bench', 25);
+    const injectStats = runTrials('inject', 85);
+
+    console.log('[#54 Medical Risk Monte Carlo (10,000 trials each)]', {
+      rest: `${(restStats.rate * 100).toFixed(2)}% (prob=${restStats.probSample}, avgChronic=${restStats.avgChronic.toFixed(4)})`,
+      bench: `${(benchStats.rate * 100).toFixed(2)}% (prob=${benchStats.probSample}, avgChronic=${benchStats.avgChronic.toFixed(4)})`,
+      inject: `${(injectStats.rate * 100).toFixed(2)}% (prob=${injectStats.probSample}, avgChronic=${injectStats.avgChronic.toFixed(4)})`,
+    });
+
+    expect(restStats.aggravated).toBe(0);
+    expect(restStats.avgChronic).toBe(0);
+    expect(benchStats.aggravated).toBeGreaterThan(0);
+    expect(injectStats.rate).toBeGreaterThan(benchStats.rate);
+    expect(benchStats.rate).toBeLessThan(injectStats.rate * 0.7);
+    expect(injectStats.avgChronic).toBeGreaterThan(benchStats.avgChronic);
+  });
+
+  // 56. trophyBonusExactlyOnce
+  it('56. trophyBonusExactlyOnce: club bonus pays once across instant win/season-end/reload; winter exit & NT titles pay 0', () => {
+    const s = makeFreshState('INV-56-BONUS');
+    const club = s.world.clubs[s.player.clubId];
+    const otherClub = Object.values(s.world.clubs).find((c) => c.id !== club.id)!;
+    const grossBonus = 1_000_000;
+    const taxRate = 0.4;
+    const expectedNet = Math.round(grossBonus * (1 - taxRate));
+
+    s.player.contract.trophyBonus = grossBonus;
+    s.player.contract.taxRate = taxRate;
+    const startBal = s.player.finance.balance;
+    const startNet = s.player.finance.careerEarningsNet;
+
+    // 1. First payout for UCL succeeds with exact net-of-tax amount
+    const p1 = settleTrophyBonusOnce(s, {
+      trophyId: 'tr_cont_ucl_2025',
+      clubId: club.id,
+      competitionType: 'ucl',
+      trophyName: '欧洲冠军联赛',
+    });
+    expect(p1).toEqual({ paid: true, gross: grossBonus, net: expectedNet });
+    expect(s.player.finance.balance).toBe(startBal + expectedNet);
+    expect(s.player.finance.careerEarningsNet).toBe(startNet + expectedNet);
+
+    // 2. Duplicate call does NOT pay again
+    const p2 = settleTrophyBonusOnce(s, {
+      trophyId: 'tr_cont_ucl_2025',
+      clubId: club.id,
+      competitionType: 'ucl',
+      trophyName: '欧洲冠军联赛',
+    });
+    expect(p2).toEqual({ paid: false, gross: 0, net: 0 });
+    expect(s.player.finance.balance).toBe(startBal + expectedNet);
+
+    // 3. After JSON save/load round-trip, still rejected!
+    const reloaded = JSON.parse(JSON.stringify(s)) as GameState;
+    const pReload = settleTrophyBonusOnce(reloaded, {
+      trophyId: 'tr_cont_ucl_2025',
+      clubId: club.id,
+      competitionType: 'ucl',
+      trophyName: '欧洲冠军联赛',
+    });
+    expect(pReload).toEqual({ paid: false, gross: 0, net: 0 });
+    expect(reloaded.player.finance.balance).toBe(startBal + expectedNet);
+
+    // 4. National team titles NEVER trigger club trophy bonus!
+    const pWC = settleTrophyBonusOnce(reloaded, {
+      trophyId: 'tr_nt_world_cup_2025',
+      clubId: club.id,
+      competitionType: 'world_cup',
+      trophyName: '2026 国际足联世界杯',
+    });
+    const pEuro = settleTrophyBonusOnce(reloaded, {
+      trophyId: 'tr_nt_continental_cup_2025',
+      clubId: club.id,
+      competitionType: 'continental_cup',
+      trophyName: '2026 欧洲杯',
+    });
+    expect(pWC).toEqual({ paid: false, gross: 0, net: 0 });
+    expect(pEuro).toEqual({ paid: false, gross: 0, net: 0 });
+    expect(reloaded.player.finance.balance).toBe(startBal + expectedNet);
+
+    // 5. After leaving old club (winter transfer), old club trophy bonus is NOT paid
+    reloaded.player.contract.clubId = otherClub.id;
+    reloaded.player.clubId = otherClub.id;
+    reloaded.player.parentContract = null;
+    const pOldClub = settleTrophyBonusOnce(reloaded, {
+      trophyId: 'tr_lg_old_2025',
+      clubId: club.id,
+      competitionType: 'league',
+      trophyName: '旧主联赛冠军',
+    });
+    expect(pOldClub).toEqual({ paid: false, gross: 0, net: 0 });
+    expect(reloaded.player.finance.balance).toBe(startBal + expectedNet);
+
+    // 6. Instant UCL final via settleFixture -> season end summary pays bonus EXACTLY once
+    const sLive = makeFreshState('INV-56-FULL-FINAL');
+    const cLive = sLive.world.clubs[sLive.player.clubId];
+    const oppLive = Object.values(sLive.world.clubs).find((c) => c.id !== cLive.id)!;
+    sLive.player.contract.trophyBonus = 800_000;
+    sLive.player.contract.taxRate = 0.25;
+    const expectedLiveNet = 600_000;
+    const finalFxId = `fx_inv56_ucl_${sLive.season}`;
+    const uclComp = sLive.world.continental.ucl;
+    if (uclComp.fixtures) {
+      for (const f of uclComp.fixtures) f.played = true;
+      uclComp.fixtures.push({
+        id: finalFxId,
+        competitionId: 'ucl',
+        stage: 'final',
+        roundName: '决赛',
+        matchday: 1,
+        week: sLive.week,
+        homeClubId: cLive.id,
+        awayClubId: oppLive.id,
+        played: false,
+      });
+    }
+    uclComp.championClubId = null;
+    sLive.fixtures.push({
+      id: finalFxId,
+      season: sLive.season,
+      week: sLive.week,
+      competitionType: 'ucl',
+      competitionId: 'ucl',
+      competitionName: uclComp.name,
+      roundName: '决赛',
+      homeClubId: cLive.id,
+      awayClubId: oppLive.id,
+      opponentName: oppLive.name,
+      isHome: true,
+      isDerby: false,
+      isKeyMatch: true,
+      importance: 5,
+      played: false,
+    });
+    sLive.player.competitionStats = {
+      [`${sLive.season}|${cLive.id}|ucl`]: {
+        season: sLive.season,
+        clubId: cLive.id,
+        clubName: cLive.name,
+        competitionId: 'ucl',
+        competitionType: 'ucl',
+        appearances: 5,
+        starts: 5,
+        minutes: 450,
+        goals: 3,
+        assists: 1,
+        cleanSheets: 0,
+        ratingSum: 39,
+      },
+    };
+    const balPre = sLive.player.finance.balance;
+    sLive.player.contract.appearanceFee = 0;
+    sLive.player.contract.goalBonus = 0;
+    settleFixture(sLive, finalFxId, makeDummyResult(3, 0, 90, true), new SeededRNG('INV-56-FINAL'));
+    expect(sLive.player.finance.balance).toBe(balPre + expectedLiveNet);
+    expect(sLive.player.paidTrophyBonusIds).toEqual([`tr_cont_ucl_${sLive.season}`]);
+    const endS = runOneSeasonFast(sLive);
+    expect(endS.player.paidTrophyBonusIds!.filter((id) => id === `tr_cont_ucl_${sLive.season}`)).toHaveLength(1);
+  });
+
+  // 58. legacyTierContributionBalance
+  it('58. legacyTierContributionBalance: single bench UCL win stays low tier while sustained core stars reach top tiers', () => {
+    // 1. Bench passenger who makes 1 UCL sub app and wins UCL
+    const sBench = makeFreshState('INV-58-BENCH');
+    const cBench = sBench.world.clubs[sBench.player.clubId];
+    sBench.player.ovr = 71;
+    sBench.player.age = 24;
+    sBench.player.nationalTeamCaps = 0;
+    sBench.player.nationalTeamGoals = 0;
+    sBench.player.nationalTeamAssists = 0;
+    sBench.seasonHistory = [
+      {
+        ...sBench.player.currentSeasonStats,
+        season: sBench.season,
+        clubId: cBench.id,
+        clubName: cBench.name,
+        appearances: 3,
+        starts: 0,
+        minutes: 45,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        avgRating: 6.4,
+        endOvr: 71,
+        trophies: ['欧洲冠军联赛'],
+      },
+    ];
+    sBench.player.competitionStats = {
+      [`${sBench.season}|${cBench.id}|ucl`]: {
+        season: sBench.season,
+        clubId: cBench.id,
+        clubName: cBench.name,
+        competitionId: 'ucl',
+        competitionType: 'ucl',
+        appearances: 1,
+        starts: 0,
+        minutes: 12,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        ratingSum: 6.3,
+      },
+    };
+    sBench.trophies = [
+      {
+        id: 'tr_bench_ucl',
+        season: sBench.season,
+        name: '2025/26 欧洲冠军联赛',
+        competitionType: 'ucl',
+        clubName: cBench.name,
+        tier: 'legendary',
+      },
+    ];
+    const hofBench = buildHallOfFameEntry(sBench);
+    expect(hofBench.legacyTier).not.toBe('一代宗师');
+    expect(hofBench.legacyTier).not.toBe('足坛传奇');
+    expect(hofBench.legacyTier).toBe('职业旅人');
+
+    // 2. Solid league regular (no UCL, no Ballon d'Or)
+    const sReg = makeFreshState('INV-58-REG');
+    const cReg = sReg.world.clubs[sReg.player.clubId];
+    sReg.player.ovr = 79;
+    sReg.player.age = 33;
+    sReg.player.nationalTeamCaps = 15;
+    sReg.player.nationalTeamGoals = 3;
+    sReg.player.nationalTeamAssists = 4;
+    sReg.seasonHistory = Array.from({ length: 10 }, (_, idx) => ({
+      ...sReg.player.currentSeasonStats,
+      season: 2016 + idx,
+      clubId: cReg.id,
+      clubName: cReg.name,
+      appearances: 32,
+      starts: 28,
+      minutes: 2500,
+      goals: 7,
+      assists: 6,
+      cleanSheets: 0,
+      avgRating: 7.25,
+      endOvr: idx === 5 ? 81 : 78,
+      trophies: [],
+    }));
+    sReg.trophies = [];
+    const hofReg = buildHallOfFameEntry(sReg);
+    expect(['联赛名将', '顶级名宿']).toContain(hofReg.legacyTier);
+    expect(hofReg.legacyScore).toBeGreaterThan(hofBench.legacyScore);
+
+    // 3. Sustained elite core star with UCLs & Ballon d'Or
+    const sLegend = makeFreshState('INV-58-STAR');
+    const cLegend = sLegend.world.clubs[sLegend.player.clubId];
+    sLegend.player.ovr = 89;
+    sLegend.player.age = 35;
+    sLegend.player.nationalTeamCaps = 95;
+    sLegend.player.nationalTeamGoals = 48;
+    sLegend.player.nationalTeamAssists = 25;
+    sLegend.seasonHistory = Array.from({ length: 12 }, (_, idx) => ({
+      ...sLegend.player.currentSeasonStats,
+      season: 2014 + idx,
+      clubId: cLegend.id,
+      clubName: cLegend.name,
+      appearances: 42,
+      starts: 40,
+      minutes: 3600,
+      goals: 24,
+      assists: 11,
+      cleanSheets: 0,
+      avgRating: idx >= 2 && idx <= 8 ? 7.85 : 7.35,
+      endOvr: idx === 5 ? 92 : 87,
+      trophies: idx === 4 || idx === 7 ? ['欧洲冠军联赛'] : [],
+    }));
+    sLegend.player.competitionStats = {
+      [`2018|${cLegend.id}|ucl`]: {
+        season: 2018,
+        clubId: cLegend.id,
+        clubName: cLegend.name,
+        competitionId: 'ucl',
+        competitionType: 'ucl',
+        appearances: 11,
+        starts: 11,
+        minutes: 990,
+        goals: 9,
+        assists: 4,
+        cleanSheets: 0,
+        ratingSum: 88,
+      },
+      [`2021|${cLegend.id}|ucl`]: {
+        season: 2021,
+        clubId: cLegend.id,
+        clubName: cLegend.name,
+        competitionId: 'ucl',
+        competitionType: 'ucl',
+        appearances: 10,
+        starts: 10,
+        minutes: 900,
+        goals: 8,
+        assists: 3,
+        cleanSheets: 0,
+        ratingSum: 79,
+      },
+    };
+    sLegend.trophies = [
+      { id: 'tr_l_ucl1', season: 2018, name: '2018/19 欧洲冠军联赛', competitionType: 'ucl', clubName: cLegend.name, tier: 'legendary' },
+      { id: 'tr_l_ucl2', season: 2021, name: '2021/22 欧洲冠军联赛', competitionType: 'ucl', clubName: cLegend.name, tier: 'legendary' },
+      { id: 'tr_l_bd1', season: 2019, name: '2019 金球奖', competitionType: 'award', clubName: cLegend.name, tier: 'legendary' },
+    ];
+    const hofLegend = buildHallOfFameEntry(sLegend);
+    expect(['一代宗师', '足坛传奇']).toContain(hofLegend.legacyTier);
+    expect(hofLegend.legacyScore).toBeGreaterThan(hofReg.legacyScore);
   });
 });

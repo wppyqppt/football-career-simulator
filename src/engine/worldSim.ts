@@ -2897,11 +2897,28 @@ export function grantPlayerTrophyOnce(
     tier: trophy.tier,
   });
 
-  if (
-    trophy.season === state.player.currentSeasonStats.season &&
-    !state.player.currentSeasonStats.trophies.includes(trophy.name)
-  ) {
-    state.player.currentSeasonStats.trophies.push(trophy.name);
+  const isClubScopedTrophy =
+    trophy.competitionType !== 'world_cup' &&
+    trophy.competitionType !== 'continental_cup' &&
+    trophy.competitionType !== 'award';
+
+  if (trophy.season === state.player.currentSeasonStats.season) {
+    const matchesCurrentClub =
+      !isClubScopedTrophy ||
+      !state.player.currentSeasonStats.clubName ||
+      trophy.clubName === state.player.currentSeasonStats.clubName;
+    if (matchesCurrentClub) {
+      if (!state.player.currentSeasonStats.trophies.includes(trophy.name)) {
+        state.player.currentSeasonStats.trophies.push(trophy.name);
+      }
+    } else {
+      const priorHist = state.seasonHistory.find(
+        (h) => h.season === trophy.season && h.clubName === trophy.clubName,
+      );
+      if (priorHist && !priorHist.trophies.includes(trophy.name)) {
+        priorHist.trophies.push(trophy.name);
+      }
+    }
   }
   return true;
 }
