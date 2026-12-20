@@ -599,11 +599,14 @@ export interface ContinentalFixture {
   matchday: number;
   week: number;
   groupId?: string;
+  tieId?: string; // links 2-legged knockout fixtures
+  leg?: 1 | 2;
   homeClubId: string;
   awayClubId: string;
   played: boolean;
   homeScore?: number;
   awayScore?: number;
+  decidedByPenalties?: boolean;
   winnerClubId?: string;
 }
 
@@ -989,6 +992,8 @@ export interface SchedulerBudgetState {
   aTierStopsUsed: number;
   aTierBudgetMax: number;
   lastATierStopWeek: number;
+  keyMatchesPausedUsed?: number;
+  keyMatchesBudgetMax?: number;
   lastHighAcwrAlertWeek: number;
   lastContractAlertSeason: number;
 }
@@ -1027,6 +1032,7 @@ export interface PlayerState {
   imprints: CareerImprint[];
   medical: MedicalProfile;
   clubId: string;
+  lastClubId?: string; // preserves historical last club when player becomes Free Agent
   isFreeAgent?: boolean; // derived / synced when contract expired without club
   contract: ContractTerms;
   parentContract?: ContractTerms | null; // preserved parent club contract during active loan

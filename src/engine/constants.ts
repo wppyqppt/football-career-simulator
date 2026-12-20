@@ -194,3 +194,30 @@ export function isWinterWindow(week: number): boolean {
 export function isTransferWindowOpen(week: number): boolean {
   return isSummerWindow(week) || isWinterWindow(week);
 }
+
+/** Single canonical contract end-season formula shared across engine and UI */
+export function calculateContractEndSeason(startSeason: number, years: number): number {
+  const clampedYears = Math.max(1, Math.round(years));
+  return startSeason + clampedYears - 1;
+}
+
+/** Qualitative negotiation attitude label (fog-of-war safe, no raw patience number) */
+export function patienceToQualitativeLabel(patience: number): {
+  label: string;
+  tone: 'emerald' | 'sky' | 'amber' | 'crimson';
+} {
+  if (patience >= 72) return { label: '对方态度积极', tone: 'emerald' };
+  if (patience >= 45) return { label: '谈判进入拉锯', tone: 'sky' };
+  if (patience >= 22) return { label: '对方已显不耐', tone: 'amber' };
+  return { label: '最后通牒边缘', tone: 'crimson' };
+}
+
+/** Single authoritative current registered club ID (null when Free Agent) */
+export function getRegisteredClubId(player: { isFreeAgent?: boolean; clubId: string }): string | null {
+  if (player.isFreeAgent || !player.clubId) return null;
+  return player.clubId;
+}
+
+export function hasActiveClubRegistration(player: { isFreeAgent?: boolean; clubId: string }): boolean {
+  return getRegisteredClubId(player) !== null;
+}
