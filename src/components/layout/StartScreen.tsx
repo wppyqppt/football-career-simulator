@@ -2,8 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
-  Calendar,
-  Compass,
   Database,
   Download,
   FileJson,
@@ -11,7 +9,6 @@ import {
   Layers,
   Moon,
   Play,
-  Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -22,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { GameMode, HallOfFameEntry, SaveSlotSummary } from '../../engine/types';
+import type { ClubData, GameMode, HallOfFameEntry, SaveSlotSummary } from '../../engine/types';
 import {
   POSITION_META,
   formatSeasonLabel,
@@ -30,11 +27,14 @@ import {
 } from '../../engine/constants';
 import { ERA_SNAPSHOTS, getEraSnapshot } from '../../data/eraSnapshots';
 import { COUNTRIES_MAP } from '../../data/countries';
+import { ALL_CLUBS, ALL_LEAGUES } from '../../data/leagues';
 import { safeGet } from '../../engine/safeLookup';
 import { sanitizeDisplayInt, sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
 import { generateReadableSeed } from '../../engine/prng';
 import { validateCustomWorldPack, type WorldPackValidationResult } from '../../data/schema/worldSchema';
 import { useGameStore } from '../../store/useGameStore';
+import { ClubCrest } from '../common/ClubCrest';
+import { KitVisual } from '../common/KitVisual';
 
 const MODE_LABELS: Record<GameMode, { label: string; color: string }> = {
   modern: { label: '现代生涯', color: 'var(--accent-emerald)' },
@@ -43,8 +43,58 @@ const MODE_LABELS: Record<GameMode, { label: string; color: string }> = {
   seed: { label: '种子挑战', color: 'var(--accent-amber)' },
 };
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const FREE_AGENT_NAMES = new Set(['自由球员', '自由身', '无俱乐部']);
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
+
+const CLUB_BY_NAME_MAP: Map<string, ClubData> = (() => {
+  const map = new Map<string, ClubData>();
+  for (const club of ALL_CLUBS) {
+    if (club?.name && !map.has(club.name)) {
+      map.set(club.name, club);
+    }
+  }
+  return map;
+})();
+
+function resolveClubVisual(clubName: string): {
+  clubId: string;
+  primaryColor: string;
+  secondaryColor: string;
+  isFreeAgent: boolean;
+} {
+  const trimmed = clubName.trim();
+  if (!trimmed || FREE_AGENT_NAMES.has(trimmed)) {
+    return {
+      clubId: 'free_agent',
+      primaryColor: '#334155',
+      secondaryColor: '#94a3b8',
+      isFreeAgent: true,
+    };
+  }
+  const matched = CLUB_BY_NAME_MAP.get(trimmed);
+  if (matched) {
+    return {
+      clubId: matched.id,
+      primaryColor: safeHexColor(matched.primaryColor, '#112b5c'),
+      secondaryColor: safeHexColor(matched.secondaryColor, '#c8f948'),
+      isFreeAgent: false,
+    };
+  }
+  return {
+    clubId: trimmed,
+    primaryColor: '#112b5c',
+    secondaryColor: '#c8f948',
+    isFreeAgent: false,
+  };
+}
+
 function formatRelativeTime(ts: number): string {
-  const diff = Date.now() - ts;
+  const safeTs = typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now();
+  const diff = Date.now() - safeTs;
   const mins = Math.floor(diff / 60000);
   if (mins < 1) return '刚刚';
   if (mins < 60) return `${mins} 分钟前`;
@@ -52,7 +102,7 @@ function formatRelativeTime(ts: number): string {
   if (hrs < 24) return `${hrs} 小时前`;
   const days = Math.floor(hrs / 24);
   if (days < 30) return `${days} 天前`;
-  return new Date(ts).toLocaleDateString('zh-CN');
+  return new Date(safeTs).toLocaleDateString('zh-CN');
 }
 
 function getTierAccent(tier: HallOfFameEntry['legacyTier']): string {
@@ -132,6 +182,28 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
 
   const activeEra = useMemo(() => getEraSnapshot(selectedEraYear), [selectedEraYear]);
   const isLight = theme === 'light';
+
+  // Latest save spotlight data (prototype-safe sanitizers)
+  const latestSave = saveSlots.length > 0 ? saveSlots[0] : null;
+  const latestPlayerName = latestSave
+    ? sanitizeOptionalDisplayText(latestSave.playerName) ?? '无名球员'
+    : 'PITCHSIDE';
+  const latestClubName = latestSave
+    ? sanitizeOptionalDisplayText(latestSave.clubName) ?? '自由球员'
+    : '';
+  const latestPosition = latestSave
+    ? sanitizeOptionalDisplayText(latestSave.position) ?? 'ST'
+    : 'AM';
+  const latestOvr = latestSave ? sanitizeDisplayInt(latestSave.ovr, 60, 1, 99) : null;
+  const latestSeason = latestSave ? sanitizeDisplayInt(latestSave.season, 2025, 1950, 9999) : 2025;
+  const heroKitVisual = latestSave
+    ? resolveClubVisual(latestClubName)
+    : {
+        clubId: 'pitchside_debut_2025',
+        primaryColor: '#112b5c',
+        secondaryColor: '#c8f948',
+        isFreeAgent: false,
+      };
 
   const handleToggleTheme = () => {
     setTheme(isLight ? 'dark' : 'light');
@@ -267,11 +339,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
     const safeWeek = sanitizeDisplayInt(slot.week, 1, 1, 52);
     const safeSeed = sanitizeOptionalDisplayText(slot.seed) ?? '—';
     const isDeleting = confirmDeleteId === slot.saveId;
+    const clubVisual = resolveClubVisual(safeClubName);
 
     return (
       <div
         key={slot.saveId}
-        className="group rounded-xl border p-3.5 transition-all hover:border-[var(--border-strong)]"
+        className="group rounded-xl border p-3.5 sm:p-4 transition-colors hover:border-[var(--border-strong)]"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           borderColor: 'var(--border-subtle)',
@@ -281,60 +354,73 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
           <button
             type="button"
             onClick={() => void loadSave(slot.saveId)}
-            className="flex-1 min-w-0 text-left cursor-pointer"
+            className="flex items-start gap-3 flex-1 min-w-0 text-left cursor-pointer"
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-[15px] text-[var(--text-primary)] truncate">
-                {safePlayerName}
-              </span>
-              <span
-                className="px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums"
-                style={{
-                  color: 'var(--accent-emerald)',
-                  backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
-                }}
-              >
-                {safePosition} · {safePosName}
-              </span>
-              <span
-                className="px-1.5 py-0.5 rounded text-[10px] font-medium"
-                style={{
-                  color: modeMeta.color,
-                  backgroundColor: `color-mix(in srgb, ${modeMeta.color} 12%, transparent)`,
-                }}
-              >
-                {modeMeta.label}
-              </span>
-              {slot.retired && (
+            <ClubCrest
+              clubId={clubVisual.clubId}
+              clubName={safeClubName}
+              primaryColor={clubVisual.primaryColor}
+              secondaryColor={clubVisual.secondaryColor}
+              isFreeAgent={clubVisual.isFreeAgent}
+              size={40}
+              className="mt-0.5"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="font-bold text-[15px] text-[var(--text-primary)] truncate">
+                  {safePlayerName}
+                </span>
                 <span
-                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
+                  className="px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums"
                   style={{
-                    color: 'var(--accent-gold)',
-                    backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                    color: 'var(--accent-emerald)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
                   }}
                 >
-                  已退役
+                  {safePosition} · {safePosName}
                 </span>
-              )}
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums">
-              <span>{safeClubName}</span>
-              <span>·</span>
-              <span>{countryName}</span>
-              <span>·</span>
-              <span>{safeAge} 岁</span>
-              <span>·</span>
-              <span>
-                {formatSeasonLabel(safeSeason)} · {weekToCalendarLabel(safeSeason, safeWeek)}
-              </span>
+                <span
+                  className="px-1.5 py-0.5 rounded text-[11px] font-medium"
+                  style={{
+                    color: modeMeta.color,
+                    backgroundColor: `color-mix(in srgb, ${modeMeta.color} 12%, transparent)`,
+                  }}
+                >
+                  {modeMeta.label}
+                </span>
+                {slot.retired && (
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[11px] font-semibold"
+                    style={{
+                      color: 'var(--accent-gold)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                    }}
+                  >
+                    已退役
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-secondary)] tabular-nums">
+                <span className="font-medium text-[var(--text-primary)]">{safeClubName}</span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span>{countryName}</span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span>{safeAge} 岁</span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span>
+                  {formatSeasonLabel(safeSeason)} · {weekToCalendarLabel(safeSeason, safeWeek)}
+                </span>
+              </div>
             </div>
           </button>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="text-right pr-1">
-              <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">OVR</div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="text-right pr-0.5">
+              <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] leading-none">
+                OVR
+              </div>
               <div
-                className="text-xl font-bold leading-none tabular-nums"
+                className="font-display text-3xl font-bold leading-none mt-0.5 tabular-nums"
                 style={{
                   color:
                     safeOvr >= 88
@@ -351,10 +437,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
               type="button"
               onClick={() => void loadSave(slot.saveId)}
               title="继续此生涯"
-              className="h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-opacity hover:opacity-90"
+              className="h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer border transition-colors hover:brightness-105"
               style={{
-                backgroundColor: 'var(--accent-emerald)',
-                color: '#062016',
+                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-emerald) 45%, transparent)',
+                color: 'var(--accent-emerald)',
               }}
             >
               <Play className="w-3.5 h-3.5 fill-current" />
@@ -363,7 +450,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
           </div>
         </div>
 
-        <div className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+        <div className="mt-3 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
           <div className="flex items-center gap-2 min-w-0 truncate tabular-nums">
             <span>种子：{safeSeed}</span>
             <span>·</span>
@@ -406,50 +493,66 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
   };
 
   return (
-    <div className="min-h-[100dvh] pitch-bg flex flex-col overflow-x-clip">
-      {/* Top Minimal Header */}
-      <header className="w-full border-b border-[var(--border-subtle)] backdrop-blur-sm bg-[color-mix(in_srgb,var(--bg-canvas)_80%,transparent)] sticky top-0 z-20">
+    <div
+      className="min-h-[100dvh] stadium-bg flex flex-col overflow-x-clip"
+      style={
+        {
+          '--club-glow-primary': latestSave ? heroKitVisual.primaryColor : '#1d4ed8',
+          '--club-glow-secondary': latestSave ? heroKitVisual.secondaryColor : '#c8f948',
+        } as React.CSSProperties
+      }
+    >
+      {/* Hidden file input kept mounted so modal upload works from any drawer tab */}
+      <input
+        ref={saveFileInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => void handleSaveFileUpload(e)}
+      />
+
+      {/* Minimal Broadcast Header */}
+      <header className="w-full sticky top-0 z-20 glass-hud border-x-0 border-t-0">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border"
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 16%, var(--bg-elevated))',
-                borderColor: 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)',
-                color: 'var(--accent-emerald)',
+                backgroundColor: 'var(--accent-lime)',
+                boxShadow: '0 0 12px color-mix(in srgb, var(--accent-lime) 70%, transparent)',
               }}
-            >
-              <Trophy className="w-4 h-4" />
-            </div>
-            <div className="truncate">
-              <div className="text-sm font-bold tracking-tight text-[var(--text-primary)] leading-tight truncate">
-                绿茵生涯 · PITCHSIDE
-              </div>
-              <div className="text-[10px] text-[var(--text-muted)] tracking-wide">
-                职业足球生涯模拟器 · 硬核拟真版
-              </div>
-            </div>
+              aria-hidden="true"
+            />
+            <span className="font-display text-lg sm:text-xl font-bold tracking-wider uppercase text-[var(--text-primary)] truncate">
+              PITCHSIDE · 2025/26
+            </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
-              <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
-              纯前端离线 · 本地存档 · 零内购
-            </span>
+            <button
+              type="button"
+              onClick={() => setShowSaveImport(true)}
+              aria-label="导入 JSON 存档"
+              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">导入 JSON 存档</span>
+              <span className="sm:hidden">导入</span>
+            </button>
             <button
               type="button"
               onClick={handleToggleTheme}
               aria-label="切换明暗主题"
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] flex items-center gap-1.5 text-xs transition-colors cursor-pointer"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             >
               {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{isLight ? '深色' : '浅色'}</span>
+              <span>{isLight ? '暗夜' : '浅色'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))] space-y-8">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 pb-[calc(2.75rem+env(safe-area-inset-bottom,0px))] space-y-6 sm:space-y-8">
         {!storagePersistent && (
           <div
             role="alert"
@@ -467,290 +570,242 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
             </div>
           </div>
         )}
-        {/* Hero Section */}
-        <section className="relative overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 sm:p-8 shadow-sm">
-          {/* Subtle decorative tactical pitch arcs */}
+
+        {/* Single Undisputed Midnight Stadium Hero Spotlight */}
+        <section className="relative overflow-hidden rounded-3xl glass-hero animate-hero-reveal p-6 sm:p-9 lg:p-12">
+          {/* Atmospheric floodlight pitch geometry */}
           <svg
             aria-hidden="true"
-            className="pointer-events-none absolute -right-12 -top-12 w-72 h-72 opacity-[0.08]"
-            viewBox="0 0 240 240"
+            className="pointer-events-none absolute -right-16 -bottom-16 w-80 h-80 sm:w-[420px] sm:h-[420px] opacity-[0.07]"
+            viewBox="0 0 280 280"
             fill="none"
           >
-            <circle cx="120" cy="120" r="88" stroke="var(--accent-emerald)" strokeWidth="2" />
-            <circle cx="120" cy="120" r="40" stroke="var(--accent-emerald)" strokeWidth="1.5" />
-            <line x1="120" y1="0" x2="120" y2="240" stroke="var(--accent-emerald)" strokeWidth="1.5" />
-            <line x1="0" y1="120" x2="240" y2="120" stroke="var(--accent-emerald)" strokeWidth="1.5" />
+            <circle cx="140" cy="140" r="110" stroke="var(--accent-lime)" strokeWidth="1.8" />
+            <circle cx="140" cy="140" r="52" stroke="var(--accent-lime)" strokeWidth="1.2" strokeDasharray="5 5" />
+            <line x1="140" y1="10" x2="140" y2="270" stroke="var(--accent-lime)" strokeWidth="1.2" />
+            <line x1="10" y1="140" x2="270" y2="140" stroke="var(--accent-lime)" strokeWidth="1.2" />
           </svg>
 
-          <div className="relative max-w-3xl">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-semibold tracking-wider uppercase border mb-4"
-              style={{
-                color: 'var(--accent-emerald)',
-                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
-                borderColor: 'color-mix(in srgb, var(--accent-emerald) 30%, transparent)',
-              }}
-            >
-              <Sparkles className="w-3 h-3" />
-              2014–2025 十二时代快照 · 43国名册 · 硬核 ACWR 与球探迷雾
+          {/* Radial jersey spotlight */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 w-80 h-80 sm:w-[460px] sm:h-[460px] rounded-full opacity-35 blur-3xl"
+            style={{
+              background: `radial-gradient(circle, ${heroKitVisual.primaryColor} 0%, transparent 68%)`,
+            }}
+          />
+
+          <div className="relative grid grid-cols-1 lg:grid-cols-12 items-center gap-7 lg:gap-10">
+            {/* Left / Editorial Main Column */}
+            <div className="lg:col-span-7 min-w-0 space-y-5 text-center lg:text-left">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-display tracking-[0.14em] uppercase"
+                style={{
+                  color: 'var(--accent-lime)',
+                  borderColor: 'color-mix(in srgb, var(--accent-lime) 38%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-lime) 10%, transparent)',
+                }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--accent-lime)' }}
+                  aria-hidden="true"
+                />
+                CAREER SIMULATOR
+              </div>
+
+              <div className="space-y-3">
+                <h1 className="text-4xl sm:text-5xl lg:text-[64px] font-black tracking-tight text-[var(--text-primary)] leading-[1.06]">
+                  绿茵生涯
+                </h1>
+                <p className="text-[15px] sm:text-base lg:text-[17px] leading-relaxed text-[var(--text-secondary)] max-w-xl mx-auto lg:mx-0">
+                  从 16 岁青训通道登场，每一脚触球、转会与坚守，都将刻进足坛历史。
+                </p>
+              </div>
+
+              {/* Primary CTA + Optional Quick Resume Pill */}
+              <div className="pt-1 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center lg:justify-start gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleStartMode('modern')}
+                  className="cta-stadium h-12 sm:h-[52px] px-7 rounded-2xl font-extrabold text-[15px] inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-current shrink-0" />
+                  以现代赛季启程 · 2025/26
+                </button>
+
+                {latestSave && (
+                  <button
+                    type="button"
+                    onClick={() => void loadSave(latestSave.saveId)}
+                    className="h-12 sm:h-[52px] px-4 rounded-2xl border border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--bg-surface)_72%,transparent)] hover:bg-[var(--bg-hover)] text-left inline-flex items-center gap-2.5 min-w-0 max-w-full transition-colors cursor-pointer"
+                  >
+                    <ClubCrest
+                      clubId={heroKitVisual.clubId}
+                      clubName={latestClubName}
+                      primaryColor={heroKitVisual.primaryColor}
+                      secondaryColor={heroKitVisual.secondaryColor}
+                      isFreeAgent={heroKitVisual.isFreeAgent}
+                      size={28}
+                    />
+                    <span className="min-w-0 flex flex-col leading-tight">
+                      <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                        继续上次生涯
+                      </span>
+                      <span className="text-xs sm:text-[13px] font-bold text-[var(--text-primary)] truncate tabular-nums">
+                        {latestPlayerName} · {latestClubName} · {formatSeasonLabel(latestSeason)}
+                      </span>
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="pt-1 flex flex-wrap items-center justify-center lg:justify-start gap-x-4 gap-y-1.5 text-xs text-[var(--text-muted)]">
+                <span>球探信息迷雾</span>
+                <span aria-hidden="true">·</span>
+                <span>ACWR 负荷警戒</span>
+                <span aria-hidden="true">·</span>
+                <span>关键战实时解说</span>
+                <span aria-hidden="true">·</span>
+                <span>极简表格摸鱼模式</span>
+              </div>
             </div>
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[var(--text-primary)] leading-tight">
-              绿茵生涯
-              <span className="block sm:inline sm:ml-3 text-lg sm:text-2xl font-semibold text-[var(--text-secondary)]">
-                职业足球生涯模拟器（硬核拟真版）
-              </span>
-            </h1>
-            <p className="mt-3 text-sm sm:text-[15px] leading-relaxed text-[var(--text-secondary)] max-w-2xl">
-              从 16 岁青训试训出发，在信息迷雾、负荷警戒与转会博弈间书写二十年绿茵史诗。无后台依赖、全部进度存储于本地 IndexedDB，并支持确定性种子复现与社区数据包扩展。
-            </p>
-            <div className="mt-5 flex flex-wrap gap-2 text-[11px] text-[var(--text-muted)]">
-              <span className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                ✓ 隐藏原始潜力与胜率 · 真实球探报告
-              </span>
-              <span className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                ✓ 关键战实时文字解说与战术抉择
-              </span>
-              <span className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                ✓ 一键极简表格「摸鱼模式」
-              </span>
-              <span className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                ✓ 支持 JSON 存档与世界补丁导入
-              </span>
+
+            {/* Right / Dramatic Jersey Spotlight */}
+            <div className="lg:col-span-5 flex flex-col items-center justify-center gap-4">
+              <div className="relative flex flex-col items-center">
+                {/* Desktop Hero Kit */}
+                <div className="hidden sm:flex items-center justify-center">
+                  <KitVisual
+                    clubId={heroKitVisual.clubId}
+                    clubName={latestClubName || 'PITCHSIDE'}
+                    playerName={latestPlayerName}
+                    shirtNumber={10}
+                    primaryColor={heroKitVisual.primaryColor}
+                    secondaryColor={heroKitVisual.secondaryColor}
+                    isFreeAgent={heroKitVisual.isFreeAgent}
+                    size="hero"
+                    className="transition-transform duration-300 hover:-translate-y-1"
+                  />
+                </div>
+                {/* Mobile Compact Kit */}
+                <div className="flex sm:hidden items-center justify-center">
+                  <KitVisual
+                    clubId={heroKitVisual.clubId}
+                    clubName={latestClubName || 'PITCHSIDE'}
+                    playerName={latestPlayerName}
+                    shirtNumber={10}
+                    primaryColor={heroKitVisual.primaryColor}
+                    secondaryColor={heroKitVisual.secondaryColor}
+                    isFreeAgent={heroKitVisual.isFreeAgent}
+                    size="lg"
+                  />
+                </div>
+
+                {latestSave && latestOvr !== null && (
+                  <div className="mt-2 inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                    <span className="font-display text-base font-bold text-[var(--accent-lime)] tabular-nums">
+                      OVR {latestOvr}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold">{latestPosition}</span>
+                    {latestSave.retired && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[var(--accent-gold)] font-semibold">传奇档案</span>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Glass Telemetry Strip */}
+              <div
+                className="px-4 py-2 rounded-full border text-xs font-medium tabular-nums inline-flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[var(--text-secondary)]"
+                style={{
+                  borderColor: 'var(--glass-border)',
+                  backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 52%, transparent)',
+                }}
+              >
+                <span className="font-semibold text-[var(--text-primary)]">{ALL_LEAGUES.length} 联赛</span>
+                <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
+                <span className="font-semibold text-[var(--text-primary)]">{ALL_CLUBS.length} 球队</span>
+                <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
+                  零后台纯本地
+                </span>
+              </div>
             </div>
           </div>
         </section>
 
-        {/* Four Opening Mode Cards */}
+        {/* Clean Below-the-Fold Modes Strip (Matte Surfaces, Minimal Nesting) */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-bold tracking-tight text-[var(--text-primary)] flex items-center gap-2">
-              <Compass className="w-4 h-4 text-[var(--accent-emerald)]" />
-              开启新生涯
-            </h2>
-            <span className="text-xs text-[var(--text-muted)]">选择开局剧本进入 4 步球探建档向导</span>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* 1. Modern Career */}
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-4 hover:border-[var(--accent-emerald)]/50 transition-colors">
-              <div>
+            {/* Tutorial Mode */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-4 hover:border-[var(--border-strong)] transition-colors">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold"
-                    style={{
-                      color: 'var(--accent-emerald)',
-                      backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
-                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold"
+                    style={{ color: 'var(--accent-sky)' }}
                   >
-                    <Calendar className="w-3 h-3" />
-                    推荐开局
+                    <BookOpen className="w-3.5 h-3.5" />
+                    引导教学
                   </span>
-                  <span className="text-xs font-medium text-[var(--text-muted)] tabular-nums">
-                    2025/26 赛季 · 36队瑞士轮
-                  </span>
+                  <span className="text-xs text-[var(--text-muted)] tabular-nums">2025/26 · 轻引导</span>
                 </div>
-                <h3 className="mt-3 text-lg font-bold text-[var(--text-primary)]">标准现代生涯</h3>
-                <p className="mt-1.5 text-sm text-[var(--text-secondary)] leading-relaxed">
-                  立足 2025/26 现代足坛版图，以新星身份起步。体验全新 36 队欧冠瑞士轮赛制、当代豪门格局与完整职业周期。
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleStartMode('modern')}
-                className="w-full h-10 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--accent-emerald)',
-                  color: '#062016',
-                }}
-              >
-                <Plus className="w-4 h-4" />
-                以现代赛季启程
-              </button>
-            </div>
-
-            {/* 2. Tutorial Career */}
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-4 hover:border-[var(--accent-sky)]/50 transition-colors">
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold"
-                    style={{
-                      color: 'var(--accent-sky)',
-                      backgroundColor: 'color-mix(in srgb, var(--accent-sky) 14%, transparent)',
-                    }}
-                  >
-                    <BookOpen className="w-3 h-3" />
-                    新手友好
-                  </span>
-                  <span className="text-xs font-medium text-[var(--text-muted)] tabular-nums">
-                    2025/26 · 顶部轻引导
-                  </span>
-                </div>
-                <h3 className="mt-3 text-lg font-bold text-[var(--text-primary)]">引导教学局</h3>
-                <p className="mt-1.5 text-sm text-[var(--text-secondary)] leading-relaxed">
-                  精简脚步引导你快速掌握训练负荷（ACWR 甜区）、关键战实时抉择、球探迷雾与合同谈判的核心策略。
+                <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                  精简脚步带你上手 ACWR 负荷甜区、关键战实时抉择、球探迷雾与合同谈判策略。
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => handleStartMode('tutorial')}
-                className="w-full h-10 rounded-xl font-semibold text-sm border flex items-center justify-center gap-2 cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                className="w-full h-10 rounded-xl font-semibold text-sm border inline-flex items-center justify-center gap-2 cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
                 style={{
                   borderColor: 'color-mix(in srgb, var(--accent-sky) 45%, transparent)',
                   color: 'var(--accent-sky)',
-                  backgroundColor: 'color-mix(in srgb, var(--accent-sky) 8%, transparent)',
                 }}
               >
                 <BookOpen className="w-4 h-4" />
-                进入教学局
+                以引导教学启程
               </button>
             </div>
 
-            {/* 3. Historical Era Start */}
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-4 md:col-span-2 hover:border-[var(--accent-gold)]/50 transition-colors">
-              <div className="flex flex-col lg:flex-row lg:items-start gap-5">
-                <div className="lg:w-[340px] shrink-0 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold"
-                      style={{
-                        color: 'var(--accent-gold)',
-                        backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
-                      }}
-                    >
-                      <History className="w-3 h-3" />
-                      12 时代快照
-                    </span>
-                    <span
-                      className="px-2 py-0.5 rounded text-[11px] font-semibold border"
-                      style={{
-                        color: activeEra.uclFormat === 'swiss_36' ? 'var(--accent-emerald)' : 'var(--accent-gold)',
-                        borderColor:
-                          activeEra.uclFormat === 'swiss_36'
-                            ? 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)'
-                            : 'color-mix(in srgb, var(--accent-gold) 38%, transparent)',
-                        backgroundColor: 'var(--bg-elevated)',
-                      }}
-                    >
-                      欧冠赛制：{activeEra.uclFormat === 'swiss_36' ? '36队瑞士轮' : '32队小组赛'}
-                    </span>
-                  </div>
-                  <h3 className="text-lg font-bold text-[var(--text-primary)]">历史年份开局</h3>
-                  <select
-                    aria-label="选择历史开局年份"
-                    value={selectedEraYear}
-                    onChange={(e) => setSelectedEraYear(Number(e.target.value))}
-                    className="w-full h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] font-medium focus:outline-none focus:border-[var(--accent-gold)] cursor-pointer"
-                  >
-                    {ERA_SNAPSHOTS.map((era) => (
-                      <option key={era.startYear} value={era.startYear}>
-                        {era.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => handleStartMode('historical')}
-                    className="w-full h-10 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-90"
-                    style={{
-                      backgroundColor: 'var(--accent-gold)',
-                      color: '#1b1404',
-                    }}
-                  >
-                    <History className="w-4 h-4" />
-                    重返 {formatSeasonLabel(selectedEraYear)} 赛季
-                  </button>
-                </div>
-
-                {/* Live Era Preview Card */}
-                <div className="flex-1 min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                      <span className="text-sm font-bold text-[var(--text-primary)]">{activeEra.label}</span>
-                    </div>
-                    <p className="text-xs sm:text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                      {activeEra.description}
-                    </p>
-                  </div>
-
-                  {/* Quick Year Pills */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {ERA_SNAPSHOTS.map((era) => {
-                      const active = era.startYear === selectedEraYear;
-                      return (
-                        <button
-                          key={era.startYear}
-                          type="button"
-                          onClick={() => setSelectedEraYear(era.startYear)}
-                          className="px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums border cursor-pointer transition-colors"
-                          style={{
-                            borderColor: active ? 'var(--accent-gold)' : 'var(--border-subtle)',
-                            backgroundColor: active
-                              ? 'color-mix(in srgb, var(--accent-gold) 16%, transparent)'
-                              : 'var(--bg-surface)',
-                            color: active ? 'var(--accent-gold)' : 'var(--text-secondary)',
-                          }}
-                        >
-                          {era.startYear}/{String((era.startYear + 1) % 100).padStart(2, '0')}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Iconic Stars */}
-                  <div>
-                    <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1.5">
-                      该时代标志性巨星：
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {activeEra.iconicStars.slice(0, 7).map((star) => (
-                        <span
-                          key={`${activeEra.startYear}-${star.name}`}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] tabular-nums"
-                        >
-                          <span className="font-semibold text-[var(--accent-gold)]">{star.position}</span>
-                          <span>{star.name}</span>
-                          <span className="text-[var(--text-muted)]">{star.age}岁</span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 4. Seed Challenge */}
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 md:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-[var(--accent-amber)]/50 transition-colors">
-              <div className="space-y-1.5 max-w-xl">
-                <div className="flex items-center gap-2">
+            {/* Seed Challenge */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-4 hover:border-[var(--border-strong)] transition-colors">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
                   <span
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold"
-                    style={{
-                      color: 'var(--accent-amber)',
-                      backgroundColor: 'color-mix(in srgb, var(--accent-amber) 14%, transparent)',
-                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold"
+                    style={{ color: 'var(--accent-amber)' }}
                   >
-                    <Sparkles className="w-3 h-3" />
-                    确定性复现
+                    <Sparkles className="w-3.5 h-3.5" />
+                    种子码挑战
                   </span>
-                  <h3 className="text-base font-bold text-[var(--text-primary)]">种子码挑战</h3>
+                  <span className="text-xs text-[var(--text-muted)]">确定性世界线复现</span>
                 </div>
-                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                  输入任意种子码即可与好友复现完全一致的初始球探天赋、青训邀约与世界线走向。
+                <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                  输入相同种子码，与好友复现完全一致的球探天赋、青训邀约与职业世界线。
                 </p>
               </div>
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-                <div className="relative flex-1 sm:w-56">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="relative flex-1 min-w-0">
                   <input
                     type="text"
                     value={seedInput}
                     onChange={(e) => setSeedInput(e.target.value)}
-                    placeholder="例如：PITCH-2025-XXXX"
+                    placeholder="PITCH-2025-XXXX"
                     className="w-full h-10 pl-3 pr-9 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-amber)]"
                   />
                   <button
                     type="button"
-                    onClick={() => setSeedInput(generateReadableSeed(Date.now() + Math.floor(Math.random() * 9999)))}
+                    onClick={() =>
+                      setSeedInput(generateReadableSeed(Date.now() + Math.floor(Math.random() * 9999)))
+                    }
                     title="随机生成种子码"
+                    aria-label="随机生成种子码"
                     className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -759,11 +814,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                 <button
                   type="button"
                   onClick={() => handleStartMode('seed')}
-                  className="h-10 px-4 rounded-xl font-semibold text-sm whitespace-nowrap border cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                  className="h-10 px-4 rounded-xl font-semibold text-sm whitespace-nowrap border cursor-pointer transition-colors hover:bg-[var(--bg-hover)] shrink-0"
                   style={{
-                    borderColor: 'color-mix(in srgb, var(--accent-amber) 50%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--accent-amber) 48%, transparent)',
                     color: 'var(--accent-amber)',
-                    backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
                   }}
                 >
                   使用此种子启程
@@ -771,11 +825,105 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
               </div>
             </div>
           </div>
+
+          {/* Sleek Horizontal Historical Era Time Machine Strip */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <span
+                  className="inline-flex items-center gap-1.5 text-sm font-bold"
+                  style={{ color: 'var(--accent-gold)' }}
+                >
+                  <History className="w-4 h-4" />
+                  历史时代时光机
+                </span>
+                <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                  {activeEra.uclFormat === 'swiss_36' ? '36队瑞士轮' : '32队小组赛'}
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                <select
+                  aria-label="选择历史开局年份"
+                  value={selectedEraYear}
+                  onChange={(e) => setSelectedEraYear(Number(e.target.value))}
+                  className="h-9 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs sm:text-sm text-[var(--text-primary)] font-medium focus:outline-none focus:border-[var(--accent-gold)] cursor-pointer"
+                >
+                  {ERA_SNAPSHOTS.map((era) => (
+                    <option key={era.startYear} value={era.startYear}>
+                      {era.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleStartMode('historical')}
+                  className="h-9 px-4 rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap border inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{
+                    borderColor: 'color-mix(in srgb, var(--accent-gold) 50%, transparent)',
+                    color: 'var(--accent-gold)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-gold) 10%, transparent)',
+                  }}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  重返 {formatSeasonLabel(selectedEraYear)} 赛季
+                </button>
+              </div>
+            </div>
+
+            {/* Horizontal 2014–2025 Year Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {ERA_SNAPSHOTS.map((era) => {
+                const active = era.startYear === selectedEraYear;
+                return (
+                  <button
+                    key={era.startYear}
+                    type="button"
+                    onClick={() => setSelectedEraYear(era.startYear)}
+                    className="px-2.5 py-1 rounded-lg text-xs font-display font-semibold tabular-nums border cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                    style={{
+                      borderColor: active ? 'var(--accent-gold)' : 'var(--border-subtle)',
+                      backgroundColor: active
+                        ? 'color-mix(in srgb, var(--accent-gold) 16%, transparent)'
+                        : 'transparent',
+                      color: active ? 'var(--accent-gold)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {era.startYear}/{String((era.startYear + 1) % 100).padStart(2, '0')}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Era Description & Iconic Stars (flat hairline divider, no nested card box) */}
+            <div className="pt-3 border-t border-[var(--border-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <p className="text-xs sm:text-[13px] leading-relaxed text-[var(--text-secondary)] max-w-2xl">
+                <strong className="text-[var(--text-primary)] font-semibold mr-1.5">
+                  {activeEra.label}
+                </strong>
+                {activeEra.description}
+              </p>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums shrink-0 lg:max-w-[44%] lg:justify-end">
+                {activeEra.iconicStars.slice(0, 5).map((star) => (
+                  <span
+                    key={`${activeEra.startYear}-${star.name}`}
+                    className="inline-flex items-center gap-1 text-[var(--text-primary)]"
+                  >
+                    <span className="font-display font-bold text-[var(--accent-gold)]">
+                      {star.position}
+                    </span>
+                    <span>{star.name}</span>
+                    <span className="text-[var(--text-muted)]">{star.age}岁</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
         </section>
 
-        {/* Bottom Management Panel: Saves / Hall of Fame / Custom Packs */}
+        {/* Vault Drawer: Saves / Hall of Fame / Custom Packs (Matte Solid Surface) */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 sm:px-5 pt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 sm:px-5 pt-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1 overflow-x-auto">
               <button
                 type="button"
@@ -788,7 +936,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
               >
                 <Database className="w-4 h-4" />
                 继续生涯
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--bg-surface)] text-[var(--text-secondary)] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-[var(--bg-surface)] text-[var(--text-secondary)] tabular-nums">
                   {saveSlots.length}
                 </span>
               </button>
@@ -803,7 +951,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
               >
                 <Award className="w-4 h-4" />
                 传奇殿堂
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--bg-surface)] text-[var(--text-secondary)] tabular-nums">
+                <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-[var(--bg-surface)] text-[var(--text-secondary)] tabular-nums">
                   {hallOfFame.length}
                 </span>
               </button>
@@ -817,32 +965,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                 }`}
               >
                 <Layers className="w-4 h-4" />
-                自定义数据包
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--bg-surface)] text-[var(--text-secondary)] tabular-nums">
+                社区补丁包
+                <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-[var(--bg-surface)] text-[var(--text-secondary)] tabular-nums">
                   {customPacks.length}
                 </span>
               </button>
             </div>
-
-            {drawerTab === 'saves' && (
-              <div className="pb-2 flex items-center gap-2">
-                <input
-                  ref={saveFileInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => void handleSaveFileUpload(e)}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSaveImport(true)}
-                  className="h-8 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  导入 JSON 存档
-                </button>
-              </div>
-            )}
           </div>
 
           <div className="p-4 sm:p-5">
@@ -852,7 +980,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                 {saveSlots.length === 0 ? (
                   <div className="py-10 text-center text-sm text-[var(--text-muted)] space-y-2">
                     <Database className="w-8 h-8 mx-auto opacity-35" />
-                    <p>尚无本地存档记录。点击上方任意开局模式创建第一位球员，或导入 JSON 存档。</p>
+                    <p>尚无本地存档记录。点击上方「以现代赛季启程」创建第一位球员，或导入 JSON 存档。</p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -880,7 +1008,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                           className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3"
                         >
                           <div className="flex items-start justify-between gap-3">
-                            <div>
+                            <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-bold text-base text-[var(--text-primary)]">
                                   {sanitizeOptionalDisplayText(entry.playerName) ?? '无名球员'}
@@ -906,29 +1034,38 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                               </div>
                             </div>
                             <div className="text-right shrink-0">
-                              <div className="text-[10px] text-[var(--text-muted)]">传奇评分</div>
-                              <div className="text-2xl font-extrabold leading-none tabular-nums" style={{ color: tierColor }}>
+                              <div className="text-[11px] text-[var(--text-muted)]">传奇评分</div>
+                              <div
+                                className="font-display text-3xl font-bold leading-none mt-0.5 tabular-nums"
+                                style={{ color: tierColor }}
+                              >
                                 {sanitizeDisplayInt(entry.legacyScore, 0, 0, 10000)}
                               </div>
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-4 gap-2 text-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 tabular-nums">
+                          <div className="grid grid-cols-4 gap-2 text-center border-t border-b border-[var(--border-subtle)] py-2.5 tabular-nums">
                             <div>
-                              <div className="text-[10px] text-[var(--text-muted)]">出场</div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">{sanitizeDisplayInt(entry.totalAppearances, 0, 0, 9999)}</div>
+                              <div className="text-[11px] text-[var(--text-muted)]">出场</div>
+                              <div className="font-display text-lg font-bold text-[var(--text-primary)] leading-tight">
+                                {sanitizeDisplayInt(entry.totalAppearances, 0, 0, 9999)}
+                              </div>
                             </div>
                             <div>
-                              <div className="text-[10px] text-[var(--text-muted)]">进球</div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">{sanitizeDisplayInt(entry.totalGoals, 0, 0, 9999)}</div>
+                              <div className="text-[11px] text-[var(--text-muted)]">进球</div>
+                              <div className="font-display text-lg font-bold text-[var(--text-primary)] leading-tight">
+                                {sanitizeDisplayInt(entry.totalGoals, 0, 0, 9999)}
+                              </div>
                             </div>
                             <div>
-                              <div className="text-[10px] text-[var(--text-muted)]">助攻</div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">{sanitizeDisplayInt(entry.totalAssists, 0, 0, 9999)}</div>
+                              <div className="text-[11px] text-[var(--text-muted)]">助攻</div>
+                              <div className="font-display text-lg font-bold text-[var(--text-primary)] leading-tight">
+                                {sanitizeDisplayInt(entry.totalAssists, 0, 0, 9999)}
+                              </div>
                             </div>
                             <div>
-                              <div className="text-[10px] text-[var(--text-muted)]">奖杯/金球</div>
-                              <div className="text-sm font-bold text-[var(--accent-gold)]">
+                              <div className="text-[11px] text-[var(--text-muted)]">奖杯/金球</div>
+                              <div className="font-display text-lg font-bold text-[var(--accent-gold)] leading-tight">
                                 {sanitizeDisplayInt(entry.trophiesCount, 0, 0, 999)} / {sanitizeDisplayInt(entry.ballonDors, 0, 0, 99)}
                               </div>
                             </div>
@@ -940,7 +1077,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
 
                           {((Array.isArray(entry.imprints) && entry.imprints.length > 0) ||
                             (Array.isArray(entry.clubsPlayed) && entry.clubsPlayed.length > 0)) && (
-                            <div className="flex flex-wrap gap-1.5 text-[11px]">
+                            <div className="flex flex-wrap gap-1.5 text-[11.5px]">
                               {(Array.isArray(entry.imprints) ? entry.imprints : [])
                                 .map((imp) => sanitizeOptionalDisplayText(imp))
                                 .filter((imp): imp is string => Boolean(imp))
@@ -1060,13 +1197,22 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                           : 'color-mix(in srgb, var(--accent-crimson) 8%, transparent)',
                       }}
                     >
-                      <div className="font-semibold flex items-center gap-1.5" style={{ color: packValidation.valid ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                      <div
+                        className="font-semibold flex items-center gap-1.5"
+                        style={{
+                          color: packValidation.valid
+                            ? 'var(--accent-emerald)'
+                            : 'var(--accent-crimson)',
+                        }}
+                      >
                         {packValidation.valid ? (
                           <ShieldCheck className="w-4 h-4" />
                         ) : (
                           <ShieldAlert className="w-4 h-4" />
                         )}
-                        {packValidation.valid ? '校验通过！数据结构合法' : `校验未通过（${packValidation.errors.length} 项错误）`}
+                        {packValidation.valid
+                          ? '校验通过！数据结构合法'
+                          : `校验未通过（${packValidation.errors.length} 项错误）`}
                       </div>
                       {packValidation.errors.length > 0 && (
                         <ul className="list-disc pl-5 space-y-0.5 text-[var(--accent-crimson)]">
@@ -1088,7 +1234,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                   {packImportStatus && (
                     <div
                       className="text-xs font-medium"
-                      style={{ color: packImportStatus.ok ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                      style={{
+                        color: packImportStatus.ok
+                          ? 'var(--accent-emerald)'
+                          : 'var(--accent-crimson)',
+                      }}
                     >
                       {packImportStatus.text}
                     </div>
@@ -1101,7 +1251,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                   </h3>
                   {customPacks.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 text-center text-xs text-[var(--text-muted)]">
-                      暂无已导入补丁包。当前默认使用内置官方完整数据库（43 国 · 欧洲五大及多洲次级联赛）。
+                      暂无已导入补丁包。当前默认使用内置官方完整数据库（{ALL_LEAGUES.length} 联赛 · {ALL_CLUBS.length} 球队）。
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -1115,7 +1265,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                               <span className="text-sm font-bold text-[var(--text-primary)] truncate">
                                 {pack.packName}
                               </span>
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+                              <span className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-[var(--bg-surface)] text-[var(--text-secondary)]">
                                 v{pack.packVersion}
                               </span>
                             </div>
@@ -1124,7 +1274,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
                                 {pack.description}
                               </p>
                             )}
-                            <div className="flex flex-wrap gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                            <div className="flex flex-wrap gap-2 text-[11.5px] text-[var(--text-muted)] tabular-nums">
                               {pack.author && <span>作者：{pack.author}</span>}
                               <span>俱乐部：{pack.clubs?.length ?? 0}</span>
                               <span>主帅：{pack.managers?.length ?? 0}</span>
@@ -1153,12 +1303,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
       {/* Save JSON Import Modal */}
       {showSaveImport && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label="导入 JSON 存档"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl glass-hero p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[var(--text-primary)]">导入 JSON 生涯存档</h3>
               <button
@@ -1209,7 +1359,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
             {saveImportFeedback && (
               <div
                 className="text-xs font-medium"
-                style={{ color: saveImportFeedback.ok ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                style={{
+                  color: saveImportFeedback.ok ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
+                }}
               >
                 {saveImportFeedback.text}
               </div>
@@ -1225,11 +1377,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'sa
               <button
                 type="button"
                 onClick={() => void handleSaveTextImport()}
-                className="h-9 px-4 rounded-lg text-xs font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--accent-emerald)',
-                  color: '#062016',
-                }}
+                className="h-9 px-4 rounded-lg text-xs font-semibold cursor-pointer cta-stadium"
               >
                 解析并载入存档
               </button>

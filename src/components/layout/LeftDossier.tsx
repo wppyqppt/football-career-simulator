@@ -30,6 +30,14 @@ import { useGameStore } from '../../store/useGameStore';
 import { PlayerCard } from '../common/PlayerCard';
 import { RadarChart } from '../common/RadarChart';
 
+function safeFinite(raw: unknown, fallback = 0): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+}
+
+function clampPct(raw: unknown): number {
+  return Math.max(0, Math.min(100, safeFinite(raw, 0)));
+}
+
 function getAcwrMeta(acwr: number): { label: string; color: string } {
   if (acwr < 0.8) return { label: '负荷不足', color: 'var(--accent-sky)' };
   if (acwr <= 1.3) return { label: '科学甜区', color: 'var(--accent-emerald)' };
@@ -44,15 +52,44 @@ function getTraitStageMeta(stage: PlayerTrait['stage']): { label: string; color:
 }
 
 function getTraitXpProgress(trait: PlayerTrait): { pct: number; label: string } {
+  const xp = Math.max(0, safeFinite(trait.xp, 0));
   if (trait.stage === 3) {
     return { pct: 100, label: '已达化境 MAX' };
   }
   if (trait.stage === 2) {
-    const cur = Math.max(0, trait.xp - 100);
-    return { pct: Math.min(100, Math.round((cur / 150) * 100)), label: `${Math.round(trait.xp)} / 250 XP` };
+    const cur = Math.max(0, xp - 100);
+    return { pct: Math.min(100, Math.round((cur / 150) * 100)), label: `${Math.round(xp)} / 250 XP` };
   }
-  return { pct: Math.min(100, Math.round((trait.xp / 100) * 100)), label: `${Math.round(trait.xp)} / 100 XP` };
+  return { pct: Math.min(100, Math.round((xp / 100) * 100)), label: `${Math.round(xp)} / 100 XP` };
 }
+
+interface MeterBarProps {
+  label: string;
+  value: number;
+  color: string;
+  suffix?: string;
+}
+
+const MeterBar: React.FC<MeterBarProps> = ({ label, value, color, suffix = '%' }) => {
+  const clamped = clampPct(value);
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11.5px]">
+        <span className="text-[var(--text-secondary)]">{label}</span>
+        <span className="font-display font-bold text-[13px] leading-none tabular-nums" style={{ color }}>
+          {Math.round(clamped)}
+          {suffix}
+        </span>
+      </div>
+      <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-300"
+          style={{ width: `${clamped}%`, backgroundColor: color }}
+        />
+      </div>
+    </div>
+  );
+};
 
 export interface LeftDossierProps {
   compact?: boolean;
@@ -65,7 +102,9 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
 
   const isBallonDorWinner = useMemo(() => {
     if (!game) return false;
-    return game.trophies.some((t) => t.name.includes('金球奖'));
+    return game.trophies.some(
+      (t) => typeof t?.name === 'string' && t.name.includes('金球奖'),
+    );
   }, [game]);
 
   if (!game) return null;
@@ -82,245 +121,301 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
     ? Object.values(world.managers).find((m) => m.currentClubId === registeredClubId) ?? null
     : null;
 
-  const acwrMeta = getAcwrMeta(player.medical.acwr);
+  const safeAge = sanitizeDisplayInt(player.age, 18, 14, 99);
+  const safeOvr = sanitizeDisplayInt(player.ovr, 60, 1, 99);
+  const safeMarketValue = sanitizeDisplayInt(player.marketValue, 0, 0, 1_000_000_000);
+  const safeApps = sanitizeDisplayInt(player.currentSeasonStats?.appearances, 0, 0, 200);
+  const safeGoals = sanitizeDisplayInt(player.currentSeasonStats?.goals, 0, 0, 300);
+  const safeAssists = sanitizeDisplayInt(player.currentSeasonStats?.assists, 0, 0, 300);
+  const rawAvgRating = player.currentSeasonStats?.avgRating;
+  const avgRatingLabel =
+    safeApps > 0 && typeof rawAvgRating === 'number' && Number.isFinite(rawAvgRating)
+      ? rawAvgRating.toFixed(2)
+      : '—';
+
+  const safeCondition = clampPct(player.medical.condition);
+  const safeSharpness = clampPct(player.medical.sharpness);
+  const safeMorale = clampPct(player.morale);
+  const safeReputation = clampPct(player.reputation);
+  const safeAcwr = Math.max(0, safeFinite(player.medical.acwr, 1.0));
+  const acwrMeta = getAcwrMeta(safeAcwr);
+
   const conditionColor =
-    player.medical.condition >= 75
+    safeCondition >= 75
       ? 'var(--accent-emerald)'
-      : player.medical.condition >= 50
+      : safeCondition >= 50
         ? 'var(--accent-amber)'
         : 'var(--accent-crimson)';
   const sharpnessColor =
-    player.medical.sharpness >= 75
+    safeSharpness >= 75
       ? 'var(--accent-sky)'
-      : player.medical.sharpness >= 45
+      : safeSharpness >= 45
         ? 'var(--accent-gold)'
         : 'var(--text-muted)';
+  const moraleColor =
+    safeMorale >= 70
+      ? 'var(--accent-emerald)'
+      : safeMorale >= 45
+        ? 'var(--accent-gold)'
+        : 'var(--accent-crimson)';
+  const repColor = safeReputation >= 75 ? 'var(--accent-gold)' : 'var(--accent-sky)';
 
   const contractExpiringThisSeason = player.contract.endSeason <= season;
   const contractRemainingLabel = contractExpiringThisSeason
     ? '本季到期'
-    : `剩余 ${player.contract.endSeason - season + 1} 季`;
+    : `剩余 ${Math.max(1, sanitizeDisplayInt(player.contract.endSeason - season + 1, 1, 1, 20))} 季`;
   const pendingSuspensions = getPendingSuspensionSummary(player);
   const promise = player.lockerRoom.promiseTracker;
-  const promisedMeta = SQUAD_STATUS_META[promise.promisedStatus];
+  const promisedMeta = safeGet(SQUAD_STATUS_META, promise.promisedStatus);
   const hasPlayingTimeWarning =
+    Boolean(promisedMeta) &&
     promise.matchesEvaluated >= 4 &&
-    (promise.actualStartRatio < promisedMeta.expectedStartRatio - 0.15 ||
+    (promise.actualStartRatio < promisedMeta!.expectedStartRatio - 0.15 ||
       promise.consecutiveWeeksBroken >= 2);
 
-  const lockerTier = LOCKER_TIER_META[player.lockerRoom.tier];
-  const lifestyle = LIFESTYLE_META[player.finance.lifestyleTier];
+  const lockerTier = safeGet(LOCKER_TIER_META, player.lockerRoom.tier);
+  const lifestyle = safeGet(LIFESTYLE_META, player.finance.lifestyleTier);
+  const safeClubName = isFreeAgent
+    ? '自由球员'
+    : sanitizeOptionalDisplayText(club?.name ?? registeredClubId) ?? '未知俱乐部';
+  const safeClubShortName = isFreeAgent
+    ? '自由球员'
+    : sanitizeOptionalDisplayText(club?.shortName ?? club?.name) ?? '未知俱乐部';
+  const safeLeagueName = isFreeAgent
+    ? '待签约'
+    : sanitizeOptionalDisplayText(league?.shortName ?? league?.name) ?? '';
+  const safeManagerName = sanitizeOptionalDisplayText(manager?.name) ?? '主教练';
+  const safeManagerTag = sanitizeOptionalDisplayText(manager?.relationshipTag) ?? '';
+  const safeBalance = safeFinite(player.finance.balance, 0);
+  const safeWeeklyExpense = Math.max(0, safeFinite(player.finance.weeklyExpense, 0));
+  const safeWeeklyWage = Math.max(0, safeFinite(player.contract.weeklyWageNet, 0));
+  const safeSupport = clampPct(player.lockerRoom.dressingRoomSupport);
+  const safeManagerTrust = clampPct(manager?.trustInPlayer ?? 0);
 
   return (
     <aside className={`space-y-3.5 ${className}`}>
-      {/* Dynamic Metallic Player Card */}
+      {/* Dynamic Metallic Broadcast Player Card */}
       <PlayerCard
         name={sanitizeOptionalDisplayText(player.name) ?? '无名球员'}
         nationality={sanitizeOptionalDisplayText(player.nationality) ?? 'ENG'}
         nationalityLabel={country?.name ?? sanitizeOptionalDisplayText(player.nationality) ?? '未知'}
         position={player.position}
         shirtNumber={sanitizeDisplayInt(player.shirtNumber, 9, 1, 99)}
-        age={sanitizeDisplayInt(player.age, 18, 14, 99)}
-        ovr={sanitizeDisplayInt(player.ovr, 60, 1, 99)}
+        age={safeAge}
+        ovr={safeOvr}
         preferredFoot={player.preferredFoot}
         weakFoot={player.weakFoot}
         roleName={role?.name}
-        clubName={isFreeAgent ? '自由球员' : club?.shortName ?? club?.name}
-        clubPrimaryColor={isFreeAgent ? '#64748b' : club?.primaryColor}
+        clubId={registeredClubId ?? undefined}
+        clubName={safeClubShortName}
+        clubPrimaryColor={isFreeAgent ? '#475569' : club?.primaryColor}
         clubSecondaryColor={isFreeAgent ? '#334155' : club?.secondaryColor}
-        leagueName={isFreeAgent ? '待签约' : league?.shortName ?? league?.name}
+        isFreeAgent={isFreeAgent}
+        leagueName={safeLeagueName}
         potentialLabel={player.scoutReport.perceivedPotentialLabel}
         potentialTier={player.scoutReport.perceivedPotentialTier}
         scoutAccuracy={player.scoutReport.accuracyLevel}
         imprints={player.imprints}
         isBallonDorWinner={isBallonDorWinner}
-        marketValueLabel={formatMoney(sanitizeDisplayInt(player.marketValue, 0, 0, 1_000_000_000))}
+        marketValueLabel={formatMoney(safeMarketValue)}
         compact={compact}
       />
 
-      {/* Compact Radar Chart */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-        <RadarChart
-          attributes={player.attributes}
-          position={player.position}
-          label="当前六维"
-          size={compact ? 190 : 210}
-          showLegend={false}
-        />
-      </div>
+      {/* Unified Matte Dossier Sheet (hairline dividers, zero nested card-soup) */}
+      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden divide-y divide-[var(--border-subtle)]">
+        {/* Section 1: Season Glance (Display Numerals) */}
+        <section className="p-3.5 space-y-2.5" aria-label="本季核心数据">
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-[var(--bg-elevated)]/70 py-2 px-1.5">
+              <div className="font-display text-2xl font-bold leading-none text-[var(--text-primary)] tabular-nums">
+                {safeGoals}
+              </div>
+              <div className="mt-1 text-[11.5px] text-[var(--text-muted)]">进球</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-elevated)]/70 py-2 px-1.5">
+              <div className="font-display text-2xl font-bold leading-none text-[var(--text-primary)] tabular-nums">
+                {safeAssists}
+              </div>
+              <div className="mt-1 text-[11.5px] text-[var(--text-muted)]">助攻</div>
+            </div>
+            <div className="rounded-xl bg-[var(--bg-elevated)]/70 py-2 px-1.5">
+              <div className="font-display text-2xl font-bold leading-none text-[var(--accent-gold)] tabular-nums">
+                {avgRatingLabel}
+              </div>
+              <div className="mt-1 text-[11.5px] text-[var(--text-muted)]">场均评分</div>
+            </div>
+          </div>
 
-      {/* Physical Status & ACWR */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
-            身体状态与负荷
-          </span>
-          <span
-            className="px-2 py-0.5 rounded text-[10px] font-semibold tabular-nums border"
-            style={{
-              color: acwrMeta.color,
-              borderColor: `color-mix(in srgb, ${acwrMeta.color} 35%, transparent)`,
-              backgroundColor: `color-mix(in srgb, ${acwrMeta.color} 10%, transparent)`,
-            }}
-          >
-            ACWR {player.medical.acwr.toFixed(2)} · {acwrMeta.label}
-          </span>
-        </div>
-
-        {/* Condition */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[var(--text-secondary)]">体能 Condition</span>
-            <span className="font-bold tabular-nums" style={{ color: conditionColor }}>
-              {Math.round(player.medical.condition)}%
+          <div className="flex items-center justify-between text-[11.5px] text-[var(--text-secondary)] px-0.5">
+            <span>
+              <span className="font-display font-bold text-[13px] text-[var(--text-primary)] mr-1">{safeAge}</span>
+              岁 · OVR{' '}
+              <span className="font-display font-bold text-[13px] text-[var(--text-primary)]">{safeOvr}</span>
+            </span>
+            <span className="tabular-nums">
+              出场 <strong className="font-display text-[13px] text-[var(--text-primary)]">{safeApps}</strong>
+              <span className="mx-1.5 text-[var(--text-muted)]">·</span>
+              <strong className="font-display text-[13px] text-[var(--accent-emerald)]">
+                {formatMoney(safeMarketValue)}
+              </strong>
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all"
-              style={{
-                width: `${Math.max(0, Math.min(100, player.medical.condition))}%`,
-                backgroundColor: conditionColor,
-              }}
-            />
-          </div>
-        </div>
+        </section>
 
-        {/* Sharpness */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-[var(--text-secondary)]">竞技状态 Sharpness</span>
-            <span className="font-bold tabular-nums" style={{ color: sharpnessColor }}>
-              {Math.round(player.medical.sharpness)}%
+        {/* Section 2: Physical & Mental Status Bars */}
+        <section className="p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
+              状态与负荷
+            </span>
+            <span
+              className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold tabular-nums"
+              style={{
+                color: acwrMeta.color,
+                backgroundColor: `color-mix(in srgb, ${acwrMeta.color} 14%, transparent)`,
+              }}
+            >
+              ACWR {safeAcwr.toFixed(2)} · {acwrMeta.label}
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all"
-              style={{
-                width: `${Math.max(0, Math.min(100, player.medical.sharpness))}%`,
-                backgroundColor: sharpnessColor,
-              }}
-            />
-          </div>
-        </div>
 
-        {/* Active Injury Alert */}
-        {player.medical.activeInjury ? (
-          <div
-            className="rounded-xl border p-2.5 flex items-start gap-2 text-xs"
-            style={{
-              borderColor: 'color-mix(in srgb, var(--accent-crimson) 45%, transparent)',
-              backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, transparent)',
-              color: 'var(--accent-crimson)',
-            }}
-          >
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="min-w-0 leading-snug">
-              <div className="font-bold">{player.medical.activeInjury.name}</div>
-              <div className="text-[11px] opacity-90 tabular-nums">
-                部位：{BODY_PART_META[player.medical.activeInjury.bodyPart]?.label} · 预计还需{' '}
-                {player.medical.activeInjury.weeksRemaining} 周
+          <div className="grid grid-cols-2 gap-x-3.5 gap-y-2.5">
+            <MeterBar label="体力" value={safeCondition} color={conditionColor} />
+            <MeterBar label="状态" value={safeSharpness} color={sharpnessColor} />
+            <MeterBar label="士气" value={safeMorale} color={moraleColor} suffix="" />
+            <MeterBar label="声望" value={safeReputation} color={repColor} suffix="" />
+          </div>
+
+          {/* Active Injury Alert */}
+          {player.medical.activeInjury ? (
+            <div
+              className="rounded-xl px-2.5 py-2 flex items-start gap-2 text-xs"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, transparent)',
+                color: 'var(--accent-crimson)',
+              }}
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 leading-snug">
+                <div className="font-bold">
+                  {sanitizeOptionalDisplayText(player.medical.activeInjury.name) ?? '伤病休养中'}
+                </div>
+                <div className="text-[11.5px] opacity-90 tabular-nums">
+                  部位：{safeGet(BODY_PART_META, player.medical.activeInjury.bodyPart)?.label ?? '未知'} ·
+                  预计还需 {sanitizeDisplayInt(player.medical.activeInjury.weeksRemaining, 1, 0, 104)} 周
+                </div>
               </div>
             </div>
-          </div>
-        ) : player.medical.rehabObservationWeeks > 0 ? (
-          <div
-            className="rounded-xl border p-2 text-[11px] flex items-center gap-1.5"
-            style={{
-              borderColor: 'color-mix(in srgb, var(--accent-amber) 40%, transparent)',
-              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
-              color: 'var(--accent-amber)',
-            }}
-          >
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span className="tabular-nums">
-              伤愈观察期：未来 {player.medical.rehabObservationWeeks} 周需防范二次拉伤
-            </span>
-          </div>
-        ) : null}
-
-        {/* Disciplinary Suspension Badges */}
-        {pendingSuspensions.length > 0 && (
-          <div
-            className="rounded-xl border p-2 flex flex-wrap items-center gap-1.5 text-[11px]"
-            style={{
-              borderColor: 'color-mix(in srgb, var(--accent-crimson) 42%, transparent)',
-              backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, transparent)',
-              color: 'var(--accent-crimson)',
-            }}
-          >
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-bold">停赛中：</span>
-            {pendingSuspensions.map((s) => (
-              <span
-                key={s.bucket}
-                className="px-1.5 py-0.5 rounded font-semibold tabular-nums"
-                style={{
-                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 16%, transparent)',
-                }}
-              >
-                {s.label} 余{s.games}场
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Club & Contract Summary */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-            <Briefcase className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-            俱乐部与合同
-          </span>
-          {!isFreeAgent && player.contract.isLoan && (
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--bg-elevated)] text-[var(--accent-sky)]">
-              租借效力
-            </span>
-          )}
-        </div>
-
-        {isFreeAgent ? (
-          <div className="space-y-1.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-[var(--accent-amber)]">自由球员 · 零周薪</span>
-              <span className="text-[11px] text-[var(--text-muted)] shrink-0">待签约</span>
-            </div>
-            <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
-              <span>税后周薪</span>
-              <span className="font-semibold text-[var(--text-primary)]">
-                {formatWage(0)}/周
-              </span>
-            </div>
+          ) : player.medical.rehabObservationWeeks > 0 ? (
             <div
-              className="rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center gap-1.5"
+              className="rounded-xl px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5"
               style={{
-                borderColor: 'color-mix(in srgb, var(--accent-amber) 38%, transparent)',
-                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
                 color: 'var(--accent-amber)',
               }}
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>自由球员 · 零周薪（生活棘轮开销照扣）</span>
+              <span className="tabular-nums">
+                伤愈观察期：未来 {sanitizeDisplayInt(player.medical.rehabObservationWeeks, 0, 0, 52)} 周需防二次拉伤
+              </span>
             </div>
+          ) : null}
+
+          {/* Disciplinary Suspension Badges */}
+          {pendingSuspensions.length > 0 && (
+            <div
+              className="rounded-xl px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px]"
+              style={{
+                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, transparent)',
+                color: 'var(--accent-crimson)',
+              }}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-bold">停赛中：</span>
+              {pendingSuspensions.map((s) => (
+                <span
+                  key={s.bucket}
+                  className="px-1.5 py-0.5 rounded font-semibold tabular-nums"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 18%, transparent)',
+                  }}
+                >
+                  {s.label} 余{s.games}场
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Section 3: Radar Chart */}
+        <section className="p-3 flex justify-center">
+          <RadarChart
+            attributes={player.attributes}
+            position={player.position}
+            label="当前六维"
+            size={compact ? 186 : 208}
+            showLegend={false}
+          />
+        </section>
+
+        {/* Section 4: Club, Contract, Tactical Role & Locker Room */}
+        <section className="p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Briefcase className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+              合同与战术定位
+            </span>
+            {!isFreeAgent && player.contract.isLoan && (
+              <span className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold bg-[var(--bg-elevated)] text-[var(--accent-sky)]">
+                租借效力
+              </span>
+            )}
           </div>
-        ) : (
-          <>
-            <div className="space-y-1 text-xs">
+
+          {isFreeAgent ? (
+            <div className="space-y-2 text-[12px]">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-[var(--text-primary)] truncate">{club?.name ?? registeredClubId}</span>
-                <span className="text-[11px] text-[var(--text-muted)] shrink-0">{league?.shortName}</span>
+                <span className="font-bold text-[var(--accent-amber)]">自由球员 · 零周薪</span>
+                <span className="text-[11.5px] text-[var(--text-muted)] shrink-0">待签约</span>
               </div>
-              <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
-                <span>税后周薪</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--text-secondary)]">战术角色</span>
                 <span className="font-semibold text-[var(--text-primary)]">
-                  {formatWage(player.contract.weeklyWageNet)}/周
+                  {sanitizeOptionalDisplayText(role?.name) ?? player.position}
                 </span>
               </div>
-              <div className="flex items-center justify-between tabular-nums text-[11px] text-[var(--text-secondary)]">
-                <span>合同剩余</span>
+              <div
+                className="rounded-xl px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
+                  color: 'var(--accent-amber)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>生活棘轮开销仍在扣款，请尽快签约</span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1.5 text-[12px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--text-primary)] truncate">{safeClubName}</span>
+                <span className="text-[11.5px] text-[var(--text-muted)] shrink-0">{safeLeagueName}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--text-secondary)]">战术角色</span>
+                <span className="font-semibold text-[var(--text-primary)]">
+                  {sanitizeOptionalDisplayText(role?.name) ?? player.position}
+                </span>
+              </div>
+              <div className="flex items-center justify-between tabular-nums">
+                <span className="text-[var(--text-secondary)]">税后周薪</span>
+                <span className="font-display font-bold text-[14px] text-[var(--text-primary)]">
+                  {formatWage(safeWeeklyWage)}/周
+                </span>
+              </div>
+              <div className="flex items-center justify-between tabular-nums">
+                <span className="text-[var(--text-secondary)]">合同剩余</span>
                 <span
                   className="font-semibold"
                   style={{
@@ -330,244 +425,221 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
                         : 'var(--text-primary)',
                   }}
                 >
-                  {contractRemainingLabel}（至 {player.contract.endSeason + 1}夏）
+                  {contractRemainingLabel}（至 {sanitizeDisplayInt(player.contract.endSeason + 1, season + 1, 1900, 2300)}夏）
                 </span>
               </div>
-              <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-                <span>承诺地位</span>
-                <span className="font-semibold text-[var(--text-primary)]">{promisedMeta.label}</span>
-              </div>
-            </div>
-
-            {hasPlayingTimeWarning && (
-              <div
-                className="rounded-lg border px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 tabular-nums"
-                style={{
-                  borderColor: 'color-mix(in srgb, var(--accent-amber) 40%, transparent)',
-                  backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
-                  color: 'var(--accent-amber)',
-                }}
-              >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  出场率 {Math.round(promise.actualStartRatio * 100)}% 低于承诺预期
-                  {promise.justifiedTransferUnlocked ? '（已解锁正当转会申请）' : ''}
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--text-secondary)]">承诺地位</span>
+                <span className="font-semibold text-[var(--text-primary)]">
+                  {promisedMeta?.label ?? '—'}
                 </span>
               </div>
-            )}
-          </>
-        )}
-      </div>
 
-      {/* Manager Trust & Locker Room Tier */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-[var(--accent-sky)]" />
-            {isFreeAgent ? '个人状态与声望' : '教练信任与更衣室'}
-          </span>
-          {!isFreeAgent && (
-            <span
-              className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
-              style={{
-                color: 'var(--accent-emerald)',
-                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
-              }}
-            >
-              {lockerTier.label}
-            </span>
-          )}
-        </div>
-
-        {isFreeAgent ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
-            待签约求职期，暂无所属俱乐部教练组与更衣室关系。
-          </div>
-        ) : (
-          <>
-            {manager && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-[var(--text-secondary)] truncate flex items-center gap-1">
-                    <UserCheck className="w-3 h-3 text-[var(--text-muted)]" />
-                    {manager.name}
-                    <span className="text-[var(--text-muted)]">({manager.relationshipTag})</span>
-                  </span>
-                  <span className="font-bold tabular-nums text-[var(--text-primary)]">
-                    {Math.round(manager.trustInPlayer)}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.max(0, Math.min(100, manager.trustInPlayer))}%`,
-                      backgroundColor:
-                        manager.trustInPlayer >= 70
-                          ? 'var(--accent-emerald)'
-                          : manager.trustInPlayer >= 40
-                            ? 'var(--accent-gold)'
-                            : 'var(--accent-crimson)',
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
-              <span>更衣室支持度</span>
-              <span className="font-semibold text-[var(--text-primary)]">
-                {Math.round(player.lockerRoom.dressingRoomSupport)} / 100
-              </span>
-            </div>
-          </>
-        )}
-        <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] tabular-nums">
-          <span>士气 / 声望</span>
-          <span className="font-semibold text-[var(--text-primary)]">
-            {Math.round(player.morale)} / {Math.round(player.reputation)}
-          </span>
-        </div>
-      </div>
-
-      {/* Traits Capsule List */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
-        <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-          <Sparkles className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-          球员特性（{player.traits.length}）
-        </div>
-
-        {player.traits.length === 0 ? (
-          <p className="text-[11px] text-[var(--text-muted)]">尚未觉醒专属特性。</p>
-        ) : (
-          <div className="space-y-1.5">
-            {player.traits.map((pt) => {
-              const def = TRAITS_MAP[pt.id];
-              const stageMeta = getTraitStageMeta(pt.stage);
-              const xpMeta = getTraitXpProgress(pt);
-              const expanded = expandedTraitId === pt.id;
-              const catColor =
-                def?.category === 'positive'
-                  ? 'var(--accent-emerald)'
-                  : def?.category === 'negative'
-                    ? 'var(--accent-crimson)'
-                    : 'var(--accent-amber)';
-
-              return (
+              {hasPlayingTimeWarning && (
                 <div
-                  key={pt.id}
-                  className="rounded-xl border transition-colors overflow-hidden"
+                  className="mt-1 rounded-xl px-2.5 py-1.5 text-[11.5px] flex items-center gap-1.5 tabular-nums"
                   style={{
-                    borderColor: expanded
-                      ? `color-mix(in srgb, ${catColor} 45%, transparent)`
-                      : 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-elevated)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
+                    color: 'var(--accent-amber)',
                   }}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setExpandedTraitId(expanded ? null : pt.id)}
-                    className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--bg-hover)]"
-                    title={def?.stageEffects[pt.stage - 1] ?? def?.description}
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold truncate" style={{ color: catColor }}>
-                        {def?.name ?? pt.id}
-                      </span>
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0"
-                        style={{
-                          color: stageMeta.color,
-                          backgroundColor: `color-mix(in srgb, ${stageMeta.color} 14%, transparent)`,
-                        }}
-                      >
-                        {stageMeta.label}
-                      </span>
-                    </div>
-                    {expanded ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    )}
-                  </button>
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    出场率 {Math.round(clampPct(promise.actualStartRatio * 100))}% 低于承诺预期
+                    {promise.justifiedTransferUnlocked ? '（已解锁正当转会申请）' : ''}
+                  </span>
+                </div>
+              )}
 
-                  {expanded && (
-                    <div className="px-2.5 pb-2.5 pt-1 border-t border-[var(--border-subtle)] space-y-2 text-[11px]">
-                      <p className="text-[var(--text-secondary)] leading-relaxed">
-                        {def?.stageEffects[pt.stage - 1] ?? def?.description}
-                      </p>
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
-                          <span>下一阶段进度</span>
-                          <span>{xpMeta.label}</span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all"
-                            style={{ width: `${xpMeta.pct}%`, backgroundColor: stageMeta.color }}
-                          />
-                        </div>
-                      </div>
-                    </div>
+              {/* Manager & Locker Room Sub-section */}
+              <div className="pt-2.5 mt-2 border-t border-[var(--border-subtle)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-[var(--accent-sky)]" />
+                    更衣室定位
+                  </span>
+                  {lockerTier && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold"
+                      style={{
+                        color: 'var(--accent-emerald)',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
+                      }}
+                    >
+                      {lockerTier.label}
+                    </span>
                   )}
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
 
-      {/* Career Imprints & Personal Finance */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3">
-        {player.imprints.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-              <Shield className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-              生涯印记
+                {manager && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="text-[var(--text-secondary)] truncate flex items-center gap-1">
+                        <UserCheck className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                        <span className="truncate">{safeManagerName}</span>
+                        {safeManagerTag && (
+                          <span className="text-[var(--text-muted)] shrink-0">({safeManagerTag})</span>
+                        )}
+                      </span>
+                      <span className="font-display font-bold text-[13px] tabular-nums text-[var(--text-primary)] shrink-0 ml-1">
+                        {Math.round(safeManagerTrust)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${safeManagerTrust}%`,
+                          backgroundColor:
+                            safeManagerTrust >= 70
+                              ? 'var(--accent-emerald)'
+                              : safeManagerTrust >= 40
+                                ? 'var(--accent-gold)'
+                                : 'var(--accent-crimson)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                  <span>支持度</span>
+                  <span className="font-display font-bold text-[13px] text-[var(--text-primary)]">
+                    {Math.round(safeSupport)} / 100
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {player.imprints.map((imp) => {
-                const catalog = CAREER_IMPRINT_CATALOG[imp.id];
-                const tint =
-                  imp.polarity === 'positive'
+          )}
+        </section>
+
+        {/* Section 5: Traits & Career Imprints */}
+        <section className="p-3.5 space-y-2.5">
+          <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+            球员特性（{player.traits.length}）
+          </div>
+
+          {player.traits.length === 0 ? (
+            <p className="text-[11.5px] text-[var(--text-muted)]">尚未觉醒专属特性。</p>
+          ) : (
+            <div className="divide-y divide-[var(--border-subtle)] -mx-1">
+              {player.traits.map((pt) => {
+                const def = safeGet(TRAITS_MAP, pt.id);
+                const stageMeta = getTraitStageMeta(pt.stage);
+                const xpMeta = getTraitXpProgress(pt);
+                const expanded = expandedTraitId === pt.id;
+                const catColor =
+                  def?.category === 'positive'
                     ? 'var(--accent-emerald)'
-                    : imp.polarity === 'negative'
+                    : def?.category === 'negative'
                       ? 'var(--accent-crimson)'
                       : 'var(--accent-amber)';
+
                 return (
-                  <span
-                    key={`${imp.id}-${imp.earnedSeason}`}
-                    title={imp.description || catalog?.description}
-                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold border"
-                    style={{
-                      color: tint,
-                      borderColor: `color-mix(in srgb, ${tint} 36%, transparent)`,
-                      backgroundColor: `color-mix(in srgb, ${tint} 10%, transparent)`,
-                    }}
-                  >
-                    {imp.name || catalog?.name}
-                  </span>
+                  <div key={pt.id} className={expanded ? 'rounded-xl bg-[var(--bg-elevated)]/65' : ''}>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedTraitId(expanded ? null : pt.id)}
+                      className="w-full px-2 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--bg-hover)]/60 rounded-lg transition-colors"
+                      title={def?.stageEffects[pt.stage - 1] ?? def?.description}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold truncate" style={{ color: catColor }}>
+                          {def?.name ?? sanitizeOptionalDisplayText(pt.id) ?? '未知特性'}
+                        </span>
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[11px] font-bold shrink-0"
+                          style={{
+                            color: stageMeta.color,
+                            backgroundColor: `color-mix(in srgb, ${stageMeta.color} 14%, transparent)`,
+                          }}
+                        >
+                          {stageMeta.label}
+                        </span>
+                      </div>
+                      {expanded ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      )}
+                    </button>
+
+                    {expanded && (
+                      <div className="px-2 pb-2.5 pt-0.5 space-y-2 text-[11.5px]">
+                        <p className="text-[var(--text-secondary)] leading-relaxed">
+                          {def?.stageEffects[pt.stage - 1] ?? def?.description}
+                        </p>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                            <span>下一阶段进度</span>
+                            <span>{xpMeta.label}</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-[var(--bg-surface)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{ width: `${xpMeta.pct}%`, backgroundColor: stageMeta.color }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
-          </div>
-        )}
+          )}
 
-        <div className={player.imprints.length > 0 ? 'pt-2.5 border-t border-[var(--border-subtle)]' : ''}>
+          {player.imprints.length > 0 && (
+            <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-1.5">
+              <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+                生涯印记
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {player.imprints.map((imp) => {
+                  const catalog = safeGet(CAREER_IMPRINT_CATALOG, imp.id);
+                  const tint =
+                    imp.polarity === 'positive'
+                      ? 'var(--accent-emerald)'
+                      : imp.polarity === 'negative'
+                        ? 'var(--accent-crimson)'
+                        : 'var(--accent-amber)';
+                  return (
+                    <span
+                      key={`${imp.id}-${imp.earnedSeason}`}
+                      title={sanitizeOptionalDisplayText(imp.description) ?? catalog?.description}
+                      className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold"
+                      style={{
+                        color: tint,
+                        backgroundColor: `color-mix(in srgb, ${tint} 12%, transparent)`,
+                      }}
+                    >
+                      {sanitizeOptionalDisplayText(imp.name) ?? catalog?.name ?? '印记'}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Section 6: Personal Finance Footer */}
+        <section className="px-3.5 py-3 bg-[var(--bg-elevated)]/35">
           <div className="flex items-center justify-between text-xs mb-1">
-            <span className="text-[var(--text-secondary)] flex items-center gap-1">
+            <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
               <Banknote className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
               个人存款
             </span>
-            <span className="font-bold tabular-nums text-[var(--text-primary)]">
-              {formatMoney(player.finance.balance)}
+            <span className="font-display font-bold text-lg leading-none tabular-nums text-[var(--text-primary)]">
+              {formatMoney(safeBalance)}
             </span>
           </div>
-          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-            <span>生活方式：{lifestyle.label}</span>
-            <span>周开销 {formatMoney(player.finance.weeklyExpense)}</span>
+          <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] tabular-nums">
+            <span>生活方式：{lifestyle?.label ?? '—'}</span>
+            <span>周开销 {formatMoney(safeWeeklyExpense)}</span>
           </div>
-        </div>
+        </section>
       </div>
     </aside>
   );

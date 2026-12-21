@@ -14,7 +14,6 @@ import {
   Lock,
   RefreshCw,
   Search,
-  Shield,
   Sparkles,
   Star,
   UserCheck,
@@ -22,6 +21,7 @@ import {
 } from 'lucide-react';
 import type {
   BackgroundOrigin,
+  ClubData,
   CoreAttributes,
   CreationDraft,
   WeakFootLevel,
@@ -35,9 +35,12 @@ import {
   getAttrLabels,
 } from '../../engine/constants';
 import { COUNTRIES, COUNTRIES_MAP } from '../../data/countries';
+import { CLUBS_MAP } from '../../data/leagues';
 import { TRAITS_MAP, getRoleById, getRolesByPosition } from '../../data/rolesAndTraits';
 import { generateReadableSeed } from '../../engine/prng';
 import { useGameStore } from '../../store/useGameStore';
+import { ClubCrest } from '../common/ClubCrest';
+import { KitVisual } from '../common/KitVisual';
 import { PitchSelector } from '../common/PitchSelector';
 import { PlayerCard } from '../common/PlayerCard';
 import { RadarChart } from '../common/RadarChart';
@@ -51,10 +54,10 @@ const ORIGIN_DISPLAY: Record<BackgroundOrigin, { label: string; desc: string }> 
 };
 
 const STEPS = [
-  { id: 1, title: '身份与选位', desc: '姓名 · 国籍 · 球场定位' },
+  { id: 1, title: '身份与选位', desc: '战袍 · 姓名 · 定位' },
   { id: 2, title: '建档模式', desc: '深度球探 / 快速三选一' },
   { id: 3, title: '战术角色', desc: '细分模板与成长倾向' },
-  { id: 4, title: '球探拆封', desc: '潜力报告与青训签约' },
+  { id: 4, title: '球探拆封', desc: '机密档案与签约仪式' },
 ] as const;
 
 const ATTR_KEYS: (keyof CoreAttributes)[] = [
@@ -73,6 +76,31 @@ const CONFEDERATION_LABELS: Record<string, string> = {
   CAF: '非洲足联',
   CONCACAF: '中北美足联',
 };
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
+
+function getSafeClub(clubId: string | undefined): ClubData | undefined {
+  if (!clubId || typeof clubId !== 'string') return undefined;
+  return Object.prototype.hasOwnProperty.call(CLUBS_MAP, clubId) ? CLUBS_MAP[clubId] : undefined;
+}
+
+function getSafeCountry(code: string | undefined) {
+  if (code && Object.prototype.hasOwnProperty.call(COUNTRIES_MAP, code)) {
+    return COUNTRIES_MAP[code];
+  }
+  return COUNTRIES[0];
+}
+
+function getWeakFootLabel(lvl: WeakFootLevel): string {
+  if (lvl === 5) return '双足怪';
+  if (lvl >= 4) return '均衡熟练';
+  if (lvl === 3) return '尚可一用';
+  return '单脚倾向';
+}
 
 type CreationSubMode = 'deep' | 'quick3' | 'seed';
 
@@ -98,6 +126,7 @@ export const CreationWizard: React.FC = () => {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [step]);
+
   const [countryQuery, setCountryQuery] = useState('');
   const [subMode, setSubMode] = useState<CreationSubMode>(() =>
     creationDraft?.mode === 'seed' ? 'seed' : 'deep',
@@ -115,19 +144,13 @@ export const CreationWizard: React.FC = () => {
   const safePosition = creationDraft?.position ?? 'ST';
   const safeRoleId = creationDraft?.roleId ?? '';
 
-  const currentCountry = COUNTRIES_MAP[safeNationality] ?? COUNTRIES[0];
-  const positionRoles = useMemo(
-    () => getRolesByPosition(safePosition),
-    [safePosition],
-  );
+  const currentCountry = getSafeCountry(safeNationality);
+  const positionRoles = useMemo(() => getRolesByPosition(safePosition), [safePosition]);
   const activeRole = useMemo(
     () => getRoleById(safeRoleId) ?? positionRoles[0],
     [safeRoleId, positionRoles],
   );
-  const attrLabels = useMemo(
-    () => getAttrLabels(safePosition),
-    [safePosition],
-  );
+  const attrLabels = useMemo(() => getAttrLabels(safePosition), [safePosition]);
 
   const filteredCountries = useMemo(() => {
     const q = countryQuery.trim().toLowerCase();
@@ -150,6 +173,25 @@ export const CreationWizard: React.FC = () => {
       : profile?.academyOffers[0]?.clubId ?? '';
 
   const selectedOffer = profile?.academyOffers.find((o) => o.clubId === effectiveClubId) ?? null;
+  const selectedClub = selectedOffer ? getSafeClub(selectedOffer.clubId) : undefined;
+
+  const ambientStyle =
+    step === 4 && dossierRevealed && selectedClub
+      ? ({
+          '--club-glow-primary': safeHexColor(selectedClub.primaryColor, '#2dd48f'),
+          '--club-glow-secondary': safeHexColor(selectedClub.secondaryColor, '#5593ff'),
+        } as React.CSSProperties)
+      : ({
+          '--club-glow-primary': '#1e40af',
+          '--club-glow-secondary': '#2dd48f',
+        } as React.CSSProperties);
+
+  const debutAge =
+    profile?.origin === 'college_late_bloomer'
+      ? 20
+      : profile?.origin === 'grassroots_trial'
+        ? 18
+        : 17;
 
   const handleLoadQuickThree = (advanceBatch = false) => {
     setSubMode('quick3');
@@ -222,30 +264,30 @@ export const CreationWizard: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen pitch-bg flex flex-col">
-      {/* Top Wizard Header */}
-      <header className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-canvas)_88%,transparent)] backdrop-blur-sm">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-h-screen stadium-bg flex flex-col overflow-x-clip" style={ambientStyle}>
+      {/* Top Broadcast Wizard Header */}
+      <header className="sticky top-0 z-20 glass-hud border-x-0 border-t-0 rounded-none">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 min-w-0">
           <button
             type="button"
             onClick={handleBack}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             {step === 1 ? '返回标题页' : '上一步'}
           </button>
 
-          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
-            <span className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] min-w-0">
+            <span className="font-display text-sm font-bold tracking-wide px-2.5 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] whitespace-nowrap">
               {formatSeasonLabel(creationDraft.startYear)} 赛季
             </span>
-            <span className="hidden sm:inline-block px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[var(--text-muted)]">
+            <span className="hidden sm:inline-block px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[11px] text-[var(--text-muted)] truncate max-w-[180px]">
               种子：{creationDraft.seed}
             </span>
           </div>
         </div>
 
-        {/* Step Indicator Bar */}
+        {/* Step Indicator Rail */}
         <div className="max-w-5xl mx-auto px-4 sm:px-6 pb-3">
           <div className="grid grid-cols-4 gap-2">
             {STEPS.map((s) => {
@@ -260,33 +302,33 @@ export const CreationWizard: React.FC = () => {
                       setStep(s.id);
                     }
                   }}
-                  className="text-left group cursor-pointer"
+                  className="text-left group cursor-pointer min-w-0"
                 >
                   <div
                     className="h-1.5 rounded-full transition-colors mb-1.5"
                     style={{
                       backgroundColor: isCurrent
-                        ? 'var(--accent-emerald)'
+                        ? 'var(--accent-lime)'
                         : isDone
-                          ? 'color-mix(in srgb, var(--accent-emerald) 55%, transparent)'
+                          ? 'color-mix(in srgb, var(--accent-emerald) 65%, transparent)'
                           : 'var(--bg-hover)',
                     }}
                   />
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1 min-w-0">
                     <span
-                      className="text-[11px] font-bold tabular-nums"
+                      className="font-display text-xs font-bold shrink-0"
                       style={{
                         color: isCurrent
-                          ? 'var(--accent-emerald)'
+                          ? 'var(--accent-lime)'
                           : isDone
-                            ? 'var(--text-primary)'
+                            ? 'var(--accent-emerald)'
                             : 'var(--text-muted)',
                       }}
                     >
                       0{s.id}
                     </span>
                     <span
-                      className="text-xs font-semibold truncate"
+                      className="text-[11px] sm:text-xs font-semibold truncate"
                       style={{
                         color: isCurrent || isDone ? 'var(--text-primary)' : 'var(--text-muted)',
                       }}
@@ -294,7 +336,7 @@ export const CreationWizard: React.FC = () => {
                       {s.title}
                     </span>
                   </div>
-                  <div className="hidden sm:block text-[10px] text-[var(--text-muted)] truncate">
+                  <div className="hidden sm:block text-[11px] text-[var(--text-muted)] truncate">
                     {s.desc}
                   </div>
                 </button>
@@ -305,7 +347,7 @@ export const CreationWizard: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7 min-w-0">
         {/* Run 2 Challenge Guidance Banner */}
         {activeRun2Challenge && (
           <section
@@ -319,7 +361,7 @@ export const CreationWizard: React.FC = () => {
             <div className="flex items-start justify-between gap-2 min-w-0">
               <div className="space-y-1 min-w-0 flex-1">
                 <div
-                  className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
                   style={{ color: 'var(--accent-gold)' }}
                 >
                   <Compass className="h-3.5 w-3.5 shrink-0" />
@@ -330,14 +372,15 @@ export const CreationWizard: React.FC = () => {
                     {activeRun2Challenge.title}
                   </h2>
                   <span
-                    className="rounded px-2 py-0.5 text-[10px] font-semibold shrink-0"
+                    className="rounded-full px-2 py-0.5 text-[11px] font-semibold shrink-0"
                     style={{
                       backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
                       color: 'var(--accent-emerald)',
                     }}
                   >
-                    已预填：{COUNTRIES_MAP[activeRun2Challenge.suggestedNationality]?.name ?? activeRun2Challenge.suggestedNationality} ·{' '}
-                    {POSITION_META[activeRun2Challenge.suggestedPosition]?.name ?? activeRun2Challenge.suggestedPosition}
+                    已预填：{getSafeCountry(activeRun2Challenge.suggestedNationality).name} ·{' '}
+                    {POSITION_META[activeRun2Challenge.suggestedPosition]?.name ??
+                      activeRun2Challenge.suggestedPosition}
                   </span>
                 </div>
               </div>
@@ -376,233 +419,289 @@ export const CreationWizard: React.FC = () => {
           </section>
         )}
 
-        {/* ================= STEP 1: Identity & Pitch Position ================= */}
+        {/* ================= STEP 1: Debut Identity & Live Jersey Preview ================= */}
         {step === 1 && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-7 space-y-5">
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-5">
-                <div>
-                  <h2 className="text-lg font-bold text-[var(--text-primary)]">第一步：塑造球员身份</h2>
-                  <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                    国籍将影响欧盟劳工证资格、联赛边际税率及国家队舞台竞争强度。
-                  </p>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start animate-stage-in">
+            {/* Live Debut Kit Spotlight (Top on mobile, Top-Right on desktop) */}
+            <section
+              aria-label="职业首秀战袍实时预览"
+              className="lg:col-span-5 lg:col-start-8 lg:row-start-1 glass-hero rounded-2xl p-4 sm:p-5 min-w-0 overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--accent-lime)]">
+                  DEBUT KIT · 首秀战袍
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)] font-medium truncate">
+                  {currentCountry.name} · {currentCountry.code}
+                </span>
+              </div>
+
+              <div className="flex flex-row items-center gap-4 min-w-0">
+                <div className="shrink-0 flex items-center justify-center">
+                  <KitVisual
+                    clubId="debut_academy"
+                    playerName={creationDraft.name}
+                    shirtNumber={creationDraft.shirtNumber}
+                    primaryColor="#142d5e"
+                    secondaryColor="#c8f948"
+                    size="lg"
+                    className="w-[104px] h-[112px] sm:w-[132px] sm:h-[142px] lg:w-[152px] lg:h-[164px]"
+                  />
                 </div>
 
-                {/* Name + Shirt Number */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                  <div className="sm:col-span-9 space-y-1.5">
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)]">
-                      球员姓名
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        maxLength={28}
-                        value={creationDraft.name}
-                        onChange={(e) => updateCreationDraft({ name: e.target.value })}
-                        placeholder="输入姓名..."
-                        className="flex-1 h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
-                      />
-                      <button
-                        type="button"
-                        onClick={randomizeDraftName}
-                        className="h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-semibold text-[var(--accent-emerald)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                      >
-                        <Dices className="w-4 h-4" />
-                        随机姓名
-                      </button>
-                    </div>
-                  </div>
-                  <div className="sm:col-span-3 space-y-1.5">
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)]">
-                      球衣号码
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={99}
-                      value={creationDraft.shirtNumber}
-                      onChange={(e) => {
-                        const v = Math.max(1, Math.min(99, Number(e.target.value) || 1));
-                        updateCreationDraft({ shirtNumber: v });
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span
+                      className="font-display text-5xl sm:text-6xl font-black leading-none shrink-0"
+                      style={{ color: 'var(--accent-lime)' }}
+                    >
+                      #{creationDraft.shirtNumber}
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded-md text-xs font-bold shrink-0"
+                      style={{
+                        backgroundColor: 'color-mix(in srgb, var(--accent-sky) 18%, transparent)',
+                        color: 'var(--accent-sky)',
                       }}
-                      className="w-full h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm font-bold tabular-nums text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
-                    />
-                  </div>
-                </div>
-
-                {/* Preferred Foot & Weak Foot */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)]">
-                      惯用脚
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(['right', 'left'] as const).map((foot) => {
-                        const active = creationDraft.preferredFoot === foot;
-                        return (
-                          <button
-                            key={foot}
-                            type="button"
-                            onClick={() => updateCreationDraft({ preferredFoot: foot })}
-                            className="h-10 rounded-xl border text-sm font-semibold transition-colors cursor-pointer"
-                            style={{
-                              borderColor: active ? 'var(--accent-emerald)' : 'var(--border-subtle)',
-                              backgroundColor: active
-                                ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
-                                : 'var(--bg-elevated)',
-                              color: active ? 'var(--accent-emerald)' : 'var(--text-secondary)',
-                            }}
-                          >
-                            {foot === 'right' ? '右脚' : '左脚'}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)]">
-                      逆足能力（1~5 星）
-                    </label>
-                    <div className="h-10 px-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between">
-                      <div className="flex items-center gap-1">
-                        {([1, 2, 3, 4, 5] as WeakFootLevel[]).map((lvl) => {
-                          const filled = lvl <= creationDraft.weakFoot;
-                          return (
-                            <button
-                              key={lvl}
-                              type="button"
-                              onClick={() => updateCreationDraft({ weakFoot: lvl })}
-                              className="p-0.5 cursor-pointer"
-                              aria-label={`逆足 ${lvl} 星`}
-                            >
-                              <Star
-                                className="w-4 h-4 transition-colors"
-                                style={{
-                                  color: filled ? 'var(--accent-gold)' : 'var(--text-muted)',
-                                  fill: filled ? 'var(--accent-gold)' : 'transparent',
-                                }}
-                              />
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <span className="text-xs font-semibold text-[var(--text-secondary)] tabular-nums">
-                        {creationDraft.weakFoot === 5
-                          ? '双足怪'
-                          : creationDraft.weakFoot >= 4
-                            ? '均衡熟练'
-                            : creationDraft.weakFoot === 3
-                              ? '尚可一用'
-                              : '单脚倾向'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Nationality Selector */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-[var(--text-secondary)]">
-                      国籍（43 个足球国度）
-                    </label>
-                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                      已选：{currentCountry.name}
+                    >
+                      {creationDraft.position}
                     </span>
                   </div>
 
-                  {/* Active Country Quick Stats */}
-                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-sm text-[var(--text-primary)]">
-                        {currentCountry.name}
-                      </span>
-                      <span className="text-[var(--text-muted)]">({currentCountry.englishName})</span>
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
-                        style={{
-                          color: currentCountry.isEU ? 'var(--accent-emerald)' : 'var(--text-secondary)',
-                          backgroundColor: currentCountry.isEU
-                            ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
-                            : 'var(--bg-surface)',
-                        }}
-                      >
-                        {currentCountry.isEU ? '欧盟身份（无名额限制）' : '非欧盟'}
-                      </span>
+                  <div className="min-w-0">
+                    <div className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] break-words leading-snug">
+                      {creationDraft.name.trim() || '等待印制姓名'}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 tabular-nums text-[var(--text-secondary)]">
-                      <span>
-                        参考税率{' '}
-                        <strong className="text-[var(--text-primary)]">
-                          {Math.round(currentCountry.taxRate * 100)}%
-                        </strong>
-                      </span>
-                      <span>
-                        国家队实力{' '}
-                        <strong className="text-[var(--accent-gold)]">
-                          {currentCountry.nationalTeamStrength}
-                        </strong>
-                      </span>
-                      <span>{CONFEDERATION_LABELS[currentCountry.confederation]}</span>
+                    <div className="text-xs text-[var(--text-secondary)] truncate">
+                      {POSITION_META[creationDraft.position].name} · {activeRole?.name}
                     </div>
                   </div>
 
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <div className="pt-1.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
+                    <span className="font-medium">
+                      {creationDraft.preferredFoot === 'right' ? '右脚' : '左脚'}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5" aria-label={`逆足 ${creationDraft.weakFoot} 星`}>
+                      {([1, 2, 3, 4, 5] as WeakFootLevel[]).map((lvl) => (
+                        <Star
+                          key={lvl}
+                          className="w-3.5 h-3.5"
+                          style={{
+                            color: lvl <= creationDraft.weakFoot ? 'var(--accent-gold)' : 'var(--text-muted)',
+                            fill: lvl <= creationDraft.weakFoot ? 'var(--accent-gold)' : 'transparent',
+                          }}
+                        />
+                      ))}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Identity Form (Second on mobile, Full-height Left on desktop) */}
+            <div className="lg:col-span-7 lg:col-start-1 lg:row-start-1 lg:row-span-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-5 min-w-0">
+              <div className="space-y-1">
+                <h2 className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)]">
+                  第一步：塑造球员身份
+                </h2>
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+                  挑选你的姓名、背号与场上位置——你的第一件职业战袍将从这里印制。
+                </p>
+              </div>
+
+              {/* Name + Shirt Number */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 min-w-0">
+                <div className="sm:col-span-9 space-y-1.5 min-w-0">
+                  <label className="block text-xs font-semibold text-[var(--text-secondary)]">
+                    球员姓名
+                  </label>
+                  <div className="flex gap-2 min-w-0">
                     <input
                       type="text"
-                      value={countryQuery}
-                      onChange={(e) => setCountryQuery(e.target.value)}
-                      placeholder="检索国家名、英文名、代码或大洲..."
-                      className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
+                      maxLength={28}
+                      value={creationDraft.name}
+                      onChange={(e) => updateCreationDraft({ name: e.target.value })}
+                      placeholder="输入姓名..."
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-lime)]"
                     />
+                    <button
+                      type="button"
+                      onClick={randomizeDraftName}
+                      className="h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-semibold text-[var(--accent-emerald)] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+                    >
+                      <Dices className="w-4 h-4" />
+                      随机姓名
+                    </button>
                   </div>
+                </div>
+                <div className="sm:col-span-3 space-y-1.5 min-w-0">
+                  <label className="block text-xs font-semibold text-[var(--text-secondary)]">
+                    球衣号码
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={creationDraft.shirtNumber}
+                    onChange={(e) => {
+                      const v = Math.max(1, Math.min(99, Number(e.target.value) || 1));
+                      updateCreationDraft({ shirtNumber: v });
+                    }}
+                    className="font-display w-full h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-lg font-bold text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-lime)]"
+                  />
+                </div>
+              </div>
 
-                  <div className="max-h-52 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 pr-1">
-                    {filteredCountries.map((c) => {
-                      const active = c.code === creationDraft.nationality;
+              {/* Preferred Foot & Weak Foot */}
+              <div className="pt-4 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[var(--text-secondary)]">
+                    惯用脚
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['right', 'left'] as const).map((foot) => {
+                      const active = creationDraft.preferredFoot === foot;
                       return (
                         <button
-                          key={c.code}
+                          key={foot}
                           type="button"
-                          onClick={() => updateCreationDraft({ nationality: c.code })}
-                          className="rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer"
+                          onClick={() => updateCreationDraft({ preferredFoot: foot })}
+                          className="h-10 rounded-xl border text-sm font-semibold transition-colors cursor-pointer"
                           style={{
                             borderColor: active ? 'var(--accent-emerald)' : 'var(--border-subtle)',
                             backgroundColor: active
                               ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
                               : 'var(--bg-elevated)',
+                            color: active ? 'var(--accent-emerald)' : 'var(--text-secondary)',
                           }}
                         >
-                          <div className="flex items-center justify-between gap-1">
-                            <span
-                              className="text-xs font-semibold truncate"
-                              style={{ color: active ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
-                            >
-                              {c.name}
-                            </span>
-                            <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                              {c.code}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
-                            <span>{c.isEU ? 'EU' : '非EU'} · 税{Math.round(c.taxRate * 100)}%</span>
-                            <span>强{c.nationalTeamStrength}</span>
-                          </div>
+                          {foot === 'right' ? '右脚' : '左脚'}
                         </button>
                       );
                     })}
                   </div>
                 </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[var(--text-secondary)]">
+                    逆足能力（1~5 星）
+                  </label>
+                  <div className="h-10 px-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-0.5">
+                      {([1, 2, 3, 4, 5] as WeakFootLevel[]).map((lvl) => {
+                        const filled = lvl <= creationDraft.weakFoot;
+                        return (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => updateCreationDraft({ weakFoot: lvl })}
+                            className="p-0.5 cursor-pointer"
+                            aria-label={`逆足 ${lvl} 星`}
+                          >
+                            <Star
+                              className="w-4 h-4 transition-colors"
+                              style={{
+                                color: filled ? 'var(--accent-gold)' : 'var(--text-muted)',
+                                fill: filled ? 'var(--accent-gold)' : 'transparent',
+                              }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="text-xs font-semibold text-[var(--text-secondary)] whitespace-nowrap">
+                      {getWeakFootLabel(creationDraft.weakFoot)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Nationality Selector */}
+              <div className="pt-4 border-t border-[var(--border-subtle)] space-y-2.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[var(--text-secondary)]">
+                    国籍（43 个足球国度）
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums min-w-0">
+                    <span className="font-bold text-[var(--text-primary)]">{currentCountry.name}</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[11px] font-semibold"
+                      style={{
+                        color: currentCountry.isEU ? 'var(--accent-emerald)' : 'var(--text-secondary)',
+                        backgroundColor: currentCountry.isEU
+                          ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                          : 'var(--bg-elevated)',
+                      }}
+                    >
+                      {currentCountry.isEU ? '欧盟' : '非欧盟'}
+                    </span>
+                    <span className="text-[var(--text-muted)]">
+                      税率 <strong className="text-[var(--text-primary)]">{Math.round(currentCountry.taxRate * 100)}%</strong>
+                    </span>
+                    <span className="text-[var(--text-muted)]">
+                      实力 <strong className="text-[var(--accent-gold)]">{currentCountry.nationalTeamStrength}</strong>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={countryQuery}
+                    onChange={(e) => setCountryQuery(e.target.value)}
+                    placeholder="检索国家名、英文名、代码或大洲..."
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
+                  />
+                </div>
+
+                <div className="max-h-52 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 pr-1">
+                  {filteredCountries.map((c) => {
+                    const active = c.code === creationDraft.nationality;
+                    return (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => updateCreationDraft({ nationality: c.code })}
+                        className="rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer min-w-0"
+                        style={{
+                          borderColor: active ? 'var(--accent-emerald)' : 'var(--border-subtle)',
+                          backgroundColor: active
+                            ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                            : 'var(--bg-elevated)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-1 min-w-0">
+                          <span
+                            className="text-xs font-semibold truncate"
+                            style={{ color: active ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                          >
+                            {c.name}
+                          </span>
+                          <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+                            {c.code}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-1 text-[11px] text-[var(--text-muted)] tabular-nums">
+                          <span className="truncate">{c.isEU ? 'EU' : '非EU'} · 税{Math.round(c.taxRate * 100)}%</span>
+                          <span className="shrink-0">强{c.nationalTeamStrength}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  国籍将影响欧盟劳工证资格、联赛边际税率及国家队舞台竞争强度（{CONFEDERATION_LABELS[currentCountry.confederation]} · {currentCountry.englishName}）。
+                </p>
               </div>
             </div>
 
-            {/* Right: PitchSelector */}
-            <div className="lg:col-span-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3">
+            {/* PitchSelector (Third on mobile right below form, Bottom-Right on desktop) */}
+            <div className="lg:col-span-5 lg:col-start-8 lg:row-start-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-3 min-w-0">
               <div>
                 <h3 className="text-base font-bold text-[var(--text-primary)]">场上主打位置</h3>
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                  点击战术球场圆点切换 12 个标准位置，决定你的核心成长权重与候选战术角色。
+                  点击战术球场圆点切换 12 个标准位置，战袍与成长倾向将实时联动。
                 </p>
               </div>
               <PitchSelector
@@ -621,11 +720,13 @@ export const CreationWizard: React.FC = () => {
 
         {/* ================= STEP 2: Creation Mode Selection ================= */}
         {step === 2 && (
-          <div className="space-y-6">
-            <div>
-              <h2 className="text-lg font-bold text-[var(--text-primary)]">第二步：选择建档方式</h2>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                你可以稳扎稳打进行球探重随，也可以直接从三位差异化青训天才中择一启程。
+          <div className="space-y-6 animate-stage-in min-w-0">
+            <div className="space-y-1">
+              <h2 className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)]">
+                第二步：选择建档方式
+              </h2>
+              <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                你可以亲手打磨角色并拆封球探档案，也可以直接从三位新星模板中择一启程。
               </p>
             </div>
 
@@ -634,18 +735,18 @@ export const CreationWizard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSubMode('deep')}
-                className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer"
+                className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer min-w-0"
                 style={{
-                  borderColor: subMode === 'deep' ? 'var(--accent-emerald)' : 'var(--border-subtle)',
+                  borderColor: subMode === 'deep' ? 'var(--accent-lime)' : 'var(--border-subtle)',
                   backgroundColor:
                     subMode === 'deep'
-                      ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-surface))'
+                      ? 'color-mix(in srgb, var(--accent-emerald) 9%, var(--bg-surface))'
                       : 'var(--bg-surface)',
                 }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div
-                    className="w-9 h-9 rounded-xl flex items-center justify-center"
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
                     style={{
                       backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)',
                       color: 'var(--accent-emerald)',
@@ -653,8 +754,8 @@ export const CreationWizard: React.FC = () => {
                   >
                     <FileSearch className="w-5 h-5" />
                   </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--accent-emerald)] tabular-nums">
-                    重随预算：{creationDraft.rerollsRemaining} 次
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--accent-emerald)] tabular-nums">
+                    重随：{creationDraft.rerollsRemaining} 次
                   </span>
                 </div>
                 <div>
@@ -669,18 +770,18 @@ export const CreationWizard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleLoadQuickThree(false)}
-                className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer"
+                className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer min-w-0"
                 style={{
                   borderColor: subMode === 'quick3' ? 'var(--accent-gold)' : 'var(--border-subtle)',
                   backgroundColor:
                     subMode === 'quick3'
-                      ? 'color-mix(in srgb, var(--accent-gold) 10%, var(--bg-surface))'
+                      ? 'color-mix(in srgb, var(--accent-gold) 9%, var(--bg-surface))'
                       : 'var(--bg-surface)',
                 }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div
-                    className="w-9 h-9 rounded-xl flex items-center justify-center"
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
                     style={{
                       backgroundColor: 'color-mix(in srgb, var(--accent-gold) 16%, transparent)',
                       color: 'var(--accent-gold)',
@@ -688,8 +789,8 @@ export const CreationWizard: React.FC = () => {
                   >
                     <Wand2 className="w-5 h-5" />
                   </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--accent-gold)]">
-                    一键直达 Step 4
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--accent-gold)]">
+                    一键直达签约
                   </span>
                 </div>
                 <div>
@@ -704,26 +805,26 @@ export const CreationWizard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSubMode('seed')}
-                className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer"
+                className="text-left rounded-2xl border p-5 space-y-3 transition-all cursor-pointer min-w-0"
                 style={{
-                  borderColor: subMode === 'seed' ? 'var(--accent-amber)' : 'var(--border-subtle)',
+                  borderColor: subMode === 'seed' ? 'var(--accent-sky)' : 'var(--border-subtle)',
                   backgroundColor:
                     subMode === 'seed'
-                      ? 'color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface))'
+                      ? 'color-mix(in srgb, var(--accent-sky) 9%, var(--bg-surface))'
                       : 'var(--bg-surface)',
                 }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div
-                    className="w-9 h-9 rounded-xl flex items-center justify-center"
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
                     style={{
-                      backgroundColor: 'color-mix(in srgb, var(--accent-amber) 16%, transparent)',
-                      color: 'var(--accent-amber)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-sky) 16%, transparent)',
+                      color: 'var(--accent-sky)',
                     }}
                   >
                     <Sparkles className="w-5 h-5" />
                   </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--accent-amber)]">
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--accent-sky)]">
                     确定性世界线
                   </span>
                 </div>
@@ -736,9 +837,9 @@ export const CreationWizard: React.FC = () => {
               </button>
             </div>
 
-            {/* Submode expanded workspace */}
+            {/* Quick 3 Workspace */}
             {subMode === 'quick3' && (
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
+              <div className="space-y-4 pt-2 border-t border-[var(--border-subtle)]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-[var(--text-primary)]">三位新星候选档案</h3>
@@ -749,7 +850,7 @@ export const CreationWizard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleLoadQuickThree(true)}
-                    className="h-8 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--bg-hover)]"
+                    className="h-8 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--bg-hover)]"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     换一批候选
@@ -762,36 +863,49 @@ export const CreationWizard: React.FC = () => {
                     if (!cp) return null;
                     const originInfo = ORIGIN_DISPLAY[cp.origin];
                     const candRole = getRoleById(cand.roleId);
+                    const topOffer = cp.academyOffers[0];
+                    const offerClub = getSafeClub(topOffer?.clubId);
                     return (
                       <div
                         key={`${cand.seed}-${idx}`}
-                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 flex flex-col justify-between gap-3 hover:border-[var(--accent-gold)] transition-colors"
+                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col justify-between gap-3 hover:border-[var(--accent-gold)] transition-colors min-w-0"
                       >
-                        <div className="space-y-2.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <div className="font-bold text-base text-[var(--text-primary)]">
-                                {cand.name}
-                              </div>
-                              <div className="text-xs text-[var(--text-secondary)]">
-                                {cand.position} · {candRole?.name ?? POSITION_META[cand.position].name} ·{' '}
-                                {COUNTRIES_MAP[cand.nationality]?.name ?? cand.nationality}
+                        <div className="space-y-3 min-w-0">
+                          <div className="flex items-start justify-between gap-2 min-w-0">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ClubCrest
+                                clubId={topOffer?.clubId ?? `q3_${idx}`}
+                                clubName={topOffer?.clubName ?? 'FC'}
+                                primaryColor={offerClub?.primaryColor}
+                                secondaryColor={offerClub?.secondaryColor}
+                                size={36}
+                              />
+                              <div className="min-w-0">
+                                <div className="font-bold text-base text-[var(--text-primary)] truncate">
+                                  {cand.name}
+                                </div>
+                                <div className="text-xs text-[var(--text-secondary)] truncate">
+                                  {cand.position} · {candRole?.name ?? POSITION_META[cand.position].name}
+                                </div>
                               </div>
                             </div>
-                            <div className="text-right tabular-nums">
-                              <div className="text-[10px] text-[var(--text-muted)]">初始OVR</div>
-                              <div className="text-xl font-extrabold text-[var(--accent-gold)] leading-none">
+                            <div className="text-right shrink-0">
+                              <div className="text-[11px] text-[var(--text-muted)]">OVR</div>
+                              <div className="font-display text-3xl font-black text-[var(--accent-gold)] leading-none">
                                 {cp.ovr}
                               </div>
                             </div>
                           </div>
 
                           <div className="flex flex-wrap gap-1.5 text-[11px]">
-                            <span className="px-2 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-primary)] font-medium">
+                            <span className="px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium">
+                              {getSafeCountry(cand.nationality).name}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] font-medium">
                               {originInfo.label}
                             </span>
                             <span
-                              className="px-2 py-0.5 rounded font-semibold"
+                              className="px-2 py-0.5 rounded-full font-semibold"
                               style={{
                                 color: 'var(--accent-emerald)',
                                 backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
@@ -801,29 +915,31 @@ export const CreationWizard: React.FC = () => {
                             </span>
                           </div>
 
-                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed break-words">
                             风格模板：<strong className="text-[var(--text-primary)]">{cp.scoutReport.comparisonPlayer}</strong>
                           </p>
 
-                          <div className="flex flex-wrap gap-1">
-                            {cp.initialTraits.slice(0, 3).map((t) => {
-                              const def = TRAITS_MAP[t.id];
-                              return (
-                                <span
-                                  key={t.id}
-                                  className="px-1.5 py-0.5 rounded text-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                                >
-                                  {def?.name ?? t.id}
-                                </span>
-                              );
-                            })}
-                          </div>
+                          {cp.initialTraits.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {cp.initialTraits.slice(0, 3).map((t) => {
+                                const def = TRAITS_MAP[t.id];
+                                return (
+                                  <span
+                                    key={t.id}
+                                    className="px-2 py-0.5 rounded text-[11px] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                                  >
+                                    {def?.name ?? t.id}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
 
                         <button
                           type="button"
                           onClick={() => handlePickQuickCandidate(cand)}
-                          className="w-full h-9 rounded-lg font-semibold text-xs cursor-pointer transition-opacity hover:opacity-90"
+                          className="w-full h-9 rounded-xl font-bold text-xs cursor-pointer transition-opacity hover:opacity-90"
                           style={{
                             backgroundColor: 'var(--accent-gold)',
                             color: '#1b1404',
@@ -838,19 +954,20 @@ export const CreationWizard: React.FC = () => {
               </div>
             )}
 
+            {/* Seed Input Workspace */}
             {subMode === 'seed' && (
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3">
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3 min-w-0">
                 <h3 className="text-sm font-bold text-[var(--text-primary)]">自定义种子码</h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   相同种子码配合相同位置与战术角色，将稳定复现一致的球员初始属性与球探报告。
                 </p>
-                <div className="flex flex-wrap items-center gap-2 max-w-lg">
+                <div className="flex flex-wrap items-center gap-2 max-w-lg min-w-0">
                   <input
                     type="text"
                     value={customSeedInput}
                     onChange={(e) => setCustomSeedInput(e.target.value)}
                     placeholder="输入自定义种子字符串"
-                    className="flex-1 min-w-[200px] h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-amber)]"
+                    className="flex-1 min-w-[180px] h-10 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-sky)]"
                   />
                   <button
                     type="button"
@@ -867,10 +984,10 @@ export const CreationWizard: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleApplyCustomSeed}
-                    className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="h-10 px-4 rounded-xl text-xs font-bold cursor-pointer"
                     style={{
-                      backgroundColor: 'var(--accent-amber)',
-                      color: '#1b1203',
+                      backgroundColor: 'var(--accent-sky)',
+                      color: '#07142b',
                     }}
                   >
                     锁定种子
@@ -883,17 +1000,17 @@ export const CreationWizard: React.FC = () => {
 
         {/* ================= STEP 3: Tactical Role Selection ================= */}
         {step === 3 && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-bold text-[var(--text-primary)]">
+          <div className="space-y-5 animate-stage-in min-w-0">
+            <div className="flex flex-wrap items-end justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] break-words">
                   第三步：选择「{POSITION_META[creationDraft.position].name} ({creationDraft.position})」战术角色
                 </h2>
-                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                  不同角色拥有独立的六维成长权重，且决定你与未来主帅战术体系的契合度。
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                  不同角色拥有独立的六维成长权重，决定你与未来主帅战术体系的契合度。
                 </p>
               </div>
-              <span className="text-xs text-[var(--text-muted)]">
+              <span className="text-xs text-[var(--text-muted)] shrink-0">
                 当前选中：<strong className="text-[var(--accent-emerald)]">{activeRole?.name}</strong>
               </span>
             </div>
@@ -907,17 +1024,17 @@ export const CreationWizard: React.FC = () => {
                     key={role.id}
                     type="button"
                     onClick={() => updateCreationDraft({ roleId: role.id })}
-                    className="text-left rounded-2xl border p-5 space-y-4 transition-all cursor-pointer"
+                    className="text-left rounded-2xl border p-5 space-y-4 transition-all cursor-pointer min-w-0"
                     style={{
-                      borderColor: active ? 'var(--accent-emerald)' : 'var(--border-subtle)',
+                      borderColor: active ? 'var(--accent-lime)' : 'var(--border-subtle)',
                       backgroundColor: active
-                        ? 'color-mix(in srgb, var(--accent-emerald) 9%, var(--bg-surface))'
+                        ? 'color-mix(in srgb, var(--accent-emerald) 8%, var(--bg-surface))'
                         : 'var(--bg-surface)',
                     }}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2">
+                    <div className="flex items-start justify-between gap-3 min-w-0">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-2">
                           <h3 className="text-base font-bold text-[var(--text-primary)]">
                             {role.name}
                           </h3>
@@ -925,7 +1042,7 @@ export const CreationWizard: React.FC = () => {
                             {role.englishName}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                        <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)] break-words">
                           {role.description}
                         </p>
                       </div>
@@ -935,8 +1052,8 @@ export const CreationWizard: React.FC = () => {
                     </div>
 
                     {/* 6-dim weight bars */}
-                    <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">
+                    <div className="space-y-2 pt-3 border-t border-[var(--border-subtle)]">
+                      <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">
                         六维成长权重倾向
                       </div>
                       <div className="grid grid-cols-2 gap-x-4 gap-y-2">
@@ -944,10 +1061,10 @@ export const CreationWizard: React.FC = () => {
                           const w = role.attrWeights[k];
                           const pct = Math.round((w / maxWeight) * 100);
                           return (
-                            <div key={k} className="space-y-1">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="text-[var(--text-secondary)]">{attrLabels[k]}</span>
-                                <span className="tabular-nums font-semibold text-[var(--text-primary)]">
+                            <div key={k} className="space-y-1 min-w-0">
+                              <div className="flex items-center justify-between text-[11px] gap-1">
+                                <span className="text-[var(--text-secondary)] truncate">{attrLabels[k]}</span>
+                                <span className="font-display text-sm font-bold text-[var(--text-primary)] shrink-0">
                                   {w.toFixed(1)}
                                 </span>
                               </div>
@@ -957,8 +1074,8 @@ export const CreationWizard: React.FC = () => {
                                   style={{
                                     width: `${pct}%`,
                                     backgroundColor: active
-                                      ? 'var(--accent-emerald)'
-                                      : 'color-mix(in srgb, var(--accent-emerald) 60%, var(--text-muted))',
+                                      ? 'var(--accent-lime)'
+                                      : 'color-mix(in srgb, var(--accent-emerald) 65%, var(--text-muted))',
                                   }}
                                 />
                               </div>
@@ -970,11 +1087,11 @@ export const CreationWizard: React.FC = () => {
 
                     {/* Preferred Tactical Styles */}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] text-[var(--text-muted)] mr-1">适配主帅体系：</span>
+                      <span className="text-[11px] text-[var(--text-muted)] mr-0.5">适配体系：</span>
                       {role.preferredStyles.map((st) => (
                         <span
                           key={st}
-                          className="px-2 py-0.5 rounded-md text-[10px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                          className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                         >
                           {TACTICAL_STYLE_LABELS[st]}
                         </span>
@@ -987,11 +1104,11 @@ export const CreationWizard: React.FC = () => {
           </div>
         )}
 
-        {/* ================= STEP 4: Unseal Scout Dossier & Choose Club ================= */}
+        {/* ================= STEP 4: Sealed Scout Dossier & Club Signing Ceremony ================= */}
         {step === 4 && profile && (
-          <div className="space-y-6">
+          <div className="space-y-6 animate-stage-in min-w-0">
             {!dossierRevealed ? (
-              <div className="max-w-xl mx-auto my-8 rounded-2xl border border-[var(--accent-gold)]/50 bg-[var(--bg-surface)] p-8 text-center space-y-5 shadow-lg">
+              <div className="max-w-xl mx-auto my-6 sm:my-10 glass-hud rounded-3xl p-6 sm:p-9 text-center space-y-5 min-w-0 overflow-hidden">
                 <div
                   className="w-16 h-16 mx-auto rounded-2xl flex items-center justify-center border"
                   style={{
@@ -1002,28 +1119,32 @@ export const CreationWizard: React.FC = () => {
                 >
                   <Lock className="w-7 h-7" />
                 </div>
-                <div className="space-y-1.5">
-                  <div className="text-xs uppercase tracking-[0.2em] text-[var(--accent-gold)] font-semibold">
+
+                <div className="space-y-1.5 min-w-0">
+                  <div className="text-[11px] uppercase tracking-[0.22em] text-[var(--accent-gold)] font-bold">
                     CONFIDENTIAL · 机密球探档案
                   </div>
-                  <h2 className="text-2xl font-extrabold text-[var(--text-primary)]">
-                    {creationDraft.name}
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {currentCountry.name} · {creationDraft.position} · {activeRole?.name} · #{creationDraft.shirtNumber}
+                  <div className="flex items-center justify-center gap-2 min-w-0">
+                    <span className="font-display text-3xl font-black text-[var(--accent-lime)] shrink-0">
+                      #{creationDraft.shirtNumber}
+                    </span>
+                    <h2 className="text-2xl font-extrabold text-[var(--text-primary)] break-words min-w-0">
+                      {creationDraft.name}
+                    </h2>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                    {currentCountry.name} · {creationDraft.position} · {activeRole?.name}
                   </p>
                 </div>
-                <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                  球探团队已完成初步观察，并收集到 3 份来自不同发展平台的青训邀约。为保证拟真体验，报告中绝不展示隐藏潜力数值，一切由真实球场表现验证。
+
+                <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-muted)] max-w-md mx-auto">
+                  球探团队已完成实地观察，并带来 3 份不同发展平台的青训合同邀约。为保持拟真，报告绝不透露隐藏潜力数值，一切交由球场验证。
                 </p>
+
                 <button
                   type="button"
                   onClick={() => setDossierRevealed(true)}
-                  className="h-11 px-7 rounded-xl font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-transform hover:scale-[1.02]"
-                  style={{
-                    backgroundColor: 'var(--accent-gold)',
-                    color: '#1b1404',
-                  }}
+                  className="cta-stadium h-11 px-8 rounded-xl font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
                 >
                   <Eye className="w-4 h-4" />
                   拆封球探档案
@@ -1031,12 +1152,12 @@ export const CreationWizard: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* Top Reroll Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-                  <div className="flex items-center gap-2 text-xs">
-                    <Sparkles className="w-4 h-4 text-[var(--accent-gold)]" />
-                    <span className="font-semibold text-[var(--text-primary)]">球探档案已拆封</span>
-                    <span className="px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] tabular-nums">
+                {/* Top Broadcast Reroll Toolbar */}
+                <div className="glass-hud rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
+                    <Sparkles className="w-4 h-4 text-[var(--accent-gold)] shrink-0" />
+                    <span className="font-bold text-[var(--text-primary)]">球探档案已拆封</span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] tabular-nums">
                       剩余重随：{creationDraft.rerollsRemaining} 次
                     </span>
                   </div>
@@ -1054,7 +1175,7 @@ export const CreationWizard: React.FC = () => {
                         type="button"
                         disabled={creationDraft.rerollsRemaining <= 0}
                         onClick={() => handleReroll(dim)}
-                        className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
+                        className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <RefreshCw className="w-3 h-3" />
                         {label}
@@ -1064,26 +1185,29 @@ export const CreationWizard: React.FC = () => {
                 </div>
 
                 {/* Dossier Grid: PlayerCard + RadarChart + Fog-of-War Scout Report */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-                  <div className="lg:col-span-4 space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch min-w-0">
+                  <div className="lg:col-span-4 space-y-4 min-w-0">
                     <PlayerCard
                       name={creationDraft.name}
                       nationality={creationDraft.nationality}
                       nationalityLabel={currentCountry.name}
                       position={creationDraft.position}
                       shirtNumber={creationDraft.shirtNumber}
-                      age={selectedOffer ? profile.origin === 'college_late_bloomer' ? 20 : profile.origin === 'grassroots_trial' ? 18 : 17 : 17}
+                      age={debutAge}
                       ovr={profile.ovr}
                       preferredFoot={creationDraft.preferredFoot}
                       weakFoot={creationDraft.weakFoot}
                       roleName={activeRole?.name}
+                      clubId={selectedOffer?.clubId}
                       clubName={selectedOffer?.clubName}
+                      clubPrimaryColor={selectedClub?.primaryColor}
+                      clubSecondaryColor={selectedClub?.secondaryColor}
                       leagueName={selectedOffer?.leagueName}
                       potentialLabel={profile.scoutReport.perceivedPotentialLabel}
                       potentialTier={profile.scoutReport.perceivedPotentialTier}
                       scoutAccuracy={profile.scoutReport.accuracyLevel}
                     />
-                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex items-center justify-center">
+                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex items-center justify-center overflow-hidden">
                       <RadarChart
                         attributes={profile.attributes}
                         position={creationDraft.position}
@@ -1094,61 +1218,61 @@ export const CreationWizard: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="lg:col-span-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-5">
-                    <div className="space-y-4">
+                  <div className="lg:col-span-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-5 min-w-0">
+                    <div className="space-y-4 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
-                        <div>
-                          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-emerald)]">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-emerald)]">
                             球探机密报告 · 信息迷雾模式
                           </div>
-                          <h3 className="text-lg font-bold text-[var(--text-primary)] mt-0.5">
+                          <h3 className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-0.5 break-words">
                             {profile.scoutReport.perceivedPotentialLabel}
                           </h3>
                         </div>
-                        <span className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-secondary)]">
+                        <span className="px-2.5 py-1 rounded-full bg-[var(--bg-elevated)] text-xs font-medium text-[var(--text-secondary)] shrink-0">
                           准确度：{profile.scoutReport.accuracyLevel}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1">
-                          <div className="text-[var(--text-muted)]">出身背景</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pb-4 border-b border-[var(--border-subtle)]">
+                        <div className="space-y-1 min-w-0">
+                          <div className="text-[var(--text-muted)] font-medium">出身背景</div>
                           <div className="font-bold text-sm text-[var(--text-primary)]">
                             {ORIGIN_DISPLAY[profile.origin].label}
                           </div>
-                          <p className="text-[var(--text-secondary)] leading-relaxed">
+                          <p className="text-[var(--text-secondary)] leading-relaxed break-words">
                             {ORIGIN_DISPLAY[profile.origin].desc}
                           </p>
                         </div>
-                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1">
-                          <div className="text-[var(--text-muted)]">历史模板参考</div>
+                        <div className="space-y-1 min-w-0 sm:border-l sm:border-[var(--border-subtle)] sm:pl-4">
+                          <div className="text-[var(--text-muted)] font-medium">历史模板参考</div>
                           <div className="font-bold text-sm text-[var(--accent-gold)]">
                             {profile.scoutReport.comparisonPlayer}
                           </div>
-                          <p className="text-[var(--text-secondary)] leading-relaxed">
+                          <p className="text-[var(--text-secondary)] leading-relaxed break-words">
                             {profile.scoutReport.growthHint}
                           </p>
                         </div>
                       </div>
 
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 pb-4 border-b border-[var(--border-subtle)]">
                         <div className="text-xs font-semibold text-[var(--text-secondary)]">性格评估</div>
-                        <p className="text-xs leading-relaxed text-[var(--text-primary)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                        <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)] break-words">
                           {profile.scoutReport.personalitySummary}
                         </p>
                       </div>
 
                       {profile.scoutReport.scoutNotes.length > 0 && (
-                        <div className="space-y-1.5">
+                        <div className="space-y-1.5 pb-4 border-b border-[var(--border-subtle)]">
                           <div className="text-xs font-semibold text-[var(--text-secondary)]">球探实地评语</div>
                           <ul className="space-y-1.5">
                             {profile.scoutReport.scoutNotes.map((note, idx) => (
                               <li
                                 key={idx}
-                                className="text-xs text-[var(--text-secondary)] flex items-start gap-2"
+                                className="text-xs text-[var(--text-secondary)] flex items-start gap-2 min-w-0"
                               >
-                                <span className="text-[var(--accent-emerald)] mt-0.5">•</span>
-                                <span>{note}</span>
+                                <span className="text-[var(--accent-emerald)] mt-0.5 shrink-0">•</span>
+                                <span className="break-words">{note}</span>
                               </li>
                             ))}
                           </ul>
@@ -1161,9 +1285,11 @@ export const CreationWizard: React.FC = () => {
                           初始特性（随比赛与事件可进化：熟练 → 招牌 → 化境）
                         </div>
                         {profile.initialTraits.length === 0 ? (
-                          <div className="text-xs text-[var(--text-muted)]">暂无显著初始特性，将在职业赛场逐步觉醒。</div>
+                          <div className="text-xs text-[var(--text-muted)]">
+                            暂无显著初始特性，将在职业赛场逐步觉醒。
+                          </div>
                         ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             {profile.initialTraits.map((pt) => {
                               const def = TRAITS_MAP[pt.id];
                               const tint =
@@ -1175,21 +1301,21 @@ export const CreationWizard: React.FC = () => {
                               return (
                                 <div
                                   key={pt.id}
-                                  className="rounded-xl border p-2.5 space-y-1"
+                                  className="rounded-xl border p-2.5 space-y-1 min-w-0"
                                   style={{
-                                    borderColor: `color-mix(in srgb, ${tint} 35%, transparent)`,
-                                    backgroundColor: `color-mix(in srgb, ${tint} 8%, var(--bg-elevated))`,
+                                    borderColor: `color-mix(in srgb, ${tint} 32%, transparent)`,
+                                    backgroundColor: `color-mix(in srgb, ${tint} 7%, var(--bg-elevated))`,
                                   }}
                                 >
                                   <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-bold" style={{ color: tint }}>
+                                    <span className="text-xs font-bold truncate" style={{ color: tint }}>
                                       {def?.name ?? pt.id}
                                     </span>
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+                                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-secondary)] shrink-0">
                                       熟练
                                     </span>
                                   </div>
-                                  <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                                  <p className="text-[11px] text-[var(--text-secondary)] leading-snug break-words">
                                     {def?.description}
                                   </p>
                                 </div>
@@ -1210,7 +1336,7 @@ export const CreationWizard: React.FC = () => {
                         <select
                           value={selectedPackId}
                           onChange={(e) => setSelectedPackId(e.target.value)}
-                          className="h-9 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] cursor-pointer"
+                          className="h-9 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] cursor-pointer max-w-full"
                         >
                           <option value="">默认官方完整数据库</option>
                           {customPacks.map((p) => (
@@ -1224,85 +1350,122 @@ export const CreationWizard: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 3 Club Academy Offer Comparison Cards */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-[var(--accent-emerald)]" />
-                      选择签约青训俱乐部（三选一）
+                {/* 3 Club Academy Offer Signing Ceremony Cards */}
+                <section className="space-y-3 min-w-0" aria-label="青训签约邀约">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-[var(--accent-emerald)] shrink-0" />
+                      签约仪式：选择你的首家俱乐部（三选一）
                     </h3>
                     <span className="text-xs text-[var(--text-muted)]">
-                      权衡豪门平台、青训设施与一线队出场机会
+                      披上哪一件战袍，将定义你职业生涯的起点
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     {profile.academyOffers.map((offer) => {
                       const active = offer.clubId === effectiveClubId;
+                      const club = getSafeClub(offer.clubId);
+                      const pColor = safeHexColor(club?.primaryColor, '#1e3a8a');
+                      const sColor = safeHexColor(club?.secondaryColor, '#f4c868');
                       return (
                         <button
                           key={offer.clubId}
                           type="button"
                           onClick={() => setSelectedClubId(offer.clubId)}
-                          className="text-left rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-all cursor-pointer"
+                          className={`text-left rounded-2xl border p-4 flex flex-col justify-between gap-3.5 transition-all cursor-pointer min-w-0 overflow-hidden relative ${
+                            active ? 'glass-hero' : 'bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                          }`}
                           style={{
-                            borderColor: active ? 'var(--accent-emerald)' : 'var(--border-subtle)',
-                            backgroundColor: active
-                              ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-surface))'
-                              : 'var(--bg-surface)',
+                            borderColor: active ? 'var(--accent-lime)' : 'var(--border-subtle)',
+                            ...(active
+                              ? ({
+                                  '--club-glow-primary': pColor,
+                                  '--club-glow-secondary': sColor,
+                                } as React.CSSProperties)
+                              : undefined),
                           }}
                         >
-                          <div className="space-y-2.5">
+                          <div className="space-y-3 min-w-0 w-full">
+                            {/* Top Tag & Selected State */}
                             <div className="flex items-center justify-between gap-2">
                               <span
-                                className="px-2 py-0.5 rounded-md text-[10px] font-semibold"
+                                className="px-2 py-0.5 rounded-full text-[11px] font-semibold truncate"
                                 style={{
-                                  color: active ? 'var(--accent-emerald)' : 'var(--accent-gold)',
+                                  color: active ? 'var(--accent-lime)' : 'var(--accent-gold)',
                                   backgroundColor: active
-                                    ? 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)'
+                                    ? 'color-mix(in srgb, var(--accent-lime) 14%, transparent)'
                                     : 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
                                 }}
                               >
                                 {offer.tag}
                               </span>
-                              {active ? (
-                                <CheckCircle2 className="w-4 h-4 text-[var(--accent-emerald)] shrink-0" />
-                              ) : (
-                                <Shield className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                              {active && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--accent-lime)] shrink-0">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  已选定
+                                </span>
                               )}
                             </div>
 
-                            <div>
-                              <h4 className="text-base font-bold text-[var(--text-primary)]">
-                                {offer.clubName}
-                              </h4>
-                              <div className="text-xs text-[var(--text-secondary)]">
-                                {offer.leagueName}
+                            {/* Real Club Crest + Personalized Club Kit Visual */}
+                            <div className="flex items-center justify-between gap-2 py-1 min-w-0">
+                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                <ClubCrest
+                                  clubId={offer.clubId}
+                                  clubName={offer.clubName}
+                                  primaryColor={club?.primaryColor}
+                                  secondaryColor={club?.secondaryColor}
+                                  size={44}
+                                />
+                                <div className="min-w-0">
+                                  <h4 className="text-base font-extrabold text-[var(--text-primary)] leading-tight break-words">
+                                    {offer.clubName}
+                                  </h4>
+                                  <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
+                                    {offer.leagueName}
+                                  </div>
+                                </div>
                               </div>
+                              <KitVisual
+                                clubId={offer.clubId}
+                                clubName={offer.clubName}
+                                playerName={creationDraft.name}
+                                shirtNumber={creationDraft.shirtNumber}
+                                primaryColor={club?.primaryColor}
+                                secondaryColor={club?.secondaryColor}
+                                size="sm"
+                                className="w-[62px] h-[68px] sm:w-[70px] sm:h-[76px]"
+                              />
                             </div>
 
-                            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                            <p className="text-xs leading-relaxed text-[var(--text-secondary)] break-words">
                               {offer.pitch}
                             </p>
 
-                            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                            {/* Clean Hairline Offer Terms */}
+                            <div className="pt-2.5 border-t border-[var(--border-subtle)] grid grid-cols-2 gap-x-3 gap-y-2 text-[11px]">
                               <div>
                                 <div className="text-[var(--text-muted)]">俱乐部声望</div>
-                                <div className="font-bold text-[var(--text-primary)]">{offer.clubReputation}</div>
+                                <div className="font-display text-lg font-bold text-[var(--text-primary)] leading-tight">
+                                  {offer.clubReputation}
+                                </div>
                               </div>
                               <div>
                                 <div className="text-[var(--text-muted)]">青训设施</div>
-                                <div className="font-bold text-[var(--accent-emerald)]">{offer.youthFacility}</div>
+                                <div className="font-display text-lg font-bold text-[var(--accent-emerald)] leading-tight">
+                                  {offer.youthFacility}
+                                </div>
                               </div>
                               <div>
                                 <div className="text-[var(--text-muted)]">税后周薪</div>
-                                <div className="font-bold text-[var(--text-primary)]">
+                                <div className="font-display text-base font-bold text-[var(--text-primary)] leading-tight">
                                   {formatMoney(offer.initialTerms.weeklyWageNet)}/周
                                 </div>
                               </div>
                               <div>
-                                <div className="text-[var(--text-muted)]">合同年限</div>
-                                <div className="font-bold text-[var(--text-primary)]">
+                                <div className="text-[var(--text-muted)]">合同期限</div>
+                                <div className="font-semibold text-[var(--text-primary)] leading-tight mt-0.5">
                                   {offer.initialTerms.years} 年 ·{' '}
                                   {SQUAD_STATUS_META[offer.initialTerms.squadStatus].label}
                                 </div>
@@ -1310,14 +1473,14 @@ export const CreationWizard: React.FC = () => {
                             </div>
                           </div>
 
-                          <div className="pt-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+                          <div className="pt-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] w-full break-words">
                             发展路线：<span className="text-[var(--text-primary)] font-medium">{offer.expectedPath}</span>
                           </div>
                         </button>
                       );
                     })}
                   </div>
-                </div>
+                </section>
               </>
             )}
           </div>
@@ -1325,12 +1488,12 @@ export const CreationWizard: React.FC = () => {
       </main>
 
       {/* Bottom Sticky Navigation Footer */}
-      <footer className="sticky bottom-0 z-20 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-canvas)_92%,transparent)] backdrop-blur-sm">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <footer className="sticky bottom-0 z-20 glass-hud border-x-0 border-b-0 rounded-none safe-bottom">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 min-w-0">
           <button
             type="button"
             onClick={handleBack}
-            className="h-10 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-10 px-3.5 sm:px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs sm:text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             {step === 1 ? '取消建档' : '上一步'}
@@ -1340,11 +1503,7 @@ export const CreationWizard: React.FC = () => {
             <button
               type="button"
               onClick={handleNext}
-              className="h-10 px-6 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-90"
-              style={{
-                backgroundColor: 'var(--accent-emerald)',
-                color: '#062016',
-              }}
+              className="cta-stadium h-10 px-6 rounded-xl text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
               {step === 3 ? '前往球探报告' : '下一步'}
               <ArrowRight className="w-4 h-4" />
@@ -1354,18 +1513,20 @@ export const CreationWizard: React.FC = () => {
               type="button"
               disabled={!dossierRevealed || !effectiveClubId || submitting}
               onClick={() => void handleConfirmCareer()}
-              className="h-10 px-6 rounded-xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-opacity hover:opacity-90"
-              style={{
-                backgroundColor: 'var(--accent-emerald)',
-                color: '#062016',
-              }}
+              className={
+                dossierRevealed && effectiveClubId && !submitting
+                  ? 'cta-stadium h-10 px-5 sm:px-6 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer min-w-0 max-w-[68%] sm:max-w-none'
+                  : 'h-10 px-5 sm:px-6 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-not-allowed min-w-0 max-w-[68%] sm:max-w-none'
+              }
             >
-              <UserCheck className="w-4 h-4" />
-              {!dossierRevealed
-                ? '请先拆封球探档案'
-                : submitting
-                  ? '正在签约...'
-                  : `签约启程${selectedOffer ? ` · ${selectedOffer.clubName}` : ''}`}
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {!dossierRevealed
+                  ? '请先拆封球探档案'
+                  : submitting
+                    ? '正在签约...'
+                    : `签约启程${selectedOffer ? ` · ${selectedOffer.clubName}` : ''}`}
+              </span>
             </button>
           )}
         </div>

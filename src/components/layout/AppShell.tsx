@@ -28,9 +28,10 @@ import {
 } from '../../engine/constants';
 import { COUNTRIES_MAP } from '../../data/countries';
 import { safeGet } from '../../engine/safeLookup';
-import { sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
+import { sanitizeDisplayInt, sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
 import { useGameStore, type ActiveTab } from '../../store/useGameStore';
 import { LeftDossier } from './LeftDossier';
+import { ClubCrest } from '../common/ClubCrest';
 import { StealthTableView, type StealthTab } from '../common/StealthTableView';
 
 import { ScheduleMatchTab } from '../tabs/ScheduleMatchTab';
@@ -67,6 +68,12 @@ function mapStoreTabToWorkbench(tab: ActiveTab): WorkbenchTabId {
   if (tab === 'locker' || tab === 'news') return 'locker';
   if (tab === 'world') return 'world';
   return 'archive';
+}
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw.trim()) ? raw.trim() : fallback;
 }
 
 const TUTORIAL_TIPS = [
@@ -563,59 +570,97 @@ export const AppShell: React.FC = () => {
   // ==================== STANDARD DARK / LIGHT WORKBENCH ====================
   const isLight = theme === 'light';
   const tutorialTip = TUTORIAL_TIPS[Math.min(TUTORIAL_TIPS.length - 1, Math.max(0, game.tutorialStep % TUTORIAL_TIPS.length))];
+  const clubGlowPrimary = isFreeAgent
+    ? '#475569'
+    : safeHexColor(club?.primaryColor, '#2dd48f');
+  const clubGlowSecondary = isFreeAgent
+    ? '#334155'
+    : safeHexColor(club?.secondaryColor, '#5593ff');
+  const safeClubDisplayName = isFreeAgent
+    ? '自由球员'
+    : sanitizeOptionalDisplayText(club?.shortName ?? club?.name) ?? 'FC';
+  const safeSeason = sanitizeDisplayInt(season, 2025, 1900, 2200);
+  const safeWeek = sanitizeDisplayInt(week, 1, 1, 53);
+
+  const stadiumThemeVars = {
+    '--club-glow-primary': clubGlowPrimary,
+    '--club-glow-secondary': clubGlowSecondary,
+  } as React.CSSProperties;
 
   return (
-    <div className="min-h-[100dvh] pitch-bg flex flex-col overflow-x-clip">
-      {/* Top Global Toolbar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-canvas)_88%,transparent)] backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2">
-          {/* Left: Title home + Date + Club + Transfer Window */}
+    <div
+      className="min-h-[100dvh] stadium-bg flex flex-col overflow-x-clip"
+      style={stadiumThemeVars}
+    >
+      {/* Top Global Broadcast Glass HUD */}
+      <header className="sticky top-0 z-30 glass-hud !border-x-0 !border-t-0">
+        <div className="max-w-[1440px] mx-auto px-2.5 sm:px-5 h-[60px] flex items-center justify-between gap-2">
+          {/* Left: Title home + Club Crest + Date + Transfer Window */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={returnToTitle}
               title="返回标题页"
               aria-label="返回标题页"
-              className="h-8 px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0"
+              className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_72%,transparent)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 transition-colors"
             >
               <Home className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">标题页</span>
             </button>
 
-            <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm">
-              <span className="font-bold text-[var(--text-primary)] tabular-nums whitespace-nowrap">
-                {seasonLabel}
-              </span>
-              <span className="hidden md:inline text-[var(--text-muted)]">·</span>
-              <span className="hidden md:inline text-[var(--text-secondary)] tabular-nums whitespace-nowrap">
-                {calendarLabel}
-              </span>
-              <span className="hidden lg:inline text-[var(--text-muted)]">|</span>
-              <span className="hidden sm:inline font-semibold text-[var(--text-primary)] truncate max-w-[140px]">
-                {isFreeAgent ? '自由球员' : club?.shortName ?? club?.name}
-              </span>
-              <span
-                className="px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap border"
-                style={{
-                  color: windowOpen
-                    ? summerOpen
-                      ? 'var(--accent-emerald)'
-                      : 'var(--accent-amber)'
-                    : 'var(--text-muted)',
-                  borderColor: windowOpen
-                    ? summerOpen
-                      ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-amber) 40%, transparent)'
-                    : 'var(--border-subtle)',
-                  backgroundColor: windowOpen
-                    ? summerOpen
-                      ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'
-                    : 'var(--bg-surface)',
-                }}
-              >
-                {windowLabel}
-              </span>
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+              <ClubCrest
+                clubId={registeredClubId ?? 'fa'}
+                clubName={safeClubDisplayName}
+                primaryColor={club?.primaryColor}
+                secondaryColor={club?.secondaryColor}
+                isFreeAgent={isFreeAgent}
+                size={32}
+                className="w-7 h-7 sm:w-8 sm:h-8 drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)]"
+              />
+              <div className="flex flex-col min-w-0 leading-tight">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <span className="font-semibold text-xs sm:text-sm text-[var(--text-primary)] truncate max-w-[116px] sm:max-w-[180px]">
+                    {safeClubDisplayName}
+                  </span>
+                  <span
+                    className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap border"
+                    style={{
+                      color: windowOpen
+                        ? summerOpen
+                          ? 'var(--accent-emerald)'
+                          : 'var(--accent-amber)'
+                        : 'var(--text-muted)',
+                      borderColor: windowOpen
+                        ? summerOpen
+                          ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
+                          : 'color-mix(in srgb, var(--accent-amber) 40%, transparent)'
+                        : 'var(--border-subtle)',
+                      backgroundColor: windowOpen
+                        ? summerOpen
+                          ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
+                          : 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'
+                        : 'color-mix(in srgb, var(--bg-surface) 65%, transparent)',
+                    }}
+                  >
+                    {windowLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] min-w-0">
+                  <span className="font-display font-bold tracking-wide text-[12.5px] text-[var(--text-primary)] whitespace-nowrap">
+                    {seasonLabel} · W{safeWeek}
+                  </span>
+                  <span className="hidden md:inline text-[var(--text-muted)]">·</span>
+                  <span className="hidden md:inline tabular-nums whitespace-nowrap text-[var(--text-secondary)]">
+                    {calendarLabel}
+                  </span>
+                  <span className="hidden lg:inline text-[var(--text-muted)]">·</span>
+                  <span className="hidden lg:inline truncate text-[var(--text-muted)]">
+                    {isFreeAgent ? '待签约' : (league?.shortName ?? league?.name ?? '')}
+                  </span>
+                  <span className="sr-only">{safeSeason}</span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -626,7 +671,7 @@ export const AppShell: React.FC = () => {
               onClick={() => void handleCopySeed()}
               title="点击复制种子码"
               aria-label={`复制种子码 ${game.seed}`}
-              className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] items-center gap-1.5 cursor-pointer"
+              className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_72%,transparent)] text-[11.5px] font-mono text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] items-center gap-1.5 cursor-pointer transition-colors"
             >
               {seedCopied ? (
                 <Check className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
@@ -641,7 +686,7 @@ export const AppShell: React.FC = () => {
               onClick={() => setTheme(isLight ? 'dark' : 'light')}
               title={isLight ? '切换深色主题' : '切换浅色主题'}
               aria-label={isLight ? '切换深色主题' : '切换浅色主题'}
-              className="h-8 px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1 text-xs cursor-pointer"
+              className="h-8 w-8 rounded-lg border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_72%,transparent)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center justify-center cursor-pointer transition-colors"
             >
               {isLight ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             </button>
@@ -651,7 +696,7 @@ export const AppShell: React.FC = () => {
               onClick={toggleStealthMode}
               title="一键切换为纯文本表格摸鱼界面"
               aria-label="切换摸鱼模式"
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+              className="h-8 px-2 sm:px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_72%,transparent)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
             >
               <EyeOff className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">摸鱼模式</span>
@@ -671,7 +716,7 @@ export const AppShell: React.FC = () => {
                 }}
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden xs:inline sm:inline">存档异常</span>
+                <span className="hidden sm:inline">存档异常</span>
               </button>
             )}
 
@@ -680,7 +725,7 @@ export const AppShell: React.FC = () => {
               onClick={() => setSaveModalOpen(true)}
               title="存档与数据中心"
               aria-label="打开存档与数据中心"
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+              className="h-8 px-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors"
             >
               <Save className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
               <span className="hidden sm:inline">存档</span>
@@ -702,7 +747,7 @@ export const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab(hasLiveMatch || hasLoanBuyout ? 'hub' : 'contract')}
-                className="px-2.5 py-0.5 rounded-md text-[11px] font-bold cursor-pointer shrink-0"
+                className="px-2.5 py-0.5 rounded-md text-[11.5px] font-bold cursor-pointer shrink-0"
                 style={{
                   backgroundColor: hasLoanBuyout ? 'var(--accent-gold)' : hasLiveMatch ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
                   color: hasLiveMatch || hasLoanBuyout ? '#0a120d' : '#ffffff',
@@ -740,7 +785,7 @@ export const AppShell: React.FC = () => {
       </header>
 
       {/* Mobile Collapsible Player Dossier Trigger */}
-      <div className="lg:hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+      <div className="lg:hidden border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_86%,transparent)] backdrop-blur-sm px-3 py-2">
         <button
           type="button"
           onClick={() => setMobileDossierOpen((v) => !v)}
@@ -748,19 +793,20 @@ export const AppShell: React.FC = () => {
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span
-              className="px-2 py-0.5 rounded font-bold text-xs tabular-nums"
+              className="px-2 py-0.5 rounded-lg font-display font-bold text-base leading-tight tabular-nums border"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)',
-                color: 'var(--accent-emerald)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-lime) 14%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-lime) 32%, transparent)',
+                color: isLight ? 'var(--accent-emerald)' : 'var(--accent-lime)',
               }}
             >
-              {player.ovr}
+              {sanitizeDisplayInt(player.ovr, 60, 1, 99)}
             </span>
             <div className="min-w-0">
               <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                {player.name} · {player.position}
+                {sanitizeOptionalDisplayText(player.name) ?? '无名球员'} · {player.position}
               </div>
-              <div className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
+              <div className="text-[11.5px] text-[var(--text-secondary)] truncate tabular-nums">
                 {calendarLabel} · 体能 {Math.round(player.medical.condition)}% · ACWR{' '}
                 {player.medical.acwr.toFixed(2)}
               </div>
@@ -773,7 +819,7 @@ export const AppShell: React.FC = () => {
         </button>
 
         {mobileDossierOpen && (
-          <div className="pt-3 pb-1 border-t border-[var(--border-subtle)] mt-2">
+          <div className="pt-3 pb-1 border-t border-[var(--border-subtle)] mt-2 animate-stage-in">
             <LeftDossier compact />
           </div>
         )}
@@ -782,16 +828,16 @@ export const AppShell: React.FC = () => {
       {/* Main Two-Column Desktop Layout */}
       <div className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8 flex items-start gap-5">
         {/* Desktop Sticky Left Dossier */}
-        <div className="hidden lg:block w-[320px] shrink-0 sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1">
+        <div className="hidden lg:block w-[320px] shrink-0 sticky top-[76px] max-h-[calc(100vh-92px)] overflow-y-auto pr-1">
           <LeftDossier />
         </div>
 
         {/* Right Main Workbench */}
         <main className="flex-1 min-w-0 space-y-4">
-          {/* Desktop 6-Tab Navigation Bar */}
+          {/* Desktop 6-Tab Broadcast Navigation Bar */}
           <nav
             aria-label="主工作台导航"
-            className="hidden lg:flex items-center gap-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+            className="hidden lg:flex items-center gap-1 rounded-2xl glass-hud p-1.5"
           >
             {TAB_ITEMS.map((tab) => {
               const Icon = tab.icon;
@@ -815,18 +861,25 @@ export const AppShell: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.storeTab)}
-                  className="relative flex-1 h-10 px-3 rounded-xl text-xs xl:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                  aria-current={active ? 'page' : undefined}
+                  className="relative flex-1 h-10 px-3 rounded-xl text-xs xl:text-sm font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-all cursor-pointer"
                   style={{
                     backgroundColor: active
-                      ? 'color-mix(in srgb, var(--accent-emerald) 16%, var(--bg-elevated))'
+                      ? 'color-mix(in srgb, var(--bg-elevated) 92%, transparent)'
                       : 'transparent',
-                    color: active ? 'var(--accent-emerald)' : 'var(--text-secondary)',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    boxShadow: active
+                      ? 'inset 0 1px 0 rgba(255,255,255,0.12), 0 6px 16px -10px rgba(0,0,0,0.6)'
+                      : 'none',
                   }}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon
+                    className="w-4 h-4 shrink-0 transition-colors"
+                    aria-hidden="true"
+                  />
                   <span>{tab.label}</span>
                   {badgeCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none tabular-nums bg-[var(--accent-amber)] text-[#1b1203]">
+                    <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold leading-none tabular-nums bg-[var(--accent-gold)] text-[#1a1302]">
                       {badgeCount}
                     </span>
                   )}
@@ -836,13 +889,22 @@ export const AppShell: React.FC = () => {
                       style={{ backgroundColor: dotColor }}
                     />
                   )}
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-0.5 inset-x-4 h-[2px] rounded-full"
+                      style={{
+                        backgroundColor: isLight ? 'var(--accent-emerald)' : 'var(--accent-lime)',
+                      }}
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
 
           {/* Active Tab Content */}
-          <div className="min-w-0">
+          <div key={currentTab} className="min-w-0 animate-stage-in">
             {currentTab === 'schedule' && <ScheduleMatchTab />}
             {currentTab === 'training' && <TrainingMedicalTab />}
             {currentTab === 'contract' && <ContractTransferTab />}
@@ -856,7 +918,7 @@ export const AppShell: React.FC = () => {
       {/* Mobile Fixed Bottom 6-Tab Bar */}
       <nav
         aria-label="移动端底部导航"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-md grid grid-cols-6 min-h-16 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))]"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 glass-hud !border-x-0 !border-b-0 !shadow-none grid grid-cols-6 min-h-16 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] safe-bottom"
       >
         {TAB_ITEMS.map((tab) => {
           const Icon = tab.icon;
@@ -874,15 +936,29 @@ export const AppShell: React.FC = () => {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.storeTab)}
-              className="relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer"
+              aria-current={active ? 'page' : undefined}
+              className="relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer min-w-0"
               style={{
-                color: active ? 'var(--accent-emerald)' : 'var(--text-muted)',
+                color: active
+                  ? isLight
+                    ? 'var(--accent-emerald)'
+                    : 'var(--accent-lime)'
+                  : 'var(--text-secondary)',
               }}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-1.5 inset-x-2.5 h-[2px] rounded-full"
+                  style={{
+                    backgroundColor: isLight ? 'var(--accent-emerald)' : 'var(--accent-lime)',
+                  }}
+                />
+              )}
               <div className="relative">
                 <Icon className="w-4 h-4" />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 px-1 rounded-full text-[9px] font-bold bg-[var(--accent-amber)] text-[#1b1203] tabular-nums">
+                  <span className="absolute -top-1.5 -right-2.5 px-1 rounded-full text-[10px] font-bold leading-tight bg-[var(--accent-gold)] text-[#1a1302] tabular-nums">
                     {badgeCount}
                   </span>
                 )}

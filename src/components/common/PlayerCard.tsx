@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, Shield, Sparkles, Star } from 'lucide-react';
+import { Award, Sparkles, Star } from 'lucide-react';
 import type {
   CareerImprint,
   FootPreference,
@@ -9,6 +9,9 @@ import type {
 } from '../../engine/types';
 import { POSITION_META } from '../../engine/constants';
 import { sanitizeDisplayInt, sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
+import { safeGet } from '../../engine/safeLookup';
+import { ClubCrest } from './ClubCrest';
+import { KitVisual } from './KitVisual';
 
 export interface PlayerCardProps {
   name: string;
@@ -21,9 +24,11 @@ export interface PlayerCardProps {
   preferredFoot: FootPreference;
   weakFoot: WeakFootLevel;
   roleName?: string;
+  clubId?: string;
   clubName?: string;
   clubPrimaryColor?: string;
   clubSecondaryColor?: string;
+  isFreeAgent?: boolean;
   leagueName?: string;
   potentialLabel?: string;
   potentialTier?: 1 | 2 | 3 | 4 | 5;
@@ -37,6 +42,12 @@ export interface PlayerCardProps {
 
 type CardTier = 'bronze' | 'silver' | 'gold' | 'legend';
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
+
 const TIER_META: Record<
   CardTier,
   { className: string; label: string; accentVar: string }
@@ -49,7 +60,7 @@ const TIER_META: Record<
   silver: {
     className: 'card-tier-silver',
     label: '白银球员',
-    accentVar: '#94a3b8',
+    accentVar: 'var(--text-secondary)',
   },
   gold: {
     className: 'card-tier-gold',
@@ -71,7 +82,7 @@ function resolveTier(ovr: number, isBallonDorWinner?: boolean): CardTier {
 }
 
 function getGroupAccentVar(pos: Position): string {
-  const g = POSITION_META[pos].group;
+  const g = safeGet(POSITION_META, pos)?.group ?? 'ATT';
   if (g === 'ATT') return 'var(--accent-crimson)';
   if (g === 'MID') return 'var(--accent-emerald)';
   if (g === 'DEF') return 'var(--accent-sky)';
@@ -95,9 +106,11 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   preferredFoot,
   weakFoot,
   roleName,
+  clubId,
   clubName,
   clubPrimaryColor = '#10b981',
   clubSecondaryColor = '#064e3b',
+  isFreeAgent = false,
   leagueName,
   potentialLabel,
   potentialTier,
@@ -108,10 +121,34 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   compact = false,
   className = '',
 }) => {
-  const tier = resolveTier(ovr, isBallonDorWinner);
+  const safeOvr = sanitizeDisplayInt(ovr, 60, 1, 99);
+  const safeAge = sanitizeDisplayInt(age, 18, 14, 99);
+  const safeShirtNum = sanitizeDisplayInt(shirtNumber, 10, 1, 99);
+  const safeWeakFoot = sanitizeDisplayInt(weakFoot, 3, 1, 5);
+  const safeName = sanitizeOptionalDisplayText(name) ?? '无名球员';
+  const safeNationality = sanitizeOptionalDisplayText(nationalityLabel ?? nationality) ?? '未知';
+  const safeClubName = sanitizeOptionalDisplayText(clubName);
+  const resolvedClubName = safeClubName ?? '自由球员';
+  const resolvedIsFreeAgent = isFreeAgent || !safeClubName || resolvedClubName === '自由球员';
+  const resolvedClubId = sanitizeOptionalDisplayText(clubId) ?? resolvedClubName;
+  const safeLeagueName = sanitizeOptionalDisplayText(leagueName);
+  const safeMarketValue = sanitizeOptionalDisplayText(marketValueLabel);
+  const safePotentialLabel = sanitizeOptionalDisplayText(potentialLabel) ?? '评估中';
+  const safeScoutAccuracy = sanitizeOptionalDisplayText(scoutAccuracy);
+  const safePosition = (sanitizeOptionalDisplayText(position) ?? 'ST') as Position;
+  const posMeta = safeGet(POSITION_META, safePosition) ?? POSITION_META.ST;
+  const safeRoleName = sanitizeOptionalDisplayText(roleName) ?? posMeta.name;
+  const safePrimary = resolvedIsFreeAgent ? '#475569' : safeHexColor(clubPrimaryColor, '#10b981');
+  const safeSecondary = resolvedIsFreeAgent
+    ? '#1e293b'
+    : safeHexColor(clubSecondaryColor, '#064e3b');
+  const safeImprints = Array.isArray(imprints)
+    ? imprints.filter((imp) => imp && typeof imp === 'object')
+    : [];
+
+  const tier = resolveTier(safeOvr, isBallonDorWinner);
   const tierCfg = TIER_META[tier];
-  const posMeta = POSITION_META[position];
-  const groupAccent = getGroupAccentVar(position);
+  const groupAccent = getGroupAccentVar(safePosition);
 
   return (
     <div
@@ -120,19 +157,26 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
       } ${className}`}
       style={{ color: 'var(--text-primary)' }}
     >
-      {/* Club primary/secondary vertical stripe */}
+      {/* Dynamic club-color corner floodlight glow */}
       <div
         aria-hidden="true"
-        className="absolute inset-y-0 left-0 w-1.5 flex flex-col"
-      >
-        <span className="flex-[3]" style={{ backgroundColor: clubPrimaryColor }} />
-        <span className="flex-[1]" style={{ backgroundColor: clubSecondaryColor }} />
-      </div>
+        className="pointer-events-none absolute -left-10 -top-12 w-56 h-56 rounded-full"
+        style={{
+          background: `radial-gradient(circle, color-mix(in srgb, ${safePrimary} 34%, transparent) 0%, transparent 70%)`,
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -right-12 -bottom-14 w-48 h-48 rounded-full"
+        style={{
+          background: `radial-gradient(circle, color-mix(in srgb, ${safeSecondary} 24%, transparent) 0%, transparent 72%)`,
+        }}
+      />
 
-      {/* Subtle diagonal tactical texture overlay */}
+      {/* Subtle tactical pitch circle watermark */}
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute -right-6 -top-8 w-44 h-44 opacity-[0.07]"
+        className="pointer-events-none absolute -right-6 -top-8 w-44 h-44 opacity-[0.06]"
         viewBox="0 0 160 160"
       >
         <circle cx="80" cy="80" r="64" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -141,63 +185,66 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
         <line x1="80" y1="8" x2="80" y2="152" stroke="currentColor" strokeWidth="1" />
       </svg>
 
-      {/* Faint metallic top sheen */}
+      {/* Crisp top specular edge */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-px opacity-60"
+        className="pointer-events-none absolute inset-x-0 top-0 h-px opacity-65"
         style={{
-          background: `linear-gradient(90deg, transparent 0%, ${tierCfg.accentVar} 50%, transparent 100%)`,
+          background: `linear-gradient(90deg, ${safePrimary} 0%, ${tierCfg.accentVar} 50%, transparent 100%)`,
         }}
       />
 
-      <div className="relative pl-2">
-        {/* Top Row: OVR + Position + Tier & Shirt Number */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex flex-col items-center justify-center shrink-0">
+      <div className="relative">
+        {/* Top Broadcast Header: Giant Display OVR + Identity + Subtle Mini Jersey */}
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="flex flex-col items-center justify-center shrink-0 min-w-[46px]">
               <span
-                className={`font-black leading-none tracking-tight tabular-nums ${
-                  compact ? 'text-4xl' : 'text-[44px]'
+                className={`font-display font-bold leading-[0.88] tracking-tight tabular-nums ${
+                  compact ? 'text-5xl' : 'text-[54px]'
                 }`}
                 style={{
-                  color: tier === 'legend' || tier === 'gold' ? tierCfg.accentVar : 'var(--text-primary)',
+                  color:
+                    tier === 'legend' || tier === 'gold'
+                      ? tierCfg.accentVar
+                      : 'var(--text-primary)',
                 }}
               >
-                {Math.round(ovr)}
+                {safeOvr}
               </span>
               <span
-                className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase leading-none border"
+                className="mt-1 px-2 py-0.5 rounded text-[11px] font-display font-bold tracking-wider uppercase leading-none border"
                 style={{
                   color: groupAccent,
                   backgroundColor: `color-mix(in srgb, ${groupAccent} 14%, transparent)`,
                   borderColor: `color-mix(in srgb, ${groupAccent} 36%, transparent)`,
                 }}
               >
-                {position}
+                {safePosition}
               </span>
             </div>
 
-            <div className="min-w-0 flex flex-col">
+            <div className="min-w-0 flex-1 flex flex-col">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span
-                  className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wider uppercase px-1.5 py-0.5 rounded border"
+                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold leading-none px-2 py-0.5 rounded border"
                   style={{
                     color: tierCfg.accentVar,
                     borderColor: `color-mix(in srgb, ${tierCfg.accentVar} 35%, transparent)`,
                     backgroundColor: `color-mix(in srgb, ${tierCfg.accentVar} 10%, transparent)`,
                   }}
                 >
-                  {tier === 'legend' && <Sparkles className="w-2.5 h-2.5" />}
+                  {tier === 'legend' && <Sparkles className="w-3 h-3" />}
                   {isBallonDorWinner ? '金球传奇' : tierCfg.label}
                 </span>
                 <span
-                  className="text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded"
+                  className="font-display text-sm font-bold leading-none tabular-nums px-1.5 py-0.5 rounded"
                   style={{
                     color: 'var(--text-secondary)',
                     backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 75%, transparent)',
                   }}
                 >
-                  #{shirtNumber}
+                  #{safeShirtNum}
                 </span>
               </div>
 
@@ -206,68 +253,97 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
                   compact ? 'text-base' : 'text-lg'
                 }`}
                 style={{ color: 'var(--text-primary)' }}
-                title={sanitizeOptionalDisplayText(name) ?? '无名球员'}
+                title={safeName}
               >
-                {sanitizeOptionalDisplayText(name) ?? '无名球员'}
+                {safeName}
               </h2>
 
               <div
-                className="mt-0.5 flex items-center gap-1.5 text-xs flex-wrap"
+                className="mt-0.5 flex flex-col text-xs leading-snug"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <span className="font-medium">
-                  {sanitizeOptionalDisplayText(nationalityLabel ?? nationality) ?? '未知'}
+                <div className="flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="font-medium">{safeNationality}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>·</span>
+                  <span className="tabular-nums font-medium">{safeAge} 岁</span>
+                </div>
+                <span className="truncate text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                  {safeRoleName}
                 </span>
-                <span style={{ color: 'var(--text-muted)' }}>·</span>
-                <span className="tabular-nums font-medium">{sanitizeDisplayInt(age, 18, 14, 99)} 岁</span>
-                <span style={{ color: 'var(--text-muted)' }}>·</span>
-                <span>{sanitizeOptionalDisplayText(roleName) ?? posMeta.name}</span>
               </div>
             </div>
           </div>
 
-          {isBallonDorWinner && (
-            <div
-              className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center border"
-              title="金球奖得主"
-              style={{
-                color: 'var(--accent-gold)',
-                borderColor: 'color-mix(in srgb, var(--accent-gold) 50%, transparent)',
-                backgroundColor: 'color-mix(in srgb, var(--accent-gold) 15%, transparent)',
-              }}
-            >
-              <Award className="w-4 h-4" />
-            </div>
-          )}
+          <div className="flex flex-col items-end gap-1.5 shrink-0">
+            {isBallonDorWinner && (
+              <div
+                className="w-7 h-7 rounded-full flex items-center justify-center border"
+                title="金球奖得主"
+                style={{
+                  color: 'var(--accent-gold)',
+                  borderColor: 'color-mix(in srgb, var(--accent-gold) 50%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-gold) 15%, transparent)',
+                }}
+              >
+                <Award className="w-4 h-4" />
+              </div>
+            )}
+            {!compact && (
+              <div className="hidden sm:flex items-center justify-center -mr-1 -mt-0.5 opacity-95">
+                <KitVisual
+                  clubId={resolvedClubId}
+                  clubName={resolvedClubName}
+                  playerName={safeName}
+                  shirtNumber={safeShirtNum}
+                  primaryColor={safePrimary}
+                  secondaryColor={safeSecondary}
+                  isFreeAgent={resolvedIsFreeAgent}
+                  size="sm"
+                />
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Club Bar */}
-        {(clubName || marketValueLabel) && (
+        {/* Club Crest & Market Value Bar */}
+        {(safeClubName || safeMarketValue || resolvedIsFreeAgent) && (
           <div
-            className="mt-3 pt-2.5 border-t flex items-center justify-between gap-2 text-xs"
+            className="mt-3 pt-2.5 border-t flex items-center justify-between gap-2.5"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Shield
-                className="w-3.5 h-3.5 shrink-0"
-                style={{ color: clubPrimaryColor }}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ClubCrest
+                clubId={resolvedClubId}
+                clubName={resolvedClubName}
+                primaryColor={safePrimary}
+                secondaryColor={safeSecondary}
+                isFreeAgent={resolvedIsFreeAgent}
+                size={compact ? 30 : 38}
               />
-              <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                {clubName ?? '自由球员'}
-              </span>
-              {leagueName && (
-                <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  ({leagueName})
+              <div className="min-w-0 flex flex-col leading-tight">
+                <span
+                  className="text-sm font-bold truncate"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {resolvedClubName}
                 </span>
-              )}
+                {safeLeagueName && (
+                  <span
+                    className="text-[11.5px] truncate mt-0.5"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {safeLeagueName}
+                  </span>
+                )}
+              </div>
             </div>
-            {marketValueLabel && (
+            {safeMarketValue && (
               <span
-                className="shrink-0 font-bold tabular-nums text-[11px]"
+                className="shrink-0 font-display font-bold tabular-nums text-base"
                 style={{ color: 'var(--accent-emerald)' }}
                 title="预估身价"
               >
-                {marketValueLabel}
+                {safeMarketValue}
               </span>
             )}
           </div>
@@ -275,25 +351,27 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
 
         {/* Foot / Weak Foot & Scout Potential (Fog of War — NO numeric PA!) */}
         <div
-          className="mt-2.5 pt-2.5 border-t grid grid-cols-2 gap-2.5 text-[11px]"
+          className="mt-2.5 pt-2.5 border-t grid grid-cols-2 gap-2.5 text-xs"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           {/* Foot & Weak Foot */}
-          <div className="flex flex-col gap-1">
-            <span style={{ color: 'var(--text-muted)' }}>惯用脚 / 逆足</span>
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-col gap-1 min-w-0">
+            <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+              惯用脚 / 逆足
+            </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
                 {preferredFoot === 'left' ? '左脚' : '右脚'}
               </span>
-              <span className="inline-flex items-center gap-0.5" aria-label={`逆足 ${weakFoot} 星`}>
+              <span className="inline-flex items-center gap-0.5" aria-label={`逆足 ${safeWeakFoot} 星`}>
                 {[1, 2, 3, 4, 5].map((star) => (
                   <Star
                     key={star}
                     className="w-3 h-3"
                     style={{
-                      color: star <= weakFoot ? 'var(--accent-gold)' : 'var(--text-muted)',
-                      fill: star <= weakFoot ? 'var(--accent-gold)' : 'transparent',
-                      opacity: star <= weakFoot ? 1 : 0.4,
+                      color: star <= safeWeakFoot ? 'var(--accent-gold)' : 'var(--text-muted)',
+                      fill: star <= safeWeakFoot ? 'var(--accent-gold)' : 'transparent',
+                      opacity: star <= safeWeakFoot ? 1 : 0.4,
                     }}
                   />
                 ))}
@@ -302,24 +380,27 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
           </div>
 
           {/* Scout Potential Tier */}
-          <div className="flex flex-col gap-1 items-end text-right">
-            <span className="flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+          <div className="flex flex-col gap-1 items-end text-right min-w-0">
+            <span
+              className="flex items-center gap-1 text-[11.5px] flex-wrap justify-end"
+              style={{ color: 'var(--text-muted)' }}
+            >
               球探潜力
-              {scoutAccuracy && (
+              {safeScoutAccuracy && (
                 <span
-                  className="text-[9.5px] px-1 py-[1px] rounded"
+                  className="text-[11px] px-1.5 py-px rounded leading-tight"
                   style={{
                     backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 85%, transparent)',
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  {scoutAccuracy}
+                  {safeScoutAccuracy}
                 </span>
               )}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-end gap-1.5 flex-wrap max-w-full">
               {potentialTier ? (
-                <span className="inline-flex items-center gap-[2px]" aria-hidden="true">
+                <span className="inline-flex items-center gap-[2px] shrink-0" aria-hidden="true">
                   {[1, 2, 3, 4, 5].map((pip) => (
                     <span
                       key={pip}
@@ -334,45 +415,50 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
                   ))}
                 </span>
               ) : null}
-              <span className="font-semibold truncate max-w-[100px]" style={{ color: 'var(--text-primary)' }}>
-                {potentialLabel ?? '评估中'}
+              <span
+                className="font-semibold text-right break-words"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {safePotentialLabel}
               </span>
             </div>
           </div>
         </div>
 
         {/* Career Imprints */}
-        {imprints.length > 0 && (
+        {safeImprints.length > 0 && (
           <div
             className="mt-2.5 pt-2.5 border-t flex flex-wrap gap-1.5"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            {imprints.slice(0, 4).map((imp) => {
+            {safeImprints.slice(0, 4).map((imp, idx) => {
+              const impName = sanitizeOptionalDisplayText(imp.name);
+              if (!impName) return null;
               const accent = getImprintAccent(imp.polarity);
               return (
                 <span
-                  key={imp.id}
-                  title={imp.description}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border"
+                  key={sanitizeOptionalDisplayText(imp.id) ?? `${impName}_${idx}`}
+                  title={sanitizeOptionalDisplayText(imp.description) ?? impName}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-semibold border"
                   style={{
                     color: accent,
                     backgroundColor: `color-mix(in srgb, ${accent} 11%, transparent)`,
                     borderColor: `color-mix(in srgb, ${accent} 32%, transparent)`,
                   }}
                 >
-                  {imp.name}
+                  {impName}
                 </span>
               );
             })}
-            {imprints.length > 4 && (
+            {safeImprints.length > 4 && (
               <span
-                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium tabular-nums"
+                className="inline-flex items-center px-2 py-0.5 rounded-full text-[11.5px] font-medium tabular-nums"
                 style={{
                   color: 'var(--text-muted)',
                   backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 70%, transparent)',
                 }}
               >
-                +{imprints.length - 4}
+                +{safeImprints.length - 4}
               </span>
             )}
           </div>
