@@ -24,6 +24,7 @@ import {
   isSuspendedForCompetition,
   recordMatchDiscipline,
 } from './discipline';
+import { composeTacticalDebrief } from './tacticalClues';
 
 // ============================================================================
 // Calibrated Probability Constants (Codex #55 — 50,000 WC Simulations)
@@ -646,6 +647,9 @@ export function settleInternationalPlayerMatch(
   }
 
   match.played = true;
+  if (result.tacticalDebrief) {
+    match.tacticalDebrief = result.tacticalDebrief;
+  }
 
   // Player match stats: uncalled players never accumulate stats; penalty shootout kicks are NEVER included in playerGoals
   const stats = result.playerStats;
@@ -833,7 +837,55 @@ export function finishInternationalTournamentFast(
           rng,
         );
 
+        const buildDebriefFixture = (): MatchFixture => {
+          const isHome = playerMatch.homeCountryCode === playerCode;
+          const opponentCode = isHome ? playerMatch.awayCountryCode : playerMatch.homeCountryCode;
+          const opponentCountry = getCountryOrFallback(opponentCode);
+          const tournamentId =
+            tournament.tournamentId ?? makeTournamentId(tournament.type, tournament.year);
+          return {
+            id: playerMatch.id,
+            season: tournament.year,
+            week: 52,
+            competitionId: tournamentId,
+            competitionType: compType,
+            competitionName: tournament.name,
+            roundName: playerMatch.roundName,
+            roundIndex: STAGE_ROUND_INDEX[playerMatch.stage],
+            matchContext: {
+              scope: 'international',
+              countryCode: playerCode,
+              tournamentId,
+            },
+            homeClubId: playerMatch.homeCountryCode,
+            awayClubId: playerMatch.awayCountryCode,
+            opponentName: opponentCountry?.name ?? opponentCode,
+            isHome,
+            isDerby: false,
+            isKeyMatch: true,
+            importance: 5,
+            played: true,
+          };
+        };
+
         if (suspended) {
+          const suspendedStats = {
+            minutes: 0,
+            started: false,
+            rating: 6.0,
+            goals: 0,
+            assists: 0,
+            xg: 0,
+            xa: 0,
+            keyPasses: 0,
+            dribbles: 0,
+            tackles: 0,
+            saves: 0,
+            yellowCards: 0,
+            redCard: false,
+            fatigueCost: 0,
+            playedWithInjection: false,
+          };
           const suspendedResult: MatchResult = {
             homeGoals: sim.homeScore,
             awayGoals: sim.awayScore,
@@ -842,23 +894,20 @@ export function finishInternationalTournamentFast(
             winnerTeamId: sim.winnerCountryCode,
             manOfTheMatch: false,
             summaryLine: `${playerMatch.roundName} ${sim.homeScore}-${sim.awayScore}（停赛缺席）`,
-            playerStats: {
-              minutes: 0,
-              started: false,
-              rating: 6.0,
-              goals: 0,
-              assists: 0,
-              xg: 0,
-              xa: 0,
-              keyPasses: 0,
-              dribbles: 0,
-              tackles: 0,
-              saves: 0,
-              yellowCards: 0,
-              redCard: false,
-              fatigueCost: 0,
-              playedWithInjection: false,
-            },
+            playerStats: suspendedStats,
+            tacticalDebrief: composeTacticalDebrief({
+              fixture: buildDebriefFixture(),
+              homeGoals: sim.homeScore,
+              awayGoals: sim.awayScore,
+              playerStats: suspendedStats,
+              player,
+              manager: null,
+              selectionStatus: 'suspended',
+              extraTime: sim.extraTime,
+              penaltyShootout: sim.penaltyShootout,
+              winnerTeamId: sim.winnerCountryCode,
+              manOfTheMatch: false,
+            }),
           };
           settleInternationalPlayerMatch(
             tournament,
@@ -898,6 +947,23 @@ export function finishInternationalTournamentFast(
           const yellowCards = rng.chance(0.14) ? 1 : 0;
           const redCard = false;
 
+          const fastStats = {
+            minutes: sim.extraTime ? 120 : 90,
+            started: true,
+            rating: clamp(6.6 + goals * 0.8 + assists * 0.45, 5.5, 9.8),
+            goals,
+            assists,
+            xg: goals * 0.7,
+            xa: assists * 0.6,
+            keyPasses: assists + (rng.chance(0.45) ? 1 : 0),
+            dribbles: player.position === 'GK' ? 0 : rng.int(1, 4),
+            tackles: player.position === 'GK' ? 0 : rng.int(0, 3),
+            saves: player.position === 'GK' ? rng.int(2, 6) : 0,
+            yellowCards,
+            redCard,
+            fatigueCost: sim.extraTime ? 20 : 14,
+            playedWithInjection: false,
+          };
           const fastResult: MatchResult = {
             homeGoals: sim.homeScore,
             awayGoals: sim.awayScore,
@@ -906,23 +972,20 @@ export function finishInternationalTournamentFast(
             winnerTeamId: sim.winnerCountryCode,
             manOfTheMatch: goals >= 2,
             summaryLine: `${playerMatch.roundName} ${sim.homeScore}-${sim.awayScore}`,
-            playerStats: {
-              minutes: sim.extraTime ? 120 : 90,
-              started: true,
-              rating: clamp(6.6 + goals * 0.8 + assists * 0.45, 5.5, 9.8),
-              goals,
-              assists,
-              xg: goals * 0.7,
-              xa: assists * 0.6,
-              keyPasses: assists + (rng.chance(0.45) ? 1 : 0),
-              dribbles: player.position === 'GK' ? 0 : rng.int(1, 4),
-              tackles: player.position === 'GK' ? 0 : rng.int(0, 3),
-              saves: player.position === 'GK' ? rng.int(2, 6) : 0,
-              yellowCards,
-              redCard,
-              fatigueCost: sim.extraTime ? 20 : 14,
-              playedWithInjection: false,
-            },
+            playerStats: fastStats,
+            tacticalDebrief: composeTacticalDebrief({
+              fixture: buildDebriefFixture(),
+              homeGoals: sim.homeScore,
+              awayGoals: sim.awayScore,
+              playerStats: fastStats,
+              player,
+              manager: null,
+              selectionStatus: 'starter',
+              extraTime: sim.extraTime,
+              penaltyShootout: sim.penaltyShootout,
+              winnerTeamId: sim.winnerCountryCode,
+              manOfTheMatch: goals >= 2,
+            }),
           };
 
           if (yellowCards > 0 || redCard) {

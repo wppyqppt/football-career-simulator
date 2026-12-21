@@ -268,7 +268,9 @@ export const AppShell: React.FC = () => {
   const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
   const league = club ? world.leagues[club.leagueId] : undefined;
   const currentClubMentorCount = registeredClubId
-    ? game.relationships.filter((r) => r.type === 'mentor' && r.clubId === registeredClubId).length
+    ? game.relationships.filter(
+        (r) => r.type === 'mentor' && r.clubId === registeredClubId && !r.retiredToManagerId,
+      ).length
     : 0;
   const country = COUNTRIES_MAP[player.nationality];
   const seasonLabel = formatSeasonLabel(season);
@@ -455,6 +457,7 @@ export const AppShell: React.FC = () => {
           seasonHistory={game.seasonHistory}
           trophies={game.trophies}
           careerMemories={player.careerMemories}
+          causalEchoes={game.causalEchoes}
           hallOfFame={hallOfFame}
           retired={player.retired}
           retirementBiography={player.retirementBiography}

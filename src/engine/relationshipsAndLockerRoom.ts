@@ -359,12 +359,14 @@ export function syncClubRelationships(
       playerGoalsAgainst: 0,
       npcGoalsAgainst: 0,
       historyNotes: [`在${currentClub.name}与你直接竞争${player.position}首发位置。`],
+      firstMetSeason: state.season,
+      formerClubId: currentClub.id,
     });
   }
 
-  // Ensure 1 veteran mentor
+  // Ensure 1 veteran mentor (exclude retired-to-manager mentors #78)
   const hasMentor = relationships.some(
-    (r) => r.type === 'mentor' && r.clubId === currentClub.id,
+    (r) => r.type === 'mentor' && r.clubId === currentClub.id && !r.retiredToManagerId,
   );
   if (!hasMentor) {
     relationships.push({
@@ -386,6 +388,7 @@ export function syncClubRelationships(
       npcGoalsAgainst: 0,
       teachableTraitId: rng.pick(TEACHABLE_TRAITS),
       historyNotes: [`${currentClub.name}更衣室老将，愿意在训练场上提点你的比赛细节。`],
+      firstMetSeason: state.season,
     });
   }
 
@@ -413,6 +416,7 @@ export function syncClubRelationships(
       playerGoalsAgainst: 0,
       npcGoalsAgainst: 0,
       historyNotes: [`你在${currentClub.name}最默契的死党队友，私交甚笃。`],
+      firstMetSeason: state.season,
     });
   }
 
@@ -452,6 +456,7 @@ export function syncClubRelationships(
         playerGoalsAgainst: 0,
         npcGoalsAgainst: 0,
         historyNotes: [`效力于死敌${rivalClub.name}的同位置强敌，德比战火药味十足。`],
+        firstMetSeason: state.season,
       });
     }
   }

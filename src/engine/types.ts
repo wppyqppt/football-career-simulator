@@ -415,6 +415,9 @@ export interface NpcRelationship {
   npcGoalsAgainst: number;
   teachableTraitId?: string;
   historyNotes: string[];
+  firstMetSeason?: number;
+  formerClubId?: string;
+  retiredToManagerId?: string;
 }
 
 export interface AgentEntity {
@@ -643,6 +646,7 @@ export interface InternationalKnockoutMatch {
   extraTime?: boolean;
   penaltyShootout?: { homePen: number; awayPen: number };
   winnerCountryCode?: string;
+  tacticalDebrief?: string;
 }
 
 export interface InternationalTournamentState {
@@ -700,6 +704,48 @@ export interface CareerMatchMemory {
   headline: string;
   importance: 1 | 2 | 3 | 4 | 5;
   consequenceIds: string[];
+  bodyPart?: BodyPart;
+}
+
+export type CausalChainId =
+  | 'causal_mentor_summons'
+  | 'causal_displaced_teammate_reunion'
+  | 'causal_injured_trophy_echo'
+  | 'causal_mentor_becomes_manager'
+  | 'causal_penalty_redemption_arc'
+  | 'causal_former_club_reception'
+  | 'causal_academy_letter'
+  | 'causal_national_hero_return'
+  | 'causal_red_card_maturity'
+  | 'causal_decade_rival_respect';
+
+export interface CausalEchoRecord {
+  id: string;
+  chainId: CausalChainId;
+  title: string;
+  originSummary: string;
+  echoSummary: string;
+  choiceLabel?: string;
+  sourceSeason: number;
+  triggeredSeason: number;
+  triggeredWeek: number;
+  sourceNpcId?: string;
+  sourceNpcName?: string;
+  sourceClubId?: string;
+  sourceFixtureId?: string;
+  sourceMemoryId?: string;
+  bodyPart?: BodyPart;
+  consequenceManagerId?: string;
+  consequenceOfferId?: string;
+}
+
+export type TacticalClueTone = 'emerald' | 'amber' | 'crimson' | 'sky';
+
+export interface TacticalContextClue {
+  id: string;
+  tag: string;
+  text: string;
+  tone: TacticalClueTone;
 }
 
 export type OpponentTacticalProfile = 'gegenpress' | 'catenaccio' | 'high_line' | 'wing_play' | 'balanced';
@@ -788,6 +834,7 @@ export interface MatchResult {
   playerStats: PlayerMatchStats;
   manOfTheMatch: boolean;
   summaryLine: string;
+  tacticalDebrief?: string;
 }
 
 export interface MatchFixture {
@@ -895,6 +942,7 @@ export interface KeyMomentPrompt {
   minute: number;
   title: string;
   situation: string;
+  contextClues?: TacticalContextClue[];
   choices: KeyMomentChoice[];
 }
 
@@ -944,6 +992,7 @@ export interface LiveMatchState {
   winnerTeamId?: string | null;
   memoryTagsTriggered?: { tag: CareerMemoryTag; minute: number; headline: string }[];
   postMatchMedicalNote?: string;
+  tacticalDebrief?: string;
   finalResult?: MatchResult; // generated exactly once at FT
   playerStats: PlayerMatchStats;
   finished: boolean;
@@ -986,6 +1035,17 @@ export interface ActiveStoryEvent {
   speakerName?: string;
   speakerRole?: string;
   choices: EventChoice[];
+  causalMeta?: {
+    echoId: string;
+    chainId: CausalChainId;
+    sourceNpcId?: string;
+    sourceClubId?: string;
+    sourceFixtureId?: string;
+    sourceMemoryId?: string;
+    bodyPart?: BodyPart;
+    builtWeek?: number;
+    builtSeason?: number;
+  };
 }
 
 export interface StoryArcProgress {
@@ -1194,6 +1254,7 @@ export interface GameState {
   pendingEvent: ActiveStoryEvent | null;
   storyArcs: Record<string, StoryArcProgress>;
   triggeredEventIds: string[];
+  causalEchoes?: CausalEchoRecord[];
   news: NewsArticle[];
   seasonHistory: SeasonStats[];
   trophies: TrophyRecord[];

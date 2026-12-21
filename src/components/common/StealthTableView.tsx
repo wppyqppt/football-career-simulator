@@ -3,6 +3,7 @@ import type {
   ActiveStoryEvent,
   CareerMatchMemory,
   CareerMemoryTag,
+  CausalEchoRecord,
   ContractTerms,
   DisciplineBucket,
   HallOfFameEntry,
@@ -93,6 +94,7 @@ export interface StealthTableViewProps {
   seasonHistory?: SeasonStats[];
   trophies?: TrophyRecord[];
   careerMemories?: CareerMatchMemory[];
+  causalEchoes?: CausalEchoRecord[];
   hallOfFame?: HallOfFameEntry[];
   retired?: boolean;
   retirementBiography?: string;
@@ -230,6 +232,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   seasonHistory = [],
   trophies = [],
   careerMemories = [],
+  causalEchoes = [],
   hallOfFame = [],
   retired = false,
   retirementBiography,
@@ -304,6 +307,10 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   const memorySummary = useMemo(
     () => summarizeCareerMemories(careerMemories),
     [careerMemories],
+  );
+  const reversedCausalEchoes = useMemo(
+    () => [...causalEchoes].reverse(),
+    [causalEchoes],
   );
 
   const historyTotals = useMemo(() => {
@@ -577,6 +584,19 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                     {activeLiveMatch.pendingMoment.situation}
                   </span>
                 </div>
+                {activeLiveMatch.pendingMoment.contextClues &&
+                  activeLiveMatch.pendingMoment.contextClues.length > 0 && (
+                    <div className="space-y-0.5 text-[11px] text-[var(--text-secondary)]">
+                      {activeLiveMatch.pendingMoment.contextClues.map((clue) => (
+                        <div key={clue.id} className="break-words">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            [线索·{clue.tag}]
+                          </span>{' '}
+                          {clue.text}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                   {activeLiveMatch.pendingMoment.choices.map((ch, idx) => (
                     <button
@@ -605,6 +625,11 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                 <div>
                   终场统计：{activeLiveMatch.playerStats.minutes}&apos; | 进球 {activeLiveMatch.playerStats.goals} | 助攻 {activeLiveMatch.playerStats.assists} | 评分 {activeLiveMatch.playerStats.rating.toFixed(1)} | 体能 -{Math.round(activeLiveMatch.playerStats.fatigueCost)}
                 </div>
+                {(activeLiveMatch.tacticalDebrief ?? activeLiveMatch.finalResult?.tacticalDebrief) && (
+                  <div className="text-[var(--text-secondary)] break-words">
+                    战术复盘：{activeLiveMatch.tacticalDebrief ?? activeLiveMatch.finalResult?.tacticalDebrief}
+                  </div>
+                )}
                 {activeLiveMatch.postMatchMedicalNote && (
                   <div className="text-[var(--text-secondary)]">
                     队医复查：{activeLiveMatch.postMatchMedicalNote}
@@ -1675,6 +1700,49 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                     </>
                   )}
                 </div>
+              </div>
+            </section>
+
+            {/* Cross-Season Causal Echoes Ledger */}
+            <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+              <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                跨赛季因果回响录（{reversedCausalEchoes.length}）
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse min-w-[600px]">
+                  <thead>
+                    <tr>
+                      <th className={thCls}>跨季</th>
+                      <th className={thCls}>标题</th>
+                      <th className={thCls}>起因</th>
+                      <th className={thCls}>回响</th>
+                      <th className={thCls}>抉择</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reversedCausalEchoes.length === 0 ? (
+                      <tr>
+                        <td className={`${tdCls} text-[var(--text-muted)]`} colSpan={5}>
+                          暂无跨赛季因果回响记录
+                        </td>
+                      </tr>
+                    ) : (
+                      reversedCausalEchoes.map((echo, idx) => (
+                        <tr key={echo.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
+                          <td className={`${tdCls} whitespace-nowrap`}>
+                            {formatSeasonLabel(echo.sourceSeason)}→{formatSeasonLabel(echo.triggeredSeason)}
+                          </td>
+                          <td className={`${tdCls} font-semibold`}>{echo.title}</td>
+                          <td className={`${tdCls} text-[var(--text-secondary)]`}>{echo.originSummary}</td>
+                          <td className={tdCls}>{echo.echoSummary}</td>
+                          <td className={`${tdCls} text-[var(--text-secondary)]`}>
+                            {echo.choiceLabel ?? '—'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </section>
 

@@ -2,9 +2,9 @@
 
 > **交接日期**：2026-12-21  
 > **合著方**：Neon（总控架构师 / 主策划） × Codex（`gpt-6.3-astra`，独立架构与玩法评审官）  
-> **当前基线**：`main` 分支（Wave 9A 真实浏览器与多标签页持久化闭环）  
+> **当前基线**：`main` 分支（Wave 9C 跨赛季因果链与可读战术线索/复盘，Codex L4 正式 GO）  
 > **GitHub 仓库**：`https://github.com/wppyqppt/football-career-simulator`  
-> **建议定性**：**Wave 9A 真实浏览器验收通过基线（L1–L3 全绿：155 Vitest + 15 Playwright 真实 Chromium）**
+> **建议定性**：**Wave 9C 正式封版 GO 基线（Codex L4 评分 9.38/10｜0 P0 / 0 P1｜188 Vitest + 15 Playwright 真实 Chromium）**
 
 ---
 
@@ -14,14 +14,15 @@
 - **技术栈**：React 19 + TypeScript (`strict: true`) + Vite 6 + Tailwind CSS v4 + Zustand + Immer + Dexie (IndexedDB) + Vitest 3。
 - **构建与校验**：
   - `npx tsc --noEmit`：**0 错误**
-  - `npm run build`：**~1.06s，零错误零警告**（Rollup 手动分包，最大 chunk 470.5 kB，`dist/_redirects` 已自动拷贝适配 Cloudflare Pages SPA）
-  - `npx vitest run`：**12 套测试文件 / 155 项用例 100% 通过**：
+  - `npm run build`：**~1.08s，零错误零警告**（Rollup 手动分包，最大 chunk 447.4 kB，`dist/_redirects` 已自动拷贝适配 Cloudflare Pages SPA）
+  - `npx vitest run`：**13 套测试文件 / 188 项用例 100% 通过**：
     - [src/engine/codexInvariants.test.ts](src/engine/codexInvariants.test.ts)（44 项）：覆盖 Codex #1–#68 跨系统核心不变量
+    - [src/engine/wave9c.test.ts](src/engine/wave9c.test.ts)（33 项）：覆盖 Wave 9C 全部不变量 `#75–#87` 与 Codex L4 六轮对抗复现（`W9C-01`–`W9C-14`、`R2-01`–`R2-06`、`R3-01`–`R3-03`、`R4-01`、`R5-01`），含真实 React `renderToStaticMarkup` 渲染防线
     - [src/store/useGameStore.test.ts](src/store/useGameStore.test.ts)（15 项）：覆盖全模式 E2E、DB 故障注入、退出保护、并发切档、跨会话退役不可逆（`#62b`）、IndexedDB 禁用容错（`#69`）、跨标签页乐观版本锁（`#71`）与 `schemaVersion: 1` 旧档无损迁移（`#72`）
-  - `npm run test:e2e`（Playwright 真实 Chromium）：**2 套测试文件 / 15 项真实浏览器用例 100% 通过（~17s）**：
+  - `npm run test:e2e`（Playwright 真实 Chromium）：**2 套测试文件 / 15 项真实浏览器用例 100% 通过（~18s）**：
     - [e2e/persistence-chaos.spec.ts](e2e/persistence-chaos.spec.ts)（8 项）：实测 `indexedDB === null`、`SecurityError`、`QuotaExceededError`、写入中强制刷新、双标签页并发退役与进度防回退、退役重开不可逆 + `asCopy: true`、损坏 JSON / 分享战报拒绝与 `schemaVersion: 1` 无损迁移
-    - [e2e/mobile-lifecycle.spec.ts](e2e/mobile-lifecycle.spec.ts)（7 项）：实测 `360×800` / `390×844` / `430×932` / `1366×768` 四视口建档与全页签零溢出/零遮挡、390px 中后期全链路（打封闭/加时指令/谈判桌/自由身/世界杯/季末/退役重载）、7 页签摸鱼全生命周期、真实 DOM 快捷键与弹窗焦点恢复（`#73`、`#74`）
-  - **持久化评审事实源**：已建立 [docs/invariants.md](docs/invariants.md)（`#1–#74`）与 [docs/review-ledger.md](docs/review-ledger.md)（含 Wave 9A 发现并关闭的 `W9A-01`–`W9A-09` 完整缺陷账本）。
+    - [e2e/mobile-lifecycle.spec.ts](e2e/mobile-lifecycle.spec.ts)（7 项）：实测 `360×800` / `390×844` / `430×932` / `1366×768` 四视口建档与全页签零溢出/零遮挡、390px 中后期全链路（打封闭/加时指令+战术线索+强制复盘断言/转型主帅+因果回响录刷新持久化/谈判桌/自由身/世界杯/季末/退役重载）、7 页签摸鱼全生命周期、真实 DOM 快捷键与弹窗焦点恢复（`#73`、`#74`、`#88`）
+  - **持久化评审事实源**：已同步维护 [docs/invariants.md](docs/invariants.md)（`#1–#88`）与 [docs/review-ledger.md](docs/review-ledger.md)（含 Wave 9A `W9A-01`–`W9A-09` 与 Wave 9C 六轮对抗闭环完整账本）。
     - [src/storage/persistenceCoordinator.test.ts](src/storage/persistenceCoordinator.test.ts)（5 项）：覆盖 `SaveReceipt` 三态与并发修改竞态屏障
     - [src/engine/internationalTournament.test.ts](src/engine/internationalTournament.test.ts)（8 项）：覆盖五大洲地理资格、8 队淘汰赛与 **50,000 次世界杯概率校准**
     - [src/engine/discipline.test.ts](src/engine/discipline.test.ts)（14 项）：覆盖红黄牌跨场停赛、**5,000 组配对战术克制**、主帅临场指令与加时/点球
@@ -40,9 +41,10 @@
 | Round 5 | `dcde868` | 8.54 | 8.73 / 8.35 | 8.85 | Wave 8 重磅功能落地，对抗复核揪出 4 项封版阻断 |
 | Round 6 | `f7b535e` | 8.80 | **9.00** / 8.60 | 9.00 | **玩家体验达 9.0**；规则层阻断全清，仅余跨会话退役防覆写 |
 | Wave 8E | `8f6a3e9` | *(已归档)* | — | **9.10** | 跨会话退役不可逆防线（`#62b`）下沉至 IndexedDB 与内存存储层 |
-| **Wave 9A** | *(本轮)* | **~9.20** | **9.20 / 9.20** | **9.20** | **完成 P0-A + P0-B 真实 Chromium 闭环（155 Vitest + 15 Playwright）；捕获并修复 9 项真实浏览器/移动端/多标签页缺陷（`W9A-01`–`W9A-09`）** |
+| Wave 9A | `6027240` | ~9.20 | 9.20 / 9.20 | 9.20 | 完成 P0-A + P0-B 真实 Chromium 闭环（155 Vitest + 15 Playwright）；捕获并修复 9 项真实浏览器/移动端/多标签页缺陷（`W9A-01`–`W9A-09`） |
+| **Wave 9C** | *(本轮)* | **9.38** *(9 项可评维)* | **9.42 / 9.30** | **9.40** | **完成 Top 1 十条跨赛季因果链 + Top 3 可读赛场战术线索/赛后复盘（188 Vitest + 15 Playwright）；经 Codex L4 六轮对抗审签实现 0 P0 / 0 P1 正式 GO** |
 
-> **关键说明**：P0-A（多视口移动端与摸鱼真实浏览器走查）与 P0-B（真实浏览器 IndexedDB 故障与双标签页并发演练）**已在 Wave 9A 全部完成并建立自动化回归**；下一步为 **Wave 9B（真人 30–45 分钟盲测）** 与 **Wave 9C–9D（Top 1–4 深度玩法与跨赛季因果链升级）**。
+> **关键说明**：P0-A、P0-B（Wave 9A）与 Top 1、Top 3（Wave 9C）**已全部完成并固化为 `#1–#88` 自动化回归防线**；下一阶段重点为 **Wave 9B（真人 30–45 分钟盲测）** 与 **Wave 9D（Top 2 自然涌现路线 + Top 4 退役生涯博物馆与二周目钩子）**。
 
 ---
 
@@ -67,10 +69,10 @@
 
 | 优先级 | 升级方向 | 核心设计 | 成功标准 |
 |---|---|---|---|
-| **Top 1** | **让世界真正记住你（跨赛季因果链）** | 基于现有稳定 NPC ID 与 `careerMemories`，精做 **8–12 条低频高质跨赛季因果链**（如：19 岁提拔你的主帅在你 31 岁低谷来电召唤；曾被你挤掉首发的队友 5 年后成欧冠决赛对手；带伤夺冠部位多年后复发改写晚年；老将导师退役转型主帅）。 | 玩家赛后能主动复述 2+ 段有前因后果的人物记忆。 |
-| **Top 2** | **自然涌现的差异化职业人生路线** | 深化 5 条自然涌现路线（一人一城 / 豪门漂泊者 / 低级别逆袭 / 国家队英雄 / 重伤后的位置转型第二人生），避免开局选数值流派，按位置与路线区分成功标准与终局评价。 | 二周目时，一周目的最优策略不再通用。 |
-| **Top 3** | **可读、可复盘的关键战战术博弈** | 在关键瞬间提供 2–3 条直观赛场上下文线索（如：对位边卫已背黄牌、你体能下滑、主帅要求稳控），赛后给出 1 句精准战术复盘，严格保留信息迷雾不露百分比。 | 宁把现有关键战做紧张，不增加关键战数量。 |
-| **Top 4** | **退役生涯博物馆与下档挑战推荐** | 在现有《退役人物志》与名人堂上补充：生涯时间轴与十大时刻、最重要三位人物、最成功/最遗憾抉择、本地同起点历史档对比，以及基于本世遗憾生成的二周目开档钩子。 | 退役那一刻成为玩家最想立刻开新档的瞬间。 |
+| **✅ Top 1 (Wave 9C)** | **让世界真正记住你（跨赛季因果链）** | 基于 `src/engine/causalChains.ts` 与权威 `causalEchoes` 账本，已落地 **10 条低频高质跨赛季因果链**（恩师召唤、被挤走队友重逢、带伤夺冠旧患回声、老将导师 1:1 转型真实主帅、失点救赎、重返旧主嘘声/掌声双向互斥、青训跨年书信、国家英雄载誉归队、染红蜕变、宿敌跨年致敬），并投影至更衣室、生涯档案室、摸鱼模式与《退役人物志》。 | 已通过 `#75–#84`、`#88` 全部自动化验证与 Codex L4 GO 审签。 |
+| **⏭️ Top 2 (Wave 9D)** | **自然涌现的差异化职业人生路线** | 深化 5 条自然涌现路线（一人一城 / 豪门漂泊者 / 低级别逆袭 / 国家队英雄 / 重伤后的位置转型第二人生），避免开局选数值流派，按位置与路线区分成功标准与终局评价。 | 二周目时，一周目的最优策略不再通用。 |
+| **✅ Top 3 (Wave 9C)** | **可读、可复盘的关键战战术博弈** | 基于 `src/engine/tacticalClues.ts`，为全部 3 类关键瞬间注入 2–3 条定性赛场上下文线索（严格零百分比/PA 泄露、零主 RNG 漂移），并以 `composeTacticalDebrief` 同源输出直播、俱乐部快模与国家队快模 1 句精准赛后复盘（0 分钟/停赛/伤缺/未入选诚实播报）。 | 已通过 `#85–#88` 全部单测与 Chromium E2E 强制断言验证。 |
+| **⏭️ Top 4 (Wave 9D)** | **退役生涯博物馆与下档挑战推荐** | 在现有《退役人物志》与名人堂上补充：生涯时间轴与十大时刻、最重要三位人物、最成功/最遗憾抉择、本地同起点历史档对比，以及基于本世遗憾生成的二周目开档钩子。 | 退役那一刻成为玩家最想立刻开新档的瞬间。 |
 
 ### 2.3 明确不建议现在做的方向（防功能膨胀）
 - ❌ 继续扩充几十个联赛/上千支球队（21 联赛 394 队已完全充足，感知边际递减）
@@ -132,7 +134,7 @@
    - 全仓统一使用 `getRegisteredClubId(player)` 隔离自由球员与历史俱乐部；
    - 个人奖杯与合同夺冠奖金严格通过 `getTrophyEligibility` / `grantPlayerTrophyOnce` / `settleTrophyBonusOnce` 唯一判定并幂等发放，即时夺冠、年度总结与赛季履历保持 100% 一致。
 5. **回归防线只增不减红线**
-   - 严禁为图省事删除、跳过或无依据放宽 `#1–#68`（含 `#62b`）任何一条不变量与大样本概率断言。
+   - 严禁为图省事删除、跳过或无依据放宽 `#1–#88`（含 `#62b` 与 Wave 9A/9C 全量不变量）任何一条不变量与大样本概率断言。
 
 ---
 
@@ -143,13 +145,13 @@ npm install
 npm run dev        # 本地开发服务（http://localhost:5173）
 npm run typecheck  # TypeScript 严格模式校验
 npm run build      # 生产构建（产物位于 dist/，含 _redirects）
-npm test           # 运行全部 12 套 Vitest 测试 / 155 项用例（约 90s，含 100+300 局 Monte Carlo）
-npm run test:e2e   # 运行全部 2 套 Playwright 真实 Chromium 测试 / 15 项用例（约 17s）
-npx vitest run src/engine/codexInvariants.test.ts src/store/useGameStore.test.ts src/storage/persistenceCoordinator.test.ts  # 7s 快速核心不变量回归
+npm test           # 运行全部 13 套 Vitest 测试 / 188 项用例（约 92s，含 100+300 局 Monte Carlo）
+npm run test:e2e   # 运行全部 2 套 Playwright 真实 Chromium 测试 / 15 项用例（约 18s）
+npx vitest run src/engine/codexInvariants.test.ts src/engine/wave9c.test.ts src/store/useGameStore.test.ts src/storage/persistenceCoordinator.test.ts  # 8s 快速核心不变量回归
 ```
 
 - **核心类型契约**：[src/engine/types.ts](src/engine/types.ts) / [src/engine/constants.ts](src/engine/constants.ts)
 - **三大权威内核**：[src/engine/gameController.ts](src/engine/gameController.ts) / [src/engine/worldSim.ts](src/engine/worldSim.ts) / [src/engine/matchEngine.ts](src/engine/matchEngine.ts)
-- **专项子内核**：[src/engine/internationalTournament.ts](src/engine/internationalTournament.ts) / [src/engine/discipline.ts](src/engine/discipline.ts) / [src/engine/trainingAndMedical.ts](src/engine/trainingAndMedical.ts) / [src/engine/contractAndTransfer.ts](src/engine/contractAndTransfer.ts) / [src/engine/relationshipsAndLockerRoom.ts](src/engine/relationshipsAndLockerRoom.ts) / [src/engine/careerMemories.ts](src/engine/careerMemories.ts)
+- **专项子内核**：[src/engine/causalChains.ts](src/engine/causalChains.ts) / [src/engine/tacticalClues.ts](src/engine/tacticalClues.ts) / [src/engine/internationalTournament.ts](src/engine/internationalTournament.ts) / [src/engine/discipline.ts](src/engine/discipline.ts) / [src/engine/trainingAndMedical.ts](src/engine/trainingAndMedical.ts) / [src/engine/contractAndTransfer.ts](src/engine/contractAndTransfer.ts) / [src/engine/relationshipsAndLockerRoom.ts](src/engine/relationshipsAndLockerRoom.ts) / [src/engine/careerMemories.ts](src/engine/careerMemories.ts)
 - **存储与状态**：[src/storage/saveDb.ts](src/storage/saveDb.ts) / [src/storage/persistenceCoordinator.ts](src/storage/persistenceCoordinator.ts) / [src/store/useGameStore.ts](src/store/useGameStore.ts)
-- **强制不变量防线**：[src/engine/codexInvariants.test.ts](src/engine/codexInvariants.test.ts) / [src/engine/monteCarlo300.test.ts](src/engine/monteCarlo300.test.ts)
+- **强制不变量防线**：[src/engine/codexInvariants.test.ts](src/engine/codexInvariants.test.ts) / [src/engine/wave9c.test.ts](src/engine/wave9c.test.ts) / [src/engine/monteCarlo300.test.ts](src/engine/monteCarlo300.test.ts)

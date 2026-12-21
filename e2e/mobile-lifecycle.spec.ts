@@ -162,14 +162,15 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'iphone-390-injection.png') });
     await page.getByRole('button', { name: /打封闭|带伤/i }).first().click();
 
-    // 2. Live key match with ET + touchline instruction moment
+    // 2. Live key match with ET + touchline instruction moment + Wave 9C context clues & post-match debrief (#88)
     const liveEt = buildLiveMatchTacticalEtJson('E2E-CHAIN-ET');
     await importFixtureOnTitle(page, liveEt.json);
     await expect(page.locator('main').getByText(/欧洲冠军联赛/).first()).toBeVisible();
     await expect(page.locator('main').getByText(/105'/).first()).toBeVisible();
+    await expect(page.locator('main').getByText('赛场战术线索').first()).toBeVisible();
     await assertNoHorizontalOverflow(page, '390px Live ET Match');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'iphone-390-live-et.png') });
-    // Choose tactical instruction choice -> skip -> finish
+    // Choose tactical instruction choice -> skip -> verify debrief -> finish
     const momentButtons = page.locator('main button').filter({ hasText: /十拿九稳|颇有把握|五五开|冒险一搏|孤注一掷/ });
     if ((await momentButtons.count()) > 0) {
       await momentButtons.first().click();
@@ -179,9 +180,23 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
       await skipBtn.click();
     }
     const finishBtn = page.getByRole('button', { name: /结束并返回日程/i }).first();
-    if (await finishBtn.isVisible().catch(() => false)) {
-      await finishBtn.click();
-    }
+    await expect(finishBtn).toBeVisible();
+    await expect(page.locator('main').getByText('赛后战术复盘').first()).toBeVisible();
+    await finishBtn.click();
+
+    // Verify Wave 9C causal echoes & retired-to-manager badge render cleanly on 390px and survive reload (#88)
+    await page.locator('nav[aria-label="移动端底部导航"] button').nth(3).click();
+    await expect(page.locator('main').getByText('已转型主帅').first()).toBeVisible();
+    await assertNoHorizontalOverflow(page, '390px LockerRoom Retired Mentor & Causal Echoes');
+    await page.locator('nav[aria-label="移动端底部导航"] button').nth(5).click();
+    await expect(page.locator('main').getByText('跨赛季因果回响录').first()).toBeVisible();
+    await expect(page.locator('main').getByText(/青训伯乐跨年书信/).first()).toBeVisible();
+    await assertNoHorizontalOverflow(page, '390px CareerArchive Causal Echoes');
+    await page.reload();
+    await page.getByRole('button', { name: '读取', exact: true }).first().click();
+    await page.locator('nav[aria-label="移动端底部导航"] button').nth(5).click();
+    await expect(page.locator('main').getByText('跨赛季因果回响录').first()).toBeVisible();
+    await expect(page.locator('main').getByText(/青训伯乐跨年书信/).first()).toBeVisible();
 
     // 3. Transfer offers + active negotiation table & dual-card comparison
     const neg = buildNegotiationAndOffersJson('E2E-CHAIN-NEG');
@@ -256,6 +271,7 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
       await importFixtureOnTitle(page, liveEt.json);
       await page.getByRole('button', { name: '切换摸鱼模式' }).click();
       await expect(page.getByText(/人员绩效台账/)).toBeVisible();
+      await expect(page.getByText(/\[线索·/).first()).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} Stealth Live Match`);
 
       if (vp.name === 'stealth-360' || vp.name === 'stealth-1366') {
@@ -279,8 +295,10 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
         await assertNoHorizontalOverflow(page, `${vp.name} Stealth Tab #${i}`);
       }
 
-      // Retire directly inside Stealth Archive tab (#6)
+      // Retire directly inside Stealth Archive tab (#6) & verify causal echoes table
       await tabs.nth(6).click();
+      await expect(page.getByText('跨赛季因果回响录').first()).toBeVisible();
+      await expect(page.getByText(/青训伯乐跨年书信/).first()).toBeVisible();
       await page.getByRole('button', { name: /主动宣布退役|退役归档/ }).first().click();
       await page.getByRole('button', { name: /确认.*退役|确认正式挂靴/ }).first().click();
       await expect(page.getByText('[已退役归档]')).toBeVisible();

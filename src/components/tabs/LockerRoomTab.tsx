@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Crown,
   Flame,
+  GitBranch,
   Handshake,
   History,
   MessageCircle,
@@ -149,6 +150,11 @@ export const LockerRoomTab: React.FC = () => {
     return map;
   }, [game]);
 
+  const recentCausalEchoes = useMemo(
+    () => [...(game?.causalEchoes ?? [])].reverse().slice(0, 3),
+    [game?.causalEchoes],
+  );
+
   if (!game) return null;
 
   const { player, world } = game;
@@ -166,7 +172,9 @@ export const LockerRoomTab: React.FC = () => {
       : null;
 
   const currentClubMentors = registeredClubId
-    ? groupedNpcs.mentor.filter((r) => r.clubId === registeredClubId)
+    ? groupedNpcs.mentor.filter(
+        (r) => r.clubId === registeredClubId && !r.retiredToManagerId,
+      )
     : [];
   const absWeek = game.season * 52 + game.week;
   const mentorCdArc = game.storyArcs?.['__mentor_cd__'];
@@ -802,6 +810,18 @@ export const LockerRoomTab: React.FC = () => {
                                 >
                                   {POSITION_META[rel.position]?.name ?? rel.position} · {rel.age}岁
                                 </span>
+                                {rel.retiredToManagerId && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                    style={{
+                                      color: 'var(--accent-gold)',
+                                      backgroundColor: 'color-mix(in srgb, var(--accent-gold) 16%, transparent)',
+                                      border: '1px solid color-mix(in srgb, var(--accent-gold) 36%, transparent)',
+                                    }}
+                                  >
+                                    已转型主帅
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                                 {rel.clubName} · {COUNTRIES_MAP[rel.nationality]?.name ?? rel.nationality}
@@ -816,40 +836,51 @@ export const LockerRoomTab: React.FC = () => {
                           </div>
 
                           {/* Mentor teachable trait */}
-                          {rel.type === 'mentor' && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className="rounded-md px-2 py-0.5 text-[10px] font-bold"
-                                style={{
-                                  color:
-                                    registeredClubId !== null && rel.clubId === registeredClubId
-                                      ? 'var(--accent-emerald)'
-                                      : 'var(--text-muted)',
-                                  backgroundColor:
-                                    registeredClubId !== null && rel.clubId === registeredClubId
-                                      ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
-                                      : 'var(--bg-surface)',
-                                }}
-                              >
-                                {registeredClubId !== null && rel.clubId === registeredClubId
-                                  ? '本队导师（可指向性加练）'
-                                  : '历史故人导师（仅存档）'}
-                              </span>
-                              {teachTrait && (
+                          {rel.type === 'mentor' && (() => {
+                            const isRetiredToManager = Boolean(rel.retiredToManagerId);
+                            const isActiveClubMentor =
+                              !isRetiredToManager &&
+                              registeredClubId !== null &&
+                              rel.clubId === registeredClubId;
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span
-                                  className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold"
+                                  className="rounded-md px-2 py-0.5 text-[10px] font-bold"
                                   style={{
-                                    color: 'var(--accent-gold)',
-                                    backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
-                                    borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+                                    color: isActiveClubMentor
+                                      ? 'var(--accent-emerald)'
+                                      : isRetiredToManager
+                                        ? 'var(--accent-gold)'
+                                        : 'var(--text-muted)',
+                                    backgroundColor: isActiveClubMentor
+                                      ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                                      : isRetiredToManager
+                                        ? 'color-mix(in srgb, var(--accent-gold) 14%, transparent)'
+                                        : 'var(--bg-surface)',
                                   }}
                                 >
-                                  <Sparkles className="h-3 w-3" />
-                                  <span>可传授特性：{teachTrait.name}</span>
+                                  {isRetiredToManager
+                                    ? '已转型主帅（不再计入现役导师）'
+                                    : isActiveClubMentor
+                                      ? '本队导师（可指向性加练）'
+                                      : '历史故人导师（仅存档）'}
                                 </span>
-                              )}
-                            </div>
-                          )}
+                                {!isRetiredToManager && teachTrait && (
+                                  <span
+                                    className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold"
+                                    style={{
+                                      color: 'var(--accent-gold)',
+                                      backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
+                                      borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+                                    }}
+                                  >
+                                    <Sparkles className="h-3 w-3" />
+                                    <span>可传授特性：{teachTrait.name}</span>
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           {/* League Rival H2H */}
                           {rel.type === 'rival_league' && (
@@ -904,6 +935,64 @@ export const LockerRoomTab: React.FC = () => {
             );
           })}
         </div>
+
+        {recentCausalEchoes.length > 0 && (
+          <div
+            className="pt-4 border-t space-y-2.5 min-w-0"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold" style={{ color: 'var(--accent-sky)' }}>
+                <GitBranch className="h-3.5 w-3.5" />
+                <span>足坛旧缘回响</span>
+              </div>
+              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                最近 {recentCausalEchoes.length} 条
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {recentCausalEchoes.map((echo) => (
+                <div
+                  key={echo.id}
+                  className="rounded-xl border p-3 space-y-1 min-w-0"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span
+                      className="text-xs font-bold break-words min-w-0"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {echo.title}
+                    </span>
+                    <span
+                      className="text-[10px] font-bold tabular-nums shrink-0"
+                      style={{ color: 'var(--accent-sky)' }}
+                    >
+                      {formatSeasonLabel(echo.sourceSeason)}→{formatSeasonLabel(echo.triggeredSeason)}
+                    </span>
+                  </div>
+                  <p
+                    className="text-[11px] leading-snug break-words"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {echo.echoSummary}
+                  </p>
+                  {echo.choiceLabel && (
+                    <div
+                      className="text-[10.5px] font-medium break-words"
+                      style={{ color: 'var(--accent-emerald)' }}
+                    >
+                      抉择：{echo.choiceLabel}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Row 4: Agent Profile & Media Persona / Career Imprints */}

@@ -1129,6 +1129,7 @@ export function createGameStateFromDraft(
     pendingEvent: null,
     storyArcs: {},
     triggeredEventIds: [],
+    causalEchoes: [],
     news: [],
     seasonHistory: [],
     trophies: [],

@@ -15,6 +15,16 @@ import {
   type StoryArcMeta,
   type StoryEventTemplate,
 } from '../data/storyEvents';
+import {
+  CAUSAL_EVENT_TEMPLATES,
+  MAX_CAUSAL_EVENTS_PER_SEASON,
+  countCausalStoryEventsThisSeason,
+  hasCausalEcho,
+  hasFormerClubReceptionTriggered,
+  isValidCausalMeta,
+  promoteRetiringMentorsToManagers,
+  recordCausalEchoOnce,
+} from './causalChains';
 import { isSummerWindow, isWinterWindow } from './constants';
 import { SeededRNG } from './prng';
 import type {
@@ -44,6 +54,12 @@ export {
   OUTLET_NAMES,
   STORY_ARCS_META,
   STORY_EVENT_TEMPLATES,
+  CAUSAL_EVENT_TEMPLATES,
+  MAX_CAUSAL_EVENTS_PER_SEASON,
+  countCausalStoryEventsThisSeason,
+  hasFormerClubReceptionTriggered,
+  promoteRetiringMentorsToManagers,
+  recordCausalEchoOnce,
   inferEventPriority,
   composeMatchPressArticles,
   composeWeeklyDigestArticle,
@@ -59,7 +75,10 @@ export type {
 };
 
 const TEMPLATE_BY_ID = new Map<string, StoryEventTemplate>(
-  STORY_EVENT_TEMPLATES.map((tpl) => [tpl.id, tpl]),
+  [...STORY_EVENT_TEMPLATES, ...CAUSAL_EVENT_TEMPLATES].map((tpl) => [tpl.id, tpl]),
+);
+const CAUSAL_TEMPLATE_IDS = new Set<string>(
+  CAUSAL_EVENT_TEMPLATES.map((tpl) => tpl.id),
 );
 
 function getCooldownSeason(state: GameState, eventId: string): number | null {
@@ -115,10 +134,33 @@ export function pushNewsArticles(state: GameState, articles: NewsArticle[]): voi
 export function checkAndTriggerWeeklyEvent(
   state: GameState,
   rng: SeededRNG,
-  options?: { forceDynamic?: boolean; ignoreWeeklyRoll?: boolean },
+  options?: {
+    forceDynamic?: boolean;
+    ignoreWeeklyRoll?: boolean;
+    freeAgentOnlyCausal?: boolean;
+  },
 ): ActiveStoryEvent | null {
   if (state.pendingEvent || state.player.retired) {
     return null;
+  }
+
+  // Free-agent safe lane: only permit legal `causal_mentor_summons`
+  if (options?.freeAgentOnlyCausal) {
+    if (countCausalStoryEventsThisSeason(state) >= MAX_CAUSAL_EVENTS_PER_SEASON) {
+      return null;
+    }
+    const summonsTpl = CAUSAL_EVENT_TEMPLATES.find((t) => t.id === 'causal_mentor_summons');
+    if (!summonsTpl || !summonsTpl.condition(state)) {
+      return null;
+    }
+    const causalRng = rng.fork(`causal_fa_s${state.season}_w${state.week}`);
+    const shouldFire = options.ignoreWeeklyRoll ? true : causalRng.chance(0.45);
+    if (!shouldFire) {
+      return null;
+    }
+    const built = summonsTpl.build(state, causalRng);
+    state.pendingEvent = built;
+    return built;
   }
 
   // Priority 1: Tutorial milestone script
@@ -148,11 +190,49 @@ export function checkAndTriggerWeeklyEvent(
     return tpl.arcStage === progress.stage + 1 && tpl.condition(state);
   });
 
-  if (activeArcCandidates.length > 0) {
+  const activeSTierArcs = activeArcCandidates.filter(
+    (tpl) => inferEventPriority(tpl) === 'S',
+  );
+  if (activeSTierArcs.length > 0) {
     const shouldFireArc = options?.ignoreWeeklyRoll ? true : rng.chance(0.58);
     if (shouldFireArc) {
       const chosen = rng.weightedPick(
-        activeArcCandidates.map((item) => ({ item, weight: item.weight })),
+        activeSTierArcs.map((item) => ({ item, weight: item.weight })),
+      );
+      const built = chosen.build(state, rng);
+      state.pendingEvent = built;
+      return built;
+    }
+  }
+
+  // Priority 2b: Cross-Season Causal Chains (max 2/season, priority 'A', derived RNG stream)
+  if (
+    !options?.forceDynamic &&
+    countCausalStoryEventsThisSeason(state) < MAX_CAUSAL_EVENTS_PER_SEASON
+  ) {
+    const causalCandidates = CAUSAL_EVENT_TEMPLATES.filter((tpl) => tpl.condition(state));
+    if (causalCandidates.length > 0) {
+      const causalRng = rng.fork(`causal_s${state.season}_w${state.week}`);
+      const shouldFireCausal = options?.ignoreWeeklyRoll ? true : causalRng.chance(0.42);
+      if (shouldFireCausal) {
+        const chosen = causalRng.weightedPick(
+          causalCandidates.map((item) => ({ item, weight: item.weight })),
+        );
+        const built = chosen.build(state, causalRng);
+        state.pendingEvent = built;
+        return built;
+      }
+    }
+  }
+
+  const remainingActiveArcs = activeArcCandidates.filter(
+    (tpl) => inferEventPriority(tpl) !== 'S',
+  );
+  if (remainingActiveArcs.length > 0) {
+    const shouldFireArc = options?.ignoreWeeklyRoll ? true : rng.chance(0.58);
+    if (shouldFireArc) {
+      const chosen = rng.weightedPick(
+        remainingActiveArcs.map((item) => ({ item, weight: item.weight })),
       );
       const built = chosen.build(state, rng);
       state.pendingEvent = built;
@@ -217,8 +297,36 @@ export function resolveStoryEventChoice(
   choiceId: string,
   rng: SeededRNG,
 ): EventResolutionResult | null {
+  // #83: Retirement is 100% irreversible — zero state/RNG mutation after retirement
+  if (state.player.retired) return null;
+
   const active = state.pendingEvent;
   if (!active) return null;
+
+  const isCausal = CAUSAL_TEMPLATE_IDS.has(active.id);
+  // #75/#76 (R2-06/R3-03): Fail closed when a causal event lacks valid frozen causalMeta identity
+  if (isCausal && !isValidCausalMeta(active.causalMeta, active.id as Parameters<typeof isValidCausalMeta>[1])) {
+    state.pendingEvent = null;
+    return {
+      summary: '该因果事件身份信息缺失，已安全归档。',
+      succeeded: false,
+      statChanges: [],
+    };
+  }
+
+  // #75/#76: Pre-commit causal idempotency & seasonal cap guard before any mutation
+  if (
+    active.causalMeta &&
+    (hasCausalEcho(state, active.causalMeta.echoId) ||
+      countCausalStoryEventsThisSeason(state) >= MAX_CAUSAL_EVENTS_PER_SEASON)
+  ) {
+    state.pendingEvent = null;
+    return {
+      summary: '该因果事件已完成归档，不再重复结算。',
+      succeeded: false,
+      statChanges: [],
+    };
+  }
 
   const template = TEMPLATE_BY_ID.get(active.id);
   if (!template) {
@@ -230,7 +338,12 @@ export function resolveStoryEventChoice(
     };
   }
 
-  const result = template.resolve(state, choiceId, rng);
+  // R2-04: Isolate causal event resolution & presentation news ID from main career RNG stream
+  const effectiveRng = isCausal
+    ? rng.fork(`causal_res_${active.causalMeta!.echoId}_${state.season}_${state.week}`)
+    : rng;
+
+  const result = template.resolve(state, choiceId, effectiveRng);
 
   // Record triggered ID (deduplicated)
   if (!state.triggeredEventIds.includes(template.id)) {
@@ -268,7 +381,7 @@ export function resolveStoryEventChoice(
 
   // Generate accompanying news article if template returned one
   if (result.news) {
-    const uniqueSuffix = Math.floor(rng.next() * 1_000_000)
+    const uniqueSuffix = Math.floor(effectiveRng.next() * 1_000_000)
       .toString(36)
       .padStart(4, '0');
     const article: NewsArticle = {
@@ -324,6 +437,52 @@ export function autoResolveEventByPersonality(
   event: ActiveStoryEvent,
   rng: SeededRNG,
 ): EventResolutionResult {
+  // #83: Retirement is 100% irreversible — zero state/RNG mutation after retirement
+  if (state.player.retired) {
+    return {
+      summary: '球员已退役，生涯定格。',
+      succeeded: false,
+      statChanges: [],
+    };
+  }
+
+  const isCausal = CAUSAL_TEMPLATE_IDS.has(event.id);
+  // #75/#76 (R2-06/R3-03): Fail closed when a causal event lacks valid frozen causalMeta identity
+  if (isCausal && !isValidCausalMeta(event.causalMeta, event.id as Parameters<typeof isValidCausalMeta>[1])) {
+    if (state.pendingEvent?.id === event.id) {
+      state.pendingEvent = null;
+    }
+    return {
+      summary: `「${event.title}」身份信息缺失，已安全归档。`,
+      succeeded: false,
+      statChanges: [],
+    };
+  }
+
+  // #75/#76: Idempotent & seasonal cap pre-check before any scoring/news/stat mutation
+  if (
+    event.causalMeta &&
+    (hasCausalEcho(state, event.causalMeta.echoId) ||
+      countCausalStoryEventsThisSeason(state) >= MAX_CAUSAL_EVENTS_PER_SEASON)
+  ) {
+    if (
+      state.pendingEvent?.id === event.id &&
+      state.pendingEvent.causalMeta?.echoId === event.causalMeta.echoId
+    ) {
+      state.pendingEvent = null;
+    }
+    return {
+      summary: `「${event.title}」已归档处理。`,
+      succeeded: false,
+      statChanges: [],
+    };
+  }
+
+  // R2-04: Isolate causal auto-resolve scoring, resolution, and digest news ID from main RNG
+  const effectiveRng = isCausal
+    ? rng.fork(`causal_auto_${event.causalMeta!.echoId}_${state.season}_${state.week}`)
+    : rng;
+
   const choices = event.choices ?? [];
   if (choices.length === 0) {
     if (state.pendingEvent?.id === event.id) {
@@ -376,7 +535,7 @@ export function autoResolveEventByPersonality(
     }
 
     // Deterministic tie-breaker on the caller-provided independent RNG stream
-    score += rng.range(-0.45, 0.45);
+    score += effectiveRng.range(-0.45, 0.45);
     return score;
   };
 
@@ -395,7 +554,7 @@ export function autoResolveEventByPersonality(
   state.pendingEvent = event;
 
   const result =
-    resolveStoryEventChoice(state, bestChoice.id, rng) ?? {
+    resolveStoryEventChoice(state, bestChoice.id, effectiveRng) ?? {
       summary: `你根据自身性格选择了「${bestChoice.label}」。`,
       succeeded: true,
       statChanges: [],
@@ -408,7 +567,7 @@ export function autoResolveEventByPersonality(
   // Always add a compact digest entry if the event itself didn't publish a news item
   if (!result.news) {
     const priority = getEventPriority(event);
-    const suffix = Math.floor(rng.next() * 1_000_000)
+    const suffix = Math.floor(effectiveRng.next() * 1_000_000)
       .toString(36)
       .padStart(4, '0');
     const summaryArticle: NewsArticle = {

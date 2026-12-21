@@ -15,24 +15,25 @@
 | Round 5 | `dcde868` | 8.54 | 8.73 / 8.35 | Node + 300 局 MC | Wave 8 重磅落地，对抗复核揪出 4 项封版阻断 |
 | Round 6 | `f7b535e` | 8.80 | **9.00** / 8.60 | Node + 151 单测 | 玩家视角达 9.0；规则层阻断清零，仅余跨会话退役存储层防覆写 |
 | Wave 8E | `8f6a3e9` | ~9.00 | 9.00 / 8.95 | Node + 152 单测 | `#62b` 跨会话退役不可逆防线下沉至 `saveDb.ts` |
-| **Wave 9A** | *(本轮待提交)* | **~9.20** | **9.20 / 9.20** | **Node 155 单测 + Playwright 15 项真实 Chromium** | **P0-A 多视口移动端与 7 页签摸鱼全生命周期 + P0-B 真实 IndexedDB 故障/双标签页闭环，捕获并关闭 9 项真实浏览器缺陷** |
+| Wave 9A | `6027240` | ~9.20 | 9.20 / 9.20 | Node 155 单测 + Playwright 15 项真实 Chromium | P0-A 多视口移动端与 7 页签摸鱼全生命周期 + P0-B 真实 IndexedDB 故障/双标签页闭环，关闭 9 项真实浏览器缺陷 |
+| **Wave 9C** | *(本轮提交)* | **9.38** *(9 项可评维度均值)* | **9.42 / 9.30** | **Node 188 单测 (含 33 项 Wave 9C) + Playwright 15 项 + Codex L4 6 轮对抗审签** | **Top 1 十条跨赛季因果链 + Top 3 赛场战术上下文线索/赛后复盘全量落地；历经 6 轮 Codex L4 对抗审计实现 0 P0 / 0 P1 正式 GO** |
 
 ---
 
-## 二、统一十维度验收状态矩阵（Wave 9A 实时追踪）
+## 二、统一十维度验收状态矩阵（Wave 9C Codex L4 终审 GO）
 
-| 维度 | 当前状态 | 证据来源 | 备注 |
-|---|---|---|---|
-| 1. 赛事数学与世界拟真度 | `已验证` | `codexInvariants.test.ts` (#1–#3, #15–#17, #64–#66), `internationalTournament.test.ts` (50k) | 21 联赛 7,114 场有向配对 + 欧冠双赛制 + 8 队国家队淘汰赛 |
-| 2. 比赛核心循环与战术深度 | `已验证` | `discipline.test.ts` (5k 配对), `codexInvariants.test.ts` (#4–#6, #54, #63, #67) | 直播/快模双轨一致；Wave 9C 将做战术上下文线索与复盘 |
-| 3. 合同、转会与经济平衡 | `已验证` | `codexInvariants.test.ts` (#7–#8, #18–#20, #27, #31, #36–#37, #56), `monteCarlo300.test.ts` | 博斯曼全路径排他锁 + 自由身零残余 + 300 局 6 人格校准 |
-| 4. 训练、医疗与伤病负荷 | `已验证` | `trainingAndMatch.test.ts`, `codexInvariants.test.ts` (#6, #54) | ACWR 负荷双轨同源 + 10,000 次打封闭风险校准 |
-| 5. 叙事、人脉与长期记忆 | `已验证` | `narrativeEngine.test.ts`, `codexInvariants.test.ts` (#10–#11, #14, #23–#24) | 已有 `careerMemories`；Wave 9C 将重点升级跨赛季因果链 |
-| 6. 退役终局与名人堂稀缺性 | `已验证` | `codexInvariants.test.ts` (#12, #22, #58), `useGameStore.test.ts` (#62, #62b) | 退役不可逆已下沉至存储层；Wave 9D 扩展生涯博物馆 |
-| 7. 真实浏览器持久化与多标签页 | `已验证 (Wave 9A)` | `e2e/persistence-chaos.spec.ts` (8/8), `useGameStore.test.ts` (#69–#72) | 实测 IndexedDB 禁用/抛错、`QuotaExceededError`、写入中刷新、双标签页退役与进度防回退、v1 迁移 |
-| 8. 移动端适配与摸鱼模式可用性 | `已验证 (Wave 9A)` | `e2e/mobile-lifecycle.spec.ts` (7/7) + 真实截图目视复核 | 覆盖 360/390/430/1366 视口、安全区、7 页签摸鱼、真实 DOM 快捷键/焦点与 Toast/滚顶修复 |
-| 9. 真人盲测体感与节奏反馈 | `尚未验证 (Wave 9B)` | 待 6–10 名真人 30–45 分钟无指导盲测 | 计划在 Wave 9A 封版部署后开展 |
-| 10. 代码可维护性与核心解耦 | `建议优化 (Wave 9C+)` | 三巨头合计 ~11,900 行（`gameController.ts`/`matchEngine.ts`/`worldSim.ts`） | 遵循单写入负责人 + 一次抽离一个职责的渐进拆分策略 |
+| 维度 | Codex 评分 | 当前状态 | 证据来源 | 备注 |
+|---|---:|---|---|---|
+| 1. 赛事数学与世界拟真度 | 9.5 | `已验证` | `codexInvariants.test.ts` (#1–#3, #15–#17, #64–#66), `internationalTournament.test.ts` (50k) | 21 联赛 7,114 场有向配对 + 欧冠双赛制 + 8 队国家队淘汰赛 |
+| 2. 比赛核心循环与战术深度 | **9.6** | `已验证 (Wave 9C)` | `discipline.test.ts` (5k 配对), `codexInvariants.test.ts`, `wave9c.test.ts` (#85–#87) | 新增 3 类关键瞬间 2–3 条定性战术线索 + 直播/快模/国家队同源 1 句复盘，零百分比泄露与零主 RNG 漂移 |
+| 3. 合同、转会与经济平衡 | 9.4 | `已验证` | `codexInvariants.test.ts` (#7–#8, #18–#20, #27, #31, #36–#37, #56), `monteCarlo300.test.ts`, `wave9c.test.ts` (#77) | 博斯曼全路径排他锁 + 恩师召唤严格守窗与冷却门禁 + 300 局 6 人格校准 |
+| 4. 训练、医疗与伤病负荷 | 9.4 | `已验证` | `trainingAndMatch.test.ts`, `codexInvariants.test.ts` (#6, #54), `wave9c.test.ts` (#81) | ACWR 负荷双轨同源 + 带伤夺冠旧患回声严格按比赛级 `bodyPart` 取证且零二次伤病/负荷污染 |
+| 5. 叙事、人脉与长期记忆 | **9.6** | `已验证 (Wave 9C)` | `narrativeEngine.test.ts`, `codexInvariants.test.ts`, `wave9c.test.ts` (#75–#83) | 10 条跨赛季因果链 + 唯一权威 `causalEchoes` 账本 + 老将导师 1:1 转型真实主帅 + 重返旧主双向互斥 |
+| 6. 退役终局与名人堂稀缺性 | 9.2 | `已验证` | `codexInvariants.test.ts` (#12, #22, #58), `useGameStore.test.ts` (#62, #62b), `wave9c.test.ts` (#83) | 退役不可逆覆盖因果/事件全部入口，`composeRetirementBiography` 零突变投影因果回响；Wave 9D 扩展生涯博物馆 |
+| 7. 真实浏览器持久化与多标签页 | 9.5 | `已验证 (Wave 9A+9C)` | `e2e/persistence-chaos.spec.ts` (8/8), `useGameStore.test.ts` (#69–#72), `wave9c.test.ts` (#84, R2-03, R3-01, R4-01, R5-01) | 全入口 `normalizeLoadedGameState` 覆盖全部 10 类 Wave 9C 持久化字段与存量战术指令的导入拒错与加载清洗 |
+| 8. 移动端适配与摸鱼模式可用性 | 9.4 | `已验证 (Wave 9A+9C)` | `e2e/mobile-lifecycle.spec.ts` (7/7) + 真实截图目视复核 | 360/390/430/1366 与 7 页签摸鱼全覆盖：战术线索、赛后复盘强制断言、因果回响录与重载持久化均通过 |
+| 9. 真人盲测体感与节奏反馈 | — | `尚未验证 (Wave 9B)` | 待 6–10 名真人 30–45 分钟无指导盲测 | 自动化测试不可替代真人主观体感，仍保留待验证 |
+| 10. 代码可维护性与核心解耦 | 8.8 | `建议优化` | 独立抽离 `tacticalClues.ts` 与 `causalChains.ts` | 职责边界清晰度提升；后续可收敛重复持久化校验白名单并渐进拆分三巨头 |
 
 ---
 
@@ -49,3 +50,27 @@
 | `W9A-07` | **P0 遮挡** | Playwright 实测 | 顶部 Toast 永不自动消失且固定在 `top-16`，在 360/390/430px 移动端与摸鱼模式下直接覆盖球员档案栏与 7 页签导航导致触摸失效；桌面端亦轻压右上角页签 | `已验证关闭` | `#74` (Toast 改移底部安全区之上 / 桌面右下角 + 非危险通知自动淡出 + z-index 分层) |
 | `W9A-08` | **P1 性能与滚动** | Playwright 实测 | ① 导出存档 2 空格缩进超 700 KB，粘贴/上传到 `<textarea>` 阻塞主线程排版（改紧凑 JSON 缩减 ~70% 且文件上传直通解析）；② 切页/导入/进入关键战/建档切步未自动归顶，首屏停在页面中部 | `已验证关闭` | `#74` (`saveDb.ts`, `StartScreen.tsx`, `AppShell.tsx`, `CreationWizard.tsx`) |
 | `W9A-09` | **P1 防误触** | 截图目视复核 | `SeasonSummaryModal` 打开时自动聚焦底部「迈入新赛季」按钮导致手机端跳过顶部年终特刊标题直接滚到底部，且存在误触不可逆新赛季结算风险 | `已验证关闭` | `#73`, `#74` (`SeasonSummaryModal.tsx` 聚焦容器 `preventScroll: true` + `scrollTop = 0`) |
+
+---
+
+## 四、Wave 9C 缺陷发现与关闭账本（Codex L4 六轮对抗审签全闭环）
+
+| ID | 严重级别 | 发现轮次 | 问题描述 | 状态 | 对应不变量 / 回归用例 |
+|---|---|---|---|---|---|
+| `W9C-01` | **P0 退役破界** | Codex R1 | `resolveStoryEventChoice` 与 `autoResolveEventByPersonality` 缺少顶层 `state.player.retired` 拦截，退役后直接调用仍可修改状态与 RNG | `已验证关闭` | `#83` (`wave9c.test.ts` `W9C-01`) |
+| `W9C-02` | **P0 幂等与上限** | Codex R1 | 因果模板 `resolve()` 未绑定冻结身份，重复自动结算同一事件可落入其它客场赛程并突破单季 2 次上限 | `已验证关闭` | `#75`, `#76` (`causalMeta` 冻结 + `getCausalResolveGuard`, `wave9c.test.ts` `W9C-02 & W9C-14`) |
+| `W9C-03` | **P1 单向互斥** | Codex R1 | 重返旧主互斥仅新阻旧、未旧阻新，结算旧事件后 `causal_former_club_reception` 仍可在同场触发 | `已验证关闭` | `#80` (`markFormerClubFixtureConsumed` 双向互斥, `wave9c.test.ts` `W9C-03`) |
+| `W9C-04` / `W9C-05` | **P1 窗口与冷静期** | Codex R1 | 恩师召唤在转会窗尾周（W9/W30）触发后推周落出窗外导致静默失败，且未校验 `negotiationCooldowns` | `已验证关闭` | `#77` (`wave9c.test.ts` `W9C-04 & W9C-05`) |
+| `W9C-06` | **P1 身份残留** | Codex R1 | `storyEvents.ts` 的 `getMentorNpc` 未过滤 `retiredToManagerId`，已转型主帅导师仍会触发旧球员导师剧情线 | `已验证关闭` | `#78` (`wave9c.test.ts` `W9C-06`) |
+| `W9C-07` / `W9C-09` | **P1 迁移与坏档** | Codex R1 | 旧档 `rival_league` 缺 `firstMetSeason` 永不跨年；损坏 `causalEchoes: [null]` 可绕过导入并崩坏计数 | `已验证关闭` | `#79`, `#84`, `#72` (`saveDb.ts`, `wave9c.test.ts` `W9C-07 & W9C-09`) |
+| `W9C-08` | **P1 伤病错配** | Codex R1 | `resolveRealInjuredBodyPart` 回退读取全局 `bodyPartHistory` 会将无关后发 ACL 伤病错归于早年带伤夺冠夜 | `已验证关闭` | `#81` (严格仅认比赛级 `memory.bodyPart` 并同步国家队记录, `wave9c.test.ts` `W9C-08`) |
+| `W9C-10` | **P1 停赛复盘** | Codex R1 | 俱乐部停赛/伤缺先扣减停赛场次再调用快模，导致 `tacticalDebrief` 误报「全场待命」而非「停赛/伤缺」 | `已验证关闭` | `#86` (`forcedSelectionStatus`, `wave9c.test.ts` `W9C-10`) |
+| `W9C-11`–`W9C-14` | **P2 细节与测试** | Codex R1 | 90 分钟常规赛误标加时、E2E 复盘断言带条件跳过、手写 mock 缺真实主帅实体、单季 3 候选上限测试不全 | `已验证关闭` | `#85`, `#88` (`tacticalClues.ts`, `stateFixtures.ts`, `mobile-lifecycle.spec.ts`, `wave9c.test.ts`) |
+| `R2-01` / `R2-02` | **P1 缺席路径遗漏** | Codex R2 | 国家队停赛快模与关键战未入选大名单回退快模漏传 `forcedSelectionStatus` | `已验证关闭` | `#86`, `#87` (`gameController.ts`, `wave9c.test.ts` `R2-01` / `R2-02`) |
+| `R2-03` | **P1 可选字段崩 UI** | Codex R2 | `causalEchoes` 可选字段（如 `choiceLabel: { bad: true }`）绕过导入校验导致 React 渲染抛出异常 | `已验证关闭` | `#72`, `#84` (`isValidCausalEchoRecord` 全可选字段校验, `wave9c.test.ts` `R2-03`) |
+| `R2-04` | **P1 主 RNG 污染** | Codex R2 | 手动结算因果事件生成新闻 ID 消耗主生涯 RNG 流，导致呈现层新闻影响后续比赛随机序列 | `已验证关闭` | `#85` (`rng.fork` 完全隔离手动/自动因果结算与新闻 ID, `wave9c.test.ts` `R2-04`) |
+| `R2-05` / `R2-06` | **P2 重放与空元数据** | Codex R2 | 直接重放已结算 `dyn_ps_return_former_club` 或剥离 `causalMeta` 的过期因果事件仍发放奖励 | `已验证关闭` | `#75`, `#80` (`wave9c.test.ts` `R2-05 & R2-06`) |
+| `R3-01` | **P1 复盘/线索崩 UI** | Codex R3 | 损坏 `fixtures[].result.tacticalDebrief` 或 `contextClues` 对象绕过导入并在 `ScheduleMatchTab` 触发 React 崩溃 | `已验证关闭` | `#72`, `#84`, `#86` (`saveDb.ts` 导入拒错+加载清洗 + 真实 React SSR 单测 `R3-01`) |
+| `R3-02` / `R3-03` | **P2 誓言回退与元数据** | Codex R3 | `arc_ot_3_return_boos` 在赛程已踢后重放误落入忠诚分支；`causalMeta` 可选字段（如 `builtWeek` 对象）未校验 | `已验证关闭` | `#75`, `#80` (`isValidCausalMeta` 共享校验器 + `arc_ot_3_return_boos` fail-closed, `R3-02`/`R3-03`) |
+| `R4-01` | **P1 人脉坏值阻推周** | Codex R4 | 损坏 `retiredToManagerId` / `formerClubId`（如 `{ toString: "bad" }`）在周度推进字典查表抛出 `TypeError` 阻断推进 | `已验证关闭` | `#72`, `#79`, `#84` (补齐全部 10 类 Wave 9C 持久化字段校验与清洗, `wave9c.test.ts` `R4-01`) |
+| `R5-01` / `R5-02` | **P1 战术指令查表 / P2 Hook 顺序** | Codex R5 | 存量 `activeLiveMatch.activeInstruction` 损坏值在新 `tacticalClues.ts` 查表抛 `TypeError`；`LockerRoomTab` 新 `useMemo` 位于早期返回后 | `已验证关闭` | `#72`, `#84`, `#85`, `#86` (`hasOwnProperty` 安全查表 + `saveDb.ts` 指令/画像校验 + Hook 前移, `wave9c.test.ts` `R5-01`) |

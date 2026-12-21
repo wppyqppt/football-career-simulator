@@ -39,6 +39,10 @@ import {
 } from './trainingAndMedical';
 import { isSuspendedForCompetition } from './discipline';
 import { recordCareerMemory, summarizeCareerMemories } from './careerMemories';
+import { buildMatchContextClues, composeTacticalDebrief } from './tacticalClues';
+
+export { buildMatchContextClues, composeTacticalDebrief };
+export type { TacticalClueParams, TacticalDebriefParams } from './tacticalClues';
 
 // ============================================================================
 // Types
@@ -85,6 +89,7 @@ export interface FastMatchParams {
   playedWithInjection?: boolean;
   forcedMinutes?: number;
   forcedStarted?: boolean;
+  forcedSelectionStatus?: MatchSelectionStatus;
   firstLegScore?: FirstLegScore | null;
 }
 
@@ -946,6 +951,7 @@ export function simulateFastMatch(params: FastMatchParams): MatchResult {
     playedWithInjection = false,
     forcedMinutes,
     forcedStarted,
+    forcedSelectionStatus,
   } = params;
 
   const isSuspended = isSuspendedForCompetition(player, fixture.competitionType);
@@ -969,21 +975,27 @@ export function simulateFastMatch(params: FastMatchParams): MatchResult {
   // Determine participation (suspension strictly cannot be bypassed via injection or forcedMinutes)
   let started: boolean;
   let minutes: number;
+  let selectionStatus: MatchSelectionStatus;
   let effectiveInjection = playedWithInjection;
   if (isSuspended) {
     started = false;
     minutes = 0;
+    selectionStatus = 'suspended';
     effectiveInjection = false;
   } else if (typeof forcedMinutes === 'number') {
     minutes = clamp(Math.round(forcedMinutes), 0, 90);
     started = forcedStarted ?? minutes >= 55;
+    selectionStatus =
+      forcedSelectionStatus ?? (minutes <= 0 ? 'bench' : started ? 'starter' : 'bench');
   } else if (playedWithInjection) {
     started = true;
     minutes = rng.int(65, 90);
+    selectionStatus = 'starter';
   } else {
     const sel = decidePlayerSelection(player, manager, club, fixture, rng, fit);
     started = sel.status === 'starter';
     minutes = sel.expectedMinutes;
+    selectionStatus = sel.selectionStatus;
   }
 
   // Team expected goals
@@ -1080,6 +1092,21 @@ export function simulateFastMatch(params: FastMatchParams): MatchResult {
       summaryLine: isSuspended
         ? `停赛缺席：vs ${fixture.opponentName}（${homeGoals}-${awayGoals}），你因纪律停赛无法登场。`
         : computeSummaryLine(fixture, homeGoals, awayGoals, unusedStats, player, false),
+      tacticalDebrief: composeTacticalDebrief({
+        fixture,
+        homeGoals,
+        awayGoals,
+        playerStats: unusedStats,
+        player,
+        opponentName: fixture.opponentName,
+        opponentTacticalProfile: oppProfile,
+        manager,
+        selectionStatus,
+        extraTime: extraTime || undefined,
+        penaltyShootout,
+        winnerTeamId,
+        manOfTheMatch: false,
+      }),
     };
   }
 
@@ -1323,6 +1350,21 @@ export function simulateFastMatch(params: FastMatchParams): MatchResult {
     playerStats: stats,
     manOfTheMatch,
     summaryLine: computeSummaryLine(fixture, homeGoals, awayGoals, stats, player, manOfTheMatch),
+    tacticalDebrief: composeTacticalDebrief({
+      fixture,
+      homeGoals,
+      awayGoals,
+      playerStats: stats,
+      player,
+      opponentName: fixture.opponentName,
+      opponentTacticalProfile: oppProfile,
+      manager,
+      selectionStatus,
+      extraTime: extraTime || undefined,
+      penaltyShootout,
+      winnerTeamId,
+      manOfTheMatch,
+    }),
   };
 }
 
@@ -1787,16 +1829,17 @@ function buildKeyMomentPrompt(
   const prefFootLabel = player.preferredFoot === 'right' ? '右脚' : '左脚';
   const weakFootLabel = player.preferredFoot === 'right' ? '左脚' : '右脚';
 
+  const oppProfile =
+    liveState.opponentTacticalProfile ??
+    params.opponentTacticalProfile ??
+    fixture.opponentTacticalProfile ??
+    inferOpponentTacticalProfile(opponent, params.opponentManager);
+
   const makeChoice = (
     c: Omit<KeyMomentChoice, 'oddsLabel' | 'internalSuccessProb'>,
     baseProb: number,
     usesWeakFoot = false,
   ): KeyMomentChoice => {
-    const oppProfile =
-      liveState.opponentTacticalProfile ??
-      params.opponentTacticalProfile ??
-      fixture.opponentTacticalProfile ??
-      inferOpponentTacticalProfile(opponent, params.opponentManager);
     const counterMods = computeTacticalCounterModifiers(
       oppProfile,
       player.roleId,
@@ -1821,6 +1864,16 @@ function buildKeyMomentPrompt(
       oddsLabel: probabilityToQualitativeOdds(p),
     };
   };
+
+  const contextClues = buildMatchContextClues({
+    player,
+    fixture,
+    liveState,
+    opponentTacticalProfile: oppProfile,
+    manager: params.manager,
+    opponentName: opponent.shortName,
+    promptKind: 'moment',
+  });
 
   const signatureChoices = buildSignatureTraitChoices(
     player,
@@ -1854,6 +1907,7 @@ function buildKeyMomentPrompt(
       minute,
       title: picked.title,
       situation: picked.situation,
+      contextClues,
       choices: [
         ...signatureChoices,
         makeChoice(
@@ -1958,6 +2012,7 @@ function buildKeyMomentPrompt(
       minute,
       title: picked.title,
       situation: picked.situation,
+      contextClues,
       choices: [
         ...signatureChoices,
         makeChoice(
@@ -2088,6 +2143,7 @@ function buildKeyMomentPrompt(
       minute,
       title: picked.title,
       situation: picked.situation,
+      contextClues,
       choices: [
         ...signatureChoices,
         makeChoice(
@@ -2216,6 +2272,7 @@ function buildKeyMomentPrompt(
     minute,
     title: picked.title,
     situation: picked.situation,
+    contextClues,
     choices: [
       ...signatureChoices,
       makeChoice(
@@ -2328,7 +2385,21 @@ export function buildTacticalInstructionPrompt(
   liveState: LiveMatchState,
   params: LiveMatchParams,
 ): KeyMomentPrompt {
-  const { manager, fixture } = params;
+  const { manager, fixture, player, opponent } = params;
+  const oppProfile =
+    liveState.opponentTacticalProfile ??
+    params.opponentTacticalProfile ??
+    fixture.opponentTacticalProfile ??
+    inferOpponentTacticalProfile(opponent, params.opponentManager);
+  const contextClues = buildMatchContextClues({
+    player,
+    fixture,
+    liveState,
+    opponentTacticalProfile: oppProfile,
+    manager,
+    opponentName: opponent.shortName,
+    promptKind: 'instruction',
+  });
   const playerGoals = fixture.isHome ? liveState.homeScore : liveState.awayScore;
   const oppGoals = fixture.isHome ? liveState.awayScore : liveState.homeScore;
   const scoreContext =
@@ -2343,6 +2414,7 @@ export function buildTacticalInstructionPrompt(
     minute,
     title: '主帅临场战术指令',
     situation: `${scoreContext}，主帅${manager.name}在场边连续打出手势示意你调整最后阶段的踢法与站位！`,
+    contextClues,
     choices: [
       {
         id: 'inst_obey_defend',
@@ -2437,11 +2509,27 @@ export function buildFinalPenaltyPrompt(
     };
   };
 
+  const oppProfile =
+    liveState.opponentTacticalProfile ??
+    params.opponentTacticalProfile ??
+    fixture.opponentTacticalProfile ??
+    inferOpponentTacticalProfile(opponent, params.opponentManager);
+  const contextClues = buildMatchContextClues({
+    player,
+    fixture,
+    liveState,
+    opponentTacticalProfile: oppProfile,
+    manager: params.manager,
+    opponentName: opponent.shortName,
+    promptKind: 'final_penalty',
+  });
+
   return {
     id: `pen88_${fixture.id}`,
     minute: 88,
     title: '第 88 分钟决赛点球！',
     situation: `裁判指向十二码点！${fixture.competitionName}决赛第 88 分钟，比分 ${liveState.homeScore}-${liveState.awayScore}，整座球场瞬间寂静。你是否亲自站上点球点？`,
+    contextClues,
     choices: [
       mk(
         {
@@ -3351,8 +3439,29 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
   liveState.playerStats.playedWithInjection = actualMinutes > 0 && liveState.playedWithInjection;
 
   if (actualMinutes <= 0) {
+    const oppProfile =
+      liveState.opponentTacticalProfile ??
+      params.opponentTacticalProfile ??
+      fixture.opponentTacticalProfile ??
+      inferOpponentTacticalProfile(opponent, params.opponentManager);
     liveState.playerStats.fatigueCost = 0;
     liveState.playerStats.rating = 6.0;
+    liveState.tacticalDebrief = composeTacticalDebrief({
+      fixture,
+      homeGoals: liveState.homeScore,
+      awayGoals: liveState.awayScore,
+      playerStats: liveState.playerStats,
+      player,
+      opponentName: fixture.opponentName,
+      opponentTacticalProfile: oppProfile,
+      manager,
+      selectionStatus: liveState.selectionStatus,
+      activeInstruction: liveState.activeInstruction,
+      extraTime: liveState.extraTimePlayed || undefined,
+      penaltyShootout: liveState.penaltyShootout ?? undefined,
+      winnerTeamId: liveState.winnerTeamId ?? undefined,
+      manOfTheMatch: false,
+    });
     liveState.finished = true;
     liveState.events.push({
       minute: matchEndMin,
@@ -3441,6 +3550,22 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
       5,
     );
   }
+
+  liveState.tacticalDebrief = composeTacticalDebrief({
+    fixture,
+    homeGoals: liveState.homeScore,
+    awayGoals: liveState.awayScore,
+    playerStats: liveState.playerStats,
+    player,
+    opponentName: fixture.opponentName,
+    opponentTacticalProfile: oppProfile,
+    manager,
+    selectionStatus: liveState.selectionStatus,
+    activeInstruction: liveState.activeInstruction,
+    extraTime: liveState.extraTimePlayed || undefined,
+    penaltyShootout: liveState.penaltyShootout ?? undefined,
+    winnerTeamId: liveState.winnerTeamId ?? undefined,
+  });
 
   liveState.finished = true;
   const penNote = liveState.penaltyShootout
@@ -3933,6 +4058,26 @@ export function buildMatchResultFromLiveState(
     playerGoals >= oppGoals &&
     rng.chance(clamp((liveState.playerStats.rating - 7.1) * 0.45, 0.2, 0.94));
 
+  const tacticalDebrief =
+    liveState.tacticalDebrief ??
+    composeTacticalDebrief({
+      fixture: liveState.fixture,
+      homeGoals: liveState.homeScore,
+      awayGoals: liveState.awayScore,
+      playerStats: liveState.playerStats,
+      player,
+      opponentName: liveState.fixture.opponentName,
+      opponentTacticalProfile:
+        liveState.opponentTacticalProfile ?? liveState.fixture.opponentTacticalProfile ?? null,
+      manager: null,
+      selectionStatus: liveState.selectionStatus,
+      activeInstruction: liveState.activeInstruction,
+      extraTime: liveState.extraTimePlayed || undefined,
+      penaltyShootout: liveState.penaltyShootout ?? undefined,
+      winnerTeamId: liveState.winnerTeamId ?? undefined,
+      manOfTheMatch,
+    });
+
   const result: MatchResult = {
     homeGoals: liveState.homeScore,
     awayGoals: liveState.awayScore,
@@ -3949,8 +4094,10 @@ export function buildMatchResultFromLiveState(
       player,
       manOfTheMatch,
     ),
+    tacticalDebrief,
   };
 
+  liveState.tacticalDebrief = tacticalDebrief;
   liveState.finalResult = result;
   return result;
 }

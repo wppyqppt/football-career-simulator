@@ -8,6 +8,10 @@ import {
   POSITION_META,
   probabilityToQualitativeOdds,
 } from '../engine/constants';
+import {
+  hasFormerClubReceptionTriggered,
+  markFormerClubFixtureConsumed,
+} from '../engine/causalChains';
 import { SeededRNG } from '../engine/prng';
 import { TRAITS_MAP } from './rolesAndTraits';
 import type {
@@ -212,7 +216,7 @@ function getSuitorClub(state: GameState): { id: string; name: string } {
 function getMentorNpc(state: GameState): NpcRelationship | null {
   return (
     state.relationships.find(
-      (r) => r.type === 'mentor' && r.clubId === state.player.clubId,
+      (r) => r.type === 'mentor' && r.clubId === state.player.clubId && !r.retiredToManagerId,
     ) ?? null
   );
 }
@@ -3020,7 +3024,8 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
         if (!hasTransferredAwayFrom(s, targetClubId)) {
           return false;
         }
-        return getUpcomingAwayFixtureAtClub(s, targetClubId) !== null;
+        const awayFixture = getUpcomingAwayFixtureAtClub(s, targetClubId);
+        return awayFixture !== null && !hasFormerClubReceptionTriggered(s, awayFixture.id);
       }
 
       // Loyal totem coronation path: must still be registered at the oath club
@@ -3103,11 +3108,33 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
       );
       const actuallyLeft = hasTransferredAwayFrom(s, oathClubId);
       const awayFixture = oathClubId ? getUpcomingAwayFixtureAtClub(s, oathClubId) : null;
-      const broken =
-        actuallyLeft &&
-        awayFixture !== null &&
-        ((flags.pledged === true && (flags.tempted === true || flags.broken === true)) ||
-          s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== regClubId));
+      const hasOathbreakerIntent =
+        choiceId === 'face_boos' ||
+        choiceId === 'apologize_wave' ||
+        (flags.pledged === true && (flags.tempted === true || flags.broken === true)) ||
+        s.player.imprints.some((i) => i.id === 'oathbreaker' && i.clubId !== regClubId);
+
+      // R3-02 (#80): Completed oath arc or stale/consumed oathbreaker event MUST fail closed
+      // and NEVER fall through into the loyalty coronation reward branch!
+      if (arc?.completed === true) {
+        return {
+          summary: '这段誓言与命运的篇章早已尘埃落定。',
+          succeeded: false,
+          statChanges: log,
+        };
+      }
+      if (
+        hasOathbreakerIntent &&
+        (!actuallyLeft || !awayFixture || hasFormerClubReceptionTriggered(s, awayFixture.id))
+      ) {
+        return {
+          summary: '这场客战旧主的看台风暴已被记录，赛程继续向前推进。',
+          succeeded: false,
+          statChanges: log,
+        };
+      }
+
+      const broken = actuallyLeft && awayFixture !== null && hasOathbreakerIntent;
       const oathClubName = String(
         flags.oathClubName ??
           (oathClubId ? s.world.clubs[oathClubId]?.name : undefined) ??
@@ -3115,6 +3142,16 @@ const STORY_ARC_EVENTS: StoryEventTemplate[] = [
           getClubName(s),
       );
       if (broken) {
+        if (awayFixture && hasFormerClubReceptionTriggered(s, awayFixture.id)) {
+          return {
+            summary: '这场客战旧主的看台风暴已被记录，赛程继续向前推进。',
+            succeeded: false,
+            statChanges: log,
+          };
+        }
+        if (awayFixture) {
+          markFormerClubFixtureConsumed(s, awayFixture.id);
+        }
         addOrFlipImprint(
           s,
           {
@@ -5010,7 +5047,10 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
     category: 'personal',
     weight: 70,
     cooldownSeasons: 3,
-    condition: (s) => Boolean(getMatchedFormerClubReturn(s)),
+    condition: (s) => {
+      const former = getMatchedFormerClubReturn(s);
+      return Boolean(former && !hasFormerClubReceptionTriggered(s, former.fixture.id));
+    },
     title: (s) => {
       const former = getMatchedFormerClubReturn(s);
       return `客战前夜：重返 ${former?.name ?? '旧主'} 的宿命感`;
@@ -5039,6 +5079,11 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
         prob: (s) => calcMentalProb(s, 'composure', 0.56),
         effectHint: '成功获超强心态加成，竞技状态飙升',
         apply: (s, _rng, ok, log) => {
+          const matched = getMatchedFormerClubReturn(s);
+          if (!matched || hasFormerClubReceptionTriggered(s, matched.fixture.id)) {
+            return { summary: '这场客战旧主的赛前风波已成过往。' };
+          }
+          markFormerClubFixtureConsumed(s, matched.fixture.id);
           if (ok) {
             deltaSharpness(s, 9, log);
             deltaMental(s, 'composure', 2, log);
@@ -5054,6 +5099,11 @@ const DYNAMIC_EVENTS: StoryEventTemplate[] = [
         description: '赢得中立球迷与老东家的双重体面。',
         effectHint: '媒体口碑与声望提升',
         apply: (s, _rng, _ok, log) => {
+          const matched = getMatchedFormerClubReturn(s);
+          if (!matched || hasFormerClubReceptionTriggered(s, matched.fixture.id)) {
+            return { summary: '这场客战旧主的赛前风波已成过往。' };
+          }
+          markFormerClubFixtureConsumed(s, matched.fixture.id);
           deltaMedia(s, 7, log);
           deltaReputation(s, 3, log);
           return { summary: '“若进球我不会庆祝。”这句话让不少旧主老球迷放下了敌意。' };

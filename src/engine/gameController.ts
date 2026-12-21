@@ -113,6 +113,7 @@ import {
   checkAndTriggerWeeklyEvent,
   composeRetirementBiography,
   getEventPriority,
+  promoteRetiringMentorsToManagers,
   pushNewsArticles,
   resolveStoryEventChoice,
   type EventResolutionResult,
@@ -641,6 +642,7 @@ function advancePendingInternationalTournament(
         rolePreferredStyles: role?.preferredStyles,
         forcedMinutes: 0,
         forcedStarted: false,
+        forcedSelectionStatus: 'suspended',
       });
       const settled = settleFixture(state, nextFixture.id, fast, rng, {
         decision: 'normal',
@@ -1243,6 +1245,11 @@ export function settleFixture(
       });
     }
     if (isFinalIntl && playerCountryWon && ps.playedWithInjection && ps.minutes > 0) {
+      const intlInjuredPart =
+        state.activeLiveMatch?.injectionTargetPart ??
+        player.medical.activeInjury?.bodyPart ??
+        player.medical.lastRecoveredBodyPart ??
+        undefined;
       recordCareerMemory(player, {
         id: `mem_${fixture.id}_injured_trophy`,
         fixtureId: fixture.id,
@@ -1258,6 +1265,7 @@ export function settleFixture(
         headline: `带伤打封闭拼下 ${fixture.competitionName} 冠军！`,
         importance: 5,
         consequenceIds: [fixture.id],
+        bodyPart: intlInjuredPart,
       });
     }
 
@@ -1667,6 +1675,11 @@ export function settleFixture(
     });
   }
   if (isFinalMatch && playerWon && ps.playedWithInjection && ps.minutes > 0) {
+    const injuredPart =
+      state.activeLiveMatch?.injectionTargetPart ??
+      player.medical.activeInjury?.bodyPart ??
+      player.medical.lastRecoveredBodyPart ??
+      undefined;
     recordCareerMemory(player, {
       id: `mem_${fixture.id}_injured_trophy`,
       fixtureId: fixture.id,
@@ -1682,6 +1695,7 @@ export function settleFixture(
       headline: `带伤打封闭出战决赛，随 ${club.name} 浴血夺冠`,
       importance: 5,
       consequenceIds: [fixture.id],
+      bodyPart: injuredPart,
     });
   }
   if (ps.redCard && ps.minutes > 0 && (isFinalMatch || fixture.isKeyMatch)) {
@@ -2383,6 +2397,31 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
     }
   }
 
+  // 0b. Age persistent NPCs & promote eligible retiring veteran mentors into real ManagerEntity (#78)
+  if (!player.retired) {
+    for (const rel of state.relationships) {
+      if (!rel.retiredToManagerId) {
+        rel.age += 1;
+      }
+    }
+    const promotedEchoes = promoteRetiringMentorsToManagers(state);
+    for (const echo of promotedEchoes) {
+      pushNewsArticles(state, [
+        {
+          id: `news_mentor_mgr_${echo.id}_${season}`,
+          season,
+          week: state.week,
+          voice: 'official',
+          outletName: '欧洲教练协会通告',
+          headline: `薪火延续！昔日导师 ${echo.sourceNpcName ?? ''} 正式挂靴转型职业主帅`,
+          body: echo.echoSummary,
+          tags: ['因果回响', '主帅转型'],
+          isImportant: true,
+        },
+      ]);
+    }
+  }
+
   // 1. World end-of-season simulation (leagues, cups, continental, NT, awards, P/R, managers)
   const worldRes = processSeasonEndWorld(state, rng);
 
@@ -2645,6 +2684,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
         rolePreferredStyles: role?.preferredStyles,
         forcedMinutes: 0,
         forcedStarted: false,
+        forcedSelectionStatus: 'suspended',
         firstLegScore,
       });
       const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
@@ -2695,6 +2735,7 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
             rolePreferredStyles: role?.preferredStyles,
             forcedMinutes: 0,
             forcedStarted: false,
+            forcedSelectionStatus: live.selectionStatus,
             firstLegScore,
           });
           const settled = settleFixture(state, nextKeyMatch.id, fast, rng, {
@@ -2766,6 +2807,11 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
       rolePreferredStyles: role?.preferredStyles,
       forcedMinutes: forceZero ? 0 : undefined,
       forcedStarted: forceZero ? false : undefined,
+      forcedSelectionStatus: isSusp
+        ? 'suspended'
+        : player.medical.activeInjury
+          ? 'injured_out'
+          : undefined,
       firstLegScore: resolveFirstLegScoreForFixture(state, fixture),
     });
     const settled = settleFixture(state, fixture.id, result, rng, {
@@ -2867,8 +2913,11 @@ function runWeekTickInPlace(state: GameState): AdvanceWeekResult {
   // 5. World-Truth-Preserving Narrative Story Scheduler
   // Events are ALWAYS generated regardless of autoStop.stopOnStoryEvent!
   // Then priority + preset + schedulerBudget decides pause vs auto-resolve.
-  if (!state.pendingEvent && !player.isFreeAgent) {
-    const ev = checkAndTriggerWeeklyEvent(state, rng);
+  // Free agents only allow the explicit causal mentor-summons branch (#77).
+  if (!state.pendingEvent) {
+    const ev = player.isFreeAgent
+      ? checkAndTriggerWeeklyEvent(state, rng, { freeAgentOnlyCausal: true })
+      : checkAndTriggerWeeklyEvent(state, rng);
     if (ev) {
       const priority = getEventPriority(ev);
       let shouldPause = false;
@@ -3080,6 +3129,7 @@ export function handlePreMatchMedicalDecision(
       traitBonuses: TRAIT_BONUS_MAP,
       forcedMinutes: 0,
       forcedStarted: false,
+      forcedSelectionStatus: 'injured_out',
     });
     const msgs: string[] = [resolution.narrativeLine];
     const settled = settleFixture(state, live.fixtureId || live.fixture.id, fast, rng, {
@@ -3861,7 +3911,7 @@ export function performLockerRoomInteraction(
           : `这次沟通略显尴尬，主帅直言你仍需用更稳定的比赛表现证明自己。`;
   } else if (action === 'mentor_session') {
     const mentor = state.relationships.find(
-      (r) => r.type === 'mentor' && r.clubId === club.id,
+      (r) => r.type === 'mentor' && r.clubId === club.id && !r.retiredToManagerId,
     );
     if (!mentor) {
       return {

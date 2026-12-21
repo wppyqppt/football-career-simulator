@@ -4,6 +4,7 @@
 // ============================================================================
 
 import Dexie, { type Table } from 'dexie';
+import { isValidCausalMeta } from '../engine/causalChains';
 import type {
   CustomWorldPack,
   GameState,
@@ -378,6 +379,386 @@ export async function saveGameSlot(
   }
 }
 
+const VALID_CAUSAL_CHAIN_IDS = new Set([
+  'causal_mentor_summons',
+  'causal_displaced_teammate_reunion',
+  'causal_injured_trophy_echo',
+  'causal_mentor_becomes_manager',
+  'causal_penalty_redemption_arc',
+  'causal_former_club_reception',
+  'causal_academy_letter',
+  'causal_national_hero_return',
+  'causal_red_card_maturity',
+  'causal_decade_rival_respect',
+]);
+
+const VALID_CAUSAL_BODY_PARTS = new Set<string>([
+  'hamstring',
+  'quadriceps',
+  'groin',
+  'calf',
+  'knee_meniscus',
+  'knee_acl',
+  'ankle',
+  'shoulder',
+  'back',
+  'foot',
+]);
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
+function isValidCausalEchoRecord(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const r = raw as Record<string, unknown>;
+  return (
+    typeof r.id === 'string' &&
+    r.id.trim().length > 0 &&
+    typeof r.chainId === 'string' &&
+    VALID_CAUSAL_CHAIN_IDS.has(r.chainId) &&
+    typeof r.title === 'string' &&
+    r.title.trim().length > 0 &&
+    typeof r.originSummary === 'string' &&
+    typeof r.echoSummary === 'string' &&
+    typeof r.sourceSeason === 'number' &&
+    Number.isFinite(r.sourceSeason) &&
+    typeof r.triggeredSeason === 'number' &&
+    Number.isFinite(r.triggeredSeason) &&
+    typeof r.triggeredWeek === 'number' &&
+    Number.isFinite(r.triggeredWeek) &&
+    isOptionalString(r.choiceLabel) &&
+    isOptionalString(r.sourceNpcId) &&
+    isOptionalString(r.sourceNpcName) &&
+    isOptionalString(r.sourceClubId) &&
+    isOptionalString(r.sourceFixtureId) &&
+    isOptionalString(r.sourceMemoryId) &&
+    isOptionalString(r.consequenceManagerId) &&
+    isOptionalString(r.consequenceOfferId) &&
+    (r.bodyPart === undefined ||
+      (typeof r.bodyPart === 'string' && VALID_CAUSAL_BODY_PARTS.has(r.bodyPart)))
+  );
+}
+
+const VALID_CLUE_TONES = new Set<string>(['emerald', 'amber', 'crimson', 'sky']);
+const VALID_TACTICAL_INSTRUCTIONS = new Set<string>(['obey_defend', 'hold_counter', 'high_press']);
+const VALID_OPP_TACTICAL_PROFILES = new Set<string>([
+  'gegenpress',
+  'catenaccio',
+  'high_line',
+  'wing_play',
+  'balanced',
+]);
+
+function isValidOptionalInstruction(raw: unknown): boolean {
+  return (
+    raw === undefined ||
+    raw === null ||
+    (typeof raw === 'string' && VALID_TACTICAL_INSTRUCTIONS.has(raw))
+  );
+}
+
+function isValidOptionalOppProfile(raw: unknown): boolean {
+  return raw === undefined || (typeof raw === 'string' && VALID_OPP_TACTICAL_PROFILES.has(raw));
+}
+
+function isValidTacticalClue(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const c = raw as Record<string, unknown>;
+  return (
+    typeof c.id === 'string' &&
+    typeof c.tag === 'string' &&
+    typeof c.text === 'string' &&
+    typeof c.tone === 'string' &&
+    VALID_CLUE_TONES.has(c.tone)
+  );
+}
+
+function isValidContextClues(raw: unknown): boolean {
+  return raw === undefined || (Array.isArray(raw) && raw.every((c) => isValidTacticalClue(c)));
+}
+
+function isValidOptionalDebrief(raw: unknown): boolean {
+  return raw === undefined || typeof raw === 'string';
+}
+
+function validateWave9cPersistedFieldsForImport(candidate: Record<string, unknown>): void {
+  if (Array.isArray(candidate.fixtures)) {
+    for (const fx of candidate.fixtures) {
+      if (!fx || typeof fx !== 'object') continue;
+      const result = (fx as Record<string, unknown>).result;
+      if (
+        result &&
+        typeof result === 'object' &&
+        !isValidOptionalDebrief((result as Record<string, unknown>).tacticalDebrief)
+      ) {
+        throw new Error('存档导入失败：赛程赛后战术复盘 tacticalDebrief 字段格式损坏。');
+      }
+    }
+  }
+
+  const live = candidate.activeLiveMatch;
+  if (live !== undefined && live !== null) {
+    if (typeof live !== 'object' || Array.isArray(live)) {
+      throw new Error('存档导入失败：比赛实时断点 activeLiveMatch 格式损坏。');
+    }
+    const l = live as Record<string, unknown>;
+    if (!isValidOptionalDebrief(l.tacticalDebrief)) {
+      throw new Error('存档导入失败：实时比赛战术复盘 tacticalDebrief 字段格式损坏。');
+    }
+    if (
+      l.finalResult &&
+      typeof l.finalResult === 'object' &&
+      !isValidOptionalDebrief((l.finalResult as Record<string, unknown>).tacticalDebrief)
+    ) {
+      throw new Error('存档导入失败：实时赛果战术复盘 tacticalDebrief 字段格式损坏。');
+    }
+    if (
+      l.pendingMoment &&
+      typeof l.pendingMoment === 'object' &&
+      !isValidContextClues((l.pendingMoment as Record<string, unknown>).contextClues)
+    ) {
+      throw new Error('存档导入失败：实时比赛战术线索 contextClues 字段格式损坏。');
+    }
+    if (!isValidOptionalInstruction(l.activeInstruction)) {
+      throw new Error('存档导入失败：实时比赛战术指令 activeInstruction 字段格式损坏。');
+    }
+    if (!isValidOptionalOppProfile(l.opponentTacticalProfile)) {
+      throw new Error('存档导入失败：实时比赛对手战术画像 opponentTacticalProfile 字段格式损坏。');
+    }
+  }
+
+  const world = candidate.world as Record<string, unknown> | undefined;
+  for (const tour of [world?.internationalTournament, candidate.pendingInternationalTournament]) {
+    if (!tour || typeof tour !== 'object') continue;
+    const matches = (tour as Record<string, unknown>).matches;
+    if (!Array.isArray(matches)) continue;
+    for (const m of matches) {
+      if (!m || typeof m !== 'object') continue;
+      if (!isValidOptionalDebrief((m as Record<string, unknown>).tacticalDebrief)) {
+        throw new Error('存档导入失败：国际大赛赛后战术复盘 tacticalDebrief 字段格式损坏。');
+      }
+    }
+  }
+
+  const pendingEvent = candidate.pendingEvent;
+  if (pendingEvent && typeof pendingEvent === 'object' && !Array.isArray(pendingEvent)) {
+    const pe = pendingEvent as Record<string, unknown>;
+    if (pe.causalMeta !== undefined && !isValidCausalMeta(pe.causalMeta)) {
+      throw new Error('存档导入失败：待处理因果事件元数据 causalMeta 字段格式损坏。');
+    }
+  }
+
+  // 5. relationships[].retiredToManagerId / formerClubId / firstMetSeason (R4-01)
+  if (Array.isArray(candidate.relationships)) {
+    for (const rel of candidate.relationships) {
+      if (!rel || typeof rel !== 'object' || Array.isArray(rel)) continue;
+      const r = rel as Record<string, unknown>;
+      if (!isOptionalString(r.retiredToManagerId)) {
+        throw new Error('存档导入失败：人脉档案 retiredToManagerId 字段格式损坏。');
+      }
+      if (!isOptionalString(r.formerClubId)) {
+        throw new Error('存档导入失败：人脉档案 formerClubId 字段格式损坏。');
+      }
+      if (
+        r.firstMetSeason !== undefined &&
+        (typeof r.firstMetSeason !== 'number' || !Number.isFinite(r.firstMetSeason))
+      ) {
+        throw new Error('存档导入失败：人脉档案 firstMetSeason 字段格式损坏。');
+      }
+    }
+  }
+
+  // 6. player.careerMemories[].bodyPart (completeness across all Wave 9C persisted fields)
+  const playerObj = candidate.player as Record<string, unknown> | undefined;
+  if (playerObj && Array.isArray(playerObj.careerMemories)) {
+    for (const mem of playerObj.careerMemories) {
+      if (!mem || typeof mem !== 'object' || Array.isArray(mem)) continue;
+      const bp = (mem as Record<string, unknown>).bodyPart;
+      if (bp !== undefined && (typeof bp !== 'string' || !VALID_CAUSAL_BODY_PARTS.has(bp))) {
+        throw new Error('存档导入失败：生涯记忆 bodyPart 字段格式损坏。');
+      }
+    }
+  }
+}
+
+function sanitizeWave9cPersistedFields(state: GameState): void {
+  if (Array.isArray(state.fixtures)) {
+    for (const fx of state.fixtures) {
+      if (fx?.result && !isValidOptionalDebrief(fx.result.tacticalDebrief)) {
+        delete fx.result.tacticalDebrief;
+      }
+    }
+  }
+
+  if (state.activeLiveMatch && typeof state.activeLiveMatch === 'object') {
+    if (!isValidOptionalDebrief(state.activeLiveMatch.tacticalDebrief)) {
+      delete state.activeLiveMatch.tacticalDebrief;
+    }
+    if (
+      state.activeLiveMatch.finalResult &&
+      !isValidOptionalDebrief(state.activeLiveMatch.finalResult.tacticalDebrief)
+    ) {
+      delete state.activeLiveMatch.finalResult.tacticalDebrief;
+    }
+    if (state.activeLiveMatch.pendingMoment) {
+      const rawClues = state.activeLiveMatch.pendingMoment.contextClues;
+      if (rawClues !== undefined) {
+        if (!Array.isArray(rawClues)) {
+          delete state.activeLiveMatch.pendingMoment.contextClues;
+        } else {
+          state.activeLiveMatch.pendingMoment.contextClues = rawClues.filter((c) =>
+            isValidTacticalClue(c),
+          );
+        }
+      }
+    }
+    if (!isValidOptionalInstruction(state.activeLiveMatch.activeInstruction)) {
+      state.activeLiveMatch.activeInstruction = null;
+    }
+    if (!isValidOptionalOppProfile(state.activeLiveMatch.opponentTacticalProfile)) {
+      state.activeLiveMatch.opponentTacticalProfile = 'balanced';
+    }
+  }
+
+  for (const tour of [state.world?.internationalTournament, state.pendingInternationalTournament]) {
+    if (!tour || !Array.isArray(tour.matches)) continue;
+    for (const m of tour.matches) {
+      if (m && !isValidOptionalDebrief(m.tacticalDebrief)) {
+        delete m.tacticalDebrief;
+      }
+    }
+  }
+
+  if (
+    state.pendingEvent &&
+    state.pendingEvent.causalMeta !== undefined &&
+    !isValidCausalMeta(state.pendingEvent.causalMeta)
+  ) {
+    delete state.pendingEvent.causalMeta;
+  }
+
+  if (Array.isArray(state.relationships)) {
+    for (const rel of state.relationships) {
+      if (!rel || typeof rel !== 'object') continue;
+      if (rel.retiredToManagerId !== undefined && typeof rel.retiredToManagerId !== 'string') {
+        delete rel.retiredToManagerId;
+      }
+      if (rel.formerClubId !== undefined && typeof rel.formerClubId !== 'string') {
+        delete rel.formerClubId;
+      }
+    }
+  }
+
+  if (Array.isArray(state.player?.careerMemories)) {
+    for (const mem of state.player.careerMemories) {
+      if (!mem || typeof mem !== 'object') continue;
+      if (
+        mem.bodyPart !== undefined &&
+        (typeof mem.bodyPart !== 'string' || !VALID_CAUSAL_BODY_PARTS.has(mem.bodyPart))
+      ) {
+        delete mem.bodyPart;
+      }
+    }
+  }
+}
+
+function inferSeasonFromNpcId(id: string): number | null {
+  const m = id.match(/_(?:s)?(20\d{2}|19\d{2})(?:_|$)/);
+  if (!m) return null;
+  const parsed = Number(m[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizeLoadedGameState(state: GameState): GameState {
+  state.schemaVersion = Math.max(2, state.schemaVersion ?? 1);
+  if (!Array.isArray(state.seasonHistory)) state.seasonHistory = [];
+  if (!Array.isArray(state.trophies)) state.trophies = [];
+  if (!Array.isArray(state.milestones)) state.milestones = [];
+  if (!Array.isArray(state.news)) state.news = [];
+  if (!Array.isArray(state.relationships)) state.relationships = [];
+  if (!Array.isArray(state.pendingOffers)) state.pendingOffers = [];
+  if (!Array.isArray(state.triggeredEventIds)) state.triggeredEventIds = [];
+  // Element-level validation & sanitization for causalEchoes & Wave 9C persisted UI fields (#84 / W9C-09 / R3-01 / R3-03)
+  if (!Array.isArray(state.causalEchoes)) {
+    state.causalEchoes = [];
+  } else {
+    state.causalEchoes = state.causalEchoes.filter((el) => isValidCausalEchoRecord(el));
+  }
+  sanitizeWave9cPersistedFields(state);
+  // Restore stable firstMetSeason / formerClubId anchors on legacy saves (#79 / #84 / W9C-07)
+  const earliestKnownSeason =
+    state.seasonHistory.length > 0
+      ? Math.min(...state.seasonHistory.map((s) => s.season).filter((n) => Number.isFinite(n)))
+      : state.season;
+  for (const rel of state.relationships) {
+    if (!rel || typeof rel !== 'object') continue;
+    if (typeof rel.firstMetSeason !== 'number' || !Number.isFinite(rel.firstMetSeason)) {
+      const fromId = typeof rel.id === 'string' ? inferSeasonFromNpcId(rel.id) : null;
+      rel.firstMetSeason = fromId ?? earliestKnownSeason;
+    }
+    if (rel.type === 'rival_internal' && (typeof rel.formerClubId !== 'string' || !rel.formerClubId)) {
+      rel.formerClubId =
+        (typeof rel.clubId === 'string' && rel.clubId) || state.player.clubId || undefined;
+    }
+  }
+  if (!state.storyArcs || typeof state.storyArcs !== 'object') state.storyArcs = {};
+  if (!state.negotiationCooldowns || typeof state.negotiationCooldowns !== 'object') {
+    state.negotiationCooldowns = {};
+  }
+  if (typeof state.tutorialStep !== 'number') state.tutorialStep = 0;
+
+  if (!Array.isArray(state.player.formerClubIds)) {
+    const historyIds = state.seasonHistory.map((s) => s.clubId).filter(Boolean);
+    const seedIds = state.player.clubId ? [...historyIds, state.player.clubId] : historyIds;
+    state.player.formerClubIds = Array.from(new Set(seedIds));
+  }
+  if (state.player.isFreeAgent === undefined) state.player.isFreeAgent = false;
+  if (state.player.clubId === undefined) state.player.clubId = '';
+  if (state.player.parentContract === undefined) state.player.parentContract = null;
+  if (!state.player.competitionStats || typeof state.player.competitionStats !== 'object') {
+    state.player.competitionStats = {};
+  }
+  if (!state.player.discipline || typeof state.player.discipline !== 'object') {
+    state.player.discipline = {
+      yellowsByBucket: { league: 0, domestic_cup: 0, continental: 0, international: 0 },
+      suspensionsByBucket: { league: 0, domestic_cup: 0, continental: 0, international: 0 },
+      totalYellowCards: 0,
+      totalRedCards: 0,
+    };
+  }
+  if (!Array.isArray(state.player.paidTrophyBonusIds)) state.player.paidTrophyBonusIds = [];
+  if (!Array.isArray(state.player.careerMemories)) state.player.careerMemories = [];
+  if (typeof state.player.medical.seasonWeeksInjured !== 'number') {
+    state.player.medical.seasonWeeksInjured = 0;
+  }
+  if (typeof state.player.medical.cumulativeFatigueWeeks !== 'number') {
+    state.player.medical.cumulativeFatigueWeeks = 0;
+  }
+  if (!state.player.medical.permanentLoss) state.player.medical.permanentLoss = {};
+  if (!state.autoStop || typeof state.autoStop !== 'object') {
+    state.autoStop = {
+      preset: 'balanced',
+      stopOnKeyMatch: true,
+      stopOnHighAcwrOrInjury: true,
+      stopOnTransferOrContract: true,
+      stopOnStoryEvent: true,
+      stopOnTransferWindow: false,
+      stopOnMonthEnd: false,
+      autoPlayStyle: 'balanced',
+    };
+  }
+  if (!state.autoStop.preset) state.autoStop.preset = 'balanced';
+  if (!state.autoStop.autoPlayStyle) state.autoStop.autoPlayStyle = 'balanced';
+  if (state.pendingLoanBuyout === undefined) state.pendingLoanBuyout = null;
+  if (state.pendingInternationalTournament === undefined) state.pendingInternationalTournament = null;
+  if (state.world.internationalTournament === undefined) state.world.internationalTournament = null;
+  if (!Array.isArray(state.world.awardsHistory)) state.world.awardsHistory = [];
+  if (!Array.isArray(state.world.transferLog)) state.world.transferLog = [];
+  if (!Array.isArray(state.world.iconicStars)) state.world.iconicStars = [];
+  return state;
+}
+
 export async function loadGameSlot(saveId: string): Promise<GameState | null> {
   const db = getDb();
   if (db) {
@@ -385,7 +766,7 @@ export async function loadGameSlot(saveId: string): Promise<GameState | null> {
       const rec = await db.saves.get(saveId);
       if (rec) {
         knownStorageVersion.set(saveId, rec.storageVersion ?? 1);
-        return deepClone(rec.state);
+        return normalizeLoadedGameState(deepClone(rec.state));
       }
       return null;
     } catch (err) {
@@ -400,7 +781,7 @@ export async function loadGameSlot(saveId: string): Promise<GameState | null> {
   const rec = memorySaves.get(saveId);
   if (rec) {
     knownStorageVersion.set(saveId, rec.storageVersion ?? 1);
-    return deepClone(rec.state);
+    return normalizeLoadedGameState(deepClone(rec.state));
   }
   return null;
 }
@@ -728,6 +1109,15 @@ export function importSaveFromJson(json: string, options?: ImportSaveOptions): G
   if (!Array.isArray(candidate.fixtures)) {
     throw new Error('存档导入失败：赛程 fixtures 字段必须为数组。');
   }
+  if (candidate.causalEchoes !== undefined) {
+    if (
+      !Array.isArray(candidate.causalEchoes) ||
+      candidate.causalEchoes.some((el) => !isValidCausalEchoRecord(el))
+    ) {
+      throw new Error('存档导入失败：跨赛季因果账本 causalEchoes 包含损坏记录。');
+    }
+  }
+  validateWave9cPersistedFieldsForImport(candidate);
 
   const player = candidate.player as Record<string, unknown>;
   if (typeof player.name !== 'string' || typeof player.ovr !== 'number') {
@@ -753,114 +1143,31 @@ export function importSaveFromJson(json: string, options?: ImportSaveOptions): G
     throw new Error(`存档导入失败：引用断裂，未在世界数据中找到俱乐部 "${player.clubId}"。`);
   }
 
-  const migrated = deepClone(candidate as unknown as GameState);
+  const migrated = normalizeLoadedGameState(deepClone(candidate as unknown as GameState));
 
-  // Version / legacy field safe migration (schemaVersion: 1 -> 2, #72)
-  migrated.schemaVersion = Math.max(2, migrated.schemaVersion ?? 1);
-  if (!Array.isArray(migrated.seasonHistory)) migrated.seasonHistory = [];
-  if (!Array.isArray(migrated.trophies)) migrated.trophies = [];
-  if (!Array.isArray(migrated.milestones)) migrated.milestones = [];
-  if (!Array.isArray(migrated.news)) migrated.news = [];
-  if (!Array.isArray(migrated.relationships)) migrated.relationships = [];
-  if (!Array.isArray(migrated.pendingOffers)) migrated.pendingOffers = [];
-  if (!Array.isArray(migrated.triggeredEventIds)) migrated.triggeredEventIds = [];
-  if (!migrated.storyArcs || typeof migrated.storyArcs !== 'object') migrated.storyArcs = {};
-  if (!migrated.negotiationCooldowns || typeof migrated.negotiationCooldowns !== 'object') {
-    migrated.negotiationCooldowns = {};
-  }
-  if (typeof migrated.tutorialStep !== 'number') migrated.tutorialStep = 0;
-
-  if (!Array.isArray(migrated.player.formerClubIds)) {
-    const historyIds = migrated.seasonHistory.map((s) => s.clubId).filter(Boolean);
-    const seedIds = migrated.player.clubId ? [...historyIds, migrated.player.clubId] : historyIds;
-    migrated.player.formerClubIds = Array.from(new Set(seedIds));
-  }
-  if (migrated.player.isFreeAgent === undefined) {
-    migrated.player.isFreeAgent = false;
-  }
-  if (migrated.player.clubId === undefined) {
-    migrated.player.clubId = '';
-  }
-  if (migrated.player.parentContract === undefined) {
-    migrated.player.parentContract = null;
-  }
-  if (!migrated.player.competitionStats || typeof migrated.player.competitionStats !== 'object') {
-    migrated.player.competitionStats = {};
-  }
-  if (!migrated.player.discipline || typeof migrated.player.discipline !== 'object') {
-    migrated.player.discipline = {
-      yellowsByBucket: { league: 0, domestic_cup: 0, continental: 0, international: 0 },
-      suspensionsByBucket: { league: 0, domestic_cup: 0, continental: 0, international: 0 },
-      totalYellowCards: 0,
-      totalRedCards: 0,
-    };
-  }
-  if (!Array.isArray(migrated.player.paidTrophyBonusIds)) {
-    migrated.player.paidTrophyBonusIds = [];
-  }
-  if (!Array.isArray(migrated.player.careerMemories)) {
-    migrated.player.careerMemories = [];
-  }
-  if (typeof migrated.player.medical.seasonWeeksInjured !== 'number') {
-    migrated.player.medical.seasonWeeksInjured = 0;
-  }
-  if (typeof migrated.player.medical.cumulativeFatigueWeeks !== 'number') {
-    migrated.player.medical.cumulativeFatigueWeeks = 0;
-  }
-  if (!migrated.player.medical.permanentLoss) {
-    migrated.player.medical.permanentLoss = {};
-  }
-  if (!migrated.autoStop || typeof migrated.autoStop !== 'object') {
-    migrated.autoStop = {
-      preset: 'balanced',
-      stopOnKeyMatch: true,
-      stopOnHighAcwrOrInjury: true,
-      stopOnTransferOrContract: true,
-      stopOnStoryEvent: true,
-      stopOnTransferWindow: false,
-      stopOnMonthEnd: false,
-      autoPlayStyle: 'balanced',
-    };
-  }
-  if (!migrated.autoStop.preset) {
-    migrated.autoStop.preset = 'balanced';
-  }
-  if (!migrated.autoStop.autoPlayStyle) {
-    migrated.autoStop.autoPlayStyle = 'balanced';
-  }
-  if (migrated.pendingLoanBuyout === undefined) {
-    migrated.pendingLoanBuyout = null;
-  }
-  if (migrated.pendingInternationalTournament === undefined) {
-    migrated.pendingInternationalTournament = null;
-  }
-  if (migrated.world.internationalTournament === undefined) {
-    migrated.world.internationalTournament = null;
-  }
-  if (!Array.isArray(migrated.world.awardsHistory)) {
-    migrated.world.awardsHistory = [];
-  }
-  if (!Array.isArray(migrated.world.transferLog)) {
-    migrated.world.transferLog = [];
-  }
-  if (!Array.isArray(migrated.world.iconicStars)) {
-    migrated.world.iconicStars = [];
-  }
-
-  // Repair legacy activeLiveMatch.fixtureId reference
+  // Repair legacy activeLiveMatch.fixtureId reference (preserving both club & international checkpoints #84)
   if (migrated.activeLiveMatch) {
     const live = migrated.activeLiveMatch;
     if (!live.fixtureId && live.fixture?.id) {
       live.fixtureId = live.fixture.id;
     }
     const referenced = migrated.fixtures.find((f) => f.id === live.fixtureId);
-    if (!referenced) {
+    const intlReferenced = migrated.pendingInternationalTournament?.matches?.find(
+      (m) => m.id === live.fixtureId,
+    );
+    if (referenced) {
+      if (referenced.played) {
+        migrated.activeLiveMatch = null;
+      } else {
+        live.fixture = deepClone(referenced);
+      }
+    } else if (intlReferenced) {
+      if (intlReferenced.played) {
+        migrated.activeLiveMatch = null;
+      }
+    } else {
       // If the referenced fixture vanished or is invalid, clear stale live match cleanly
       migrated.activeLiveMatch = null;
-    } else if (referenced.played) {
-      migrated.activeLiveMatch = null;
-    } else {
-      live.fixture = deepClone(referenced);
     }
   }
 

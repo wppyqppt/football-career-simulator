@@ -6,6 +6,7 @@ import {
   CloudRain,
   Crown,
   Flag,
+  GitBranch,
   History,
   LogOut,
   Milestone,
@@ -63,6 +64,10 @@ export const CareerArchiveTab: React.FC = () => {
   const memorySummary = useMemo(
     () => summarizeCareerMemories(game?.player.careerMemories),
     [game?.player.careerMemories],
+  );
+  const causalEchoes = useMemo(
+    () => [...(game?.causalEchoes ?? [])].reverse(),
+    [game?.causalEchoes],
   );
 
   const combinedRows: (SeasonStats & { isCurrent?: boolean })[] = useMemo(() => {
@@ -310,6 +315,70 @@ export const CareerArchiveTab: React.FC = () => {
                 </div>
               ))}
             </div>
+
+            {causalEchoes.length > 0 && (
+              <div
+                className="rounded-xl border p-4 space-y-2.5 min-w-0"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="inline-flex items-center gap-1.5 text-xs font-extrabold"
+                    style={{ color: 'var(--accent-gold)' }}
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    生涯关键因果回响摘要
+                  </span>
+                  <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    摘录 {Math.min(3, causalEchoes.length)} / {causalEchoes.length} 条
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {causalEchoes.slice(0, 3).map((echo) => (
+                    <div
+                      key={echo.id}
+                      className="rounded-lg border px-3 py-2 space-y-1 min-w-0"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span
+                          className="text-xs font-bold break-words"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {echo.title}
+                        </span>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums shrink-0"
+                          style={{
+                            color: 'var(--accent-gold)',
+                            backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                          }}
+                        >
+                          {formatSeasonLabel(echo.sourceSeason)} → {formatSeasonLabel(echo.triggeredSeason)}
+                        </span>
+                      </div>
+                      <p
+                        className="text-[11.5px] leading-relaxed break-words"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {echo.echoSummary}
+                      </p>
+                      {echo.choiceLabel && (
+                        <div className="text-[10.5px] break-words" style={{ color: 'var(--accent-emerald)' }}>
+                          抉择：{echo.choiceLabel}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap justify-end gap-3">
               <button
@@ -687,6 +756,92 @@ export const CareerArchiveTab: React.FC = () => {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Cross-Season Causal Echoes Ledger */}
+      <div
+        className="rounded-2xl border p-5 space-y-4 min-w-0"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <GitBranch className="h-4 w-4" style={{ color: 'var(--accent-sky)' }} />
+            <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+              跨赛季因果回响录
+            </h3>
+          </div>
+          <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            共 {causalEchoes.length} 段回响
+          </span>
+        </div>
+
+        {causalEchoes.length === 0 ? (
+          <div
+            className="rounded-xl border border-dashed py-8 px-4 text-center text-xs"
+            style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+          >
+            过往的抉择、旧友与遗憾正在岁月里沉淀，跨赛季的因果回响将陆续在此铭刻。
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {causalEchoes.map((echo) => (
+              <div
+                key={echo.id}
+                className="rounded-xl border p-3.5 space-y-2 min-w-0"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="text-sm font-bold break-words min-w-0"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {echo.title}
+                  </span>
+                  <span
+                    className="rounded-md px-2 py-0.5 text-[10.5px] font-bold tabular-nums shrink-0 border"
+                    style={{
+                      color: 'var(--accent-sky)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-sky) 12%, transparent)',
+                      borderColor: 'color-mix(in srgb, var(--accent-sky) 35%, transparent)',
+                    }}
+                  >
+                    {formatSeasonLabel(echo.sourceSeason)} → {formatSeasonLabel(echo.triggeredSeason)}
+                  </span>
+                </div>
+                <div className="space-y-1 text-xs leading-relaxed break-words">
+                  <p style={{ color: 'var(--text-secondary)' }}>
+                    <span className="font-bold mr-1" style={{ color: 'var(--text-muted)' }}>
+                      起因：
+                    </span>
+                    {echo.originSummary}
+                  </p>
+                  <p style={{ color: 'var(--text-primary)' }}>
+                    <span className="font-bold mr-1" style={{ color: 'var(--accent-gold)' }}>
+                      回响：
+                    </span>
+                    {echo.echoSummary}
+                  </p>
+                </div>
+                {echo.choiceLabel && (
+                  <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span
+                      className="rounded px-2 py-0.5 font-semibold break-words"
+                      style={{
+                        color: 'var(--accent-emerald)',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                      }}
+                    >
+                      玩家抉择：{echo.choiceLabel}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Milestones & Story Arcs */}

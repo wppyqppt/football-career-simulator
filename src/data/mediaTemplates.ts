@@ -1024,7 +1024,33 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
   }
   const memoryParagraph = memoryParts.join('');
 
-  const part3 = `\n\n【低谷、抉择与印记】\n${injuryParagraph}${memoryParagraph}${relationNote}${imprintParagraph}`;
+  // Read-only projection of up to 2 cross-season causal echoes into retirement biography (#83)
+  const rawEchoes = Array.isArray(state.causalEchoes) ? state.causalEchoes : [];
+  const validEchoes = rawEchoes.filter(
+    (e) =>
+      e &&
+      typeof e.title === 'string' &&
+      e.title.trim().length > 0 &&
+      typeof e.echoSummary === 'string' &&
+      e.echoSummary.trim().length > 0 &&
+      typeof e.triggeredSeason === 'number' &&
+      Number.isFinite(e.triggeredSeason),
+  );
+  const prioritizedEchoes = [
+    ...validEchoes.filter((e) => !e.id.startsWith('causal_mentor_becomes_manager:promote:')),
+    ...validEchoes.filter((e) => e.id.startsWith('causal_mentor_becomes_manager:promote:')),
+  ].slice(0, 2);
+  const causalEchoParagraph =
+    prioritizedEchoes.length > 0
+      ? `回望漫长岁月里的因果回声，${prioritizedEchoes
+          .map(
+            (e) =>
+              `${formatSeasonLabel(e.triggeredSeason)} 赛季「${e.title.trim()}」——${e.echoSummary.trim().replace(/[。！]+$/, '')}`,
+          )
+          .join('；')}，让这段职业人生不止有冰冷的数据，更有了时间赋予的厚度。`
+      : '';
+
+  const part3 = `\n\n【低谷、抉择与印记】\n${injuryParagraph}${memoryParagraph}${causalEchoParagraph}${relationNote}${imprintParagraph}`;
 
   const legacyTierText =
     ballonDors >= 2 || peakOvr >= 92

@@ -10,6 +10,11 @@ import {
   initLiveMatch,
   buildTacticalInstructionPrompt,
 } from '../../src/engine/matchEngine';
+import {
+  CAUSAL_EVENT_TEMPLATES,
+  promoteRetiringMentorsToManagers,
+} from '../../src/engine/causalChains';
+import { resolveStoryEventChoice } from '../../src/engine/narrativeEngine';
 import { startNegotiation } from '../../src/engine/contractAndTransfer';
 import { exportSaveToJson } from '../../src/storage/saveDb';
 import { SeededRNG } from '../../src/engine/prng';
@@ -156,6 +161,31 @@ export function buildLiveMatchTacticalEtJson(seed = 'E2E-LIVE-ET'): {
     scoreSnapshot: '2 - 2',
   });
   state.activeLiveMatch = live;
+
+  // Populate real Wave 9C causal echo & retired-to-manager mentor via real engine paths (#88 / W9C-13)
+  state.season = 2029;
+  state.player.age = 22;
+  state.player.nationalTeamCaps = 3;
+  state.seasonHistory = [
+    {
+      ...state.player.currentSeasonStats,
+      season: 2025,
+      clubId: state.player.clubId,
+      clubName: club.name,
+    },
+  ];
+  const academyTpl = CAUSAL_EVENT_TEMPLATES.find((t) => t.id === 'causal_academy_letter');
+  if (academyTpl && academyTpl.condition(state)) {
+    const echoRng = new SeededRNG(`${seed}|causal_echo`);
+    state.pendingEvent = academyTpl.build(state, echoRng);
+    resolveStoryEventChoice(state, state.pendingEvent.choices[0].id, echoRng);
+  }
+  const mentor = state.relationships.find((r) => r.type === 'mentor');
+  if (mentor) {
+    mentor.age = 37;
+    mentor.affinity = 72;
+    promoteRetiringMentorsToManagers(state);
+  }
 
   return { state, json: exportSaveToJson(state) };
 }

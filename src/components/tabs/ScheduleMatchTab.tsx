@@ -35,6 +35,7 @@ import type {
   NewsVoice,
   OpponentTacticalProfile,
   PacingPreset,
+  TacticalClueTone,
   TacticalInstructionChoice,
 } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
@@ -99,6 +100,13 @@ const ACTIVE_INSTRUCTION_LABELS: Record<TacticalInstructionChoice, string> = {
   obey_defend: '临场指令：回收防守',
   hold_counter: '临场指令：稳守反击',
   high_press: '临场指令：高位压迫',
+};
+
+const TACTICAL_CLUE_TONE_COLOR: Record<TacticalClueTone, string> = {
+  emerald: 'var(--accent-emerald)',
+  amber: 'var(--accent-amber)',
+  crimson: 'var(--accent-crimson)',
+  sky: 'var(--accent-sky)',
 };
 
 const INTL_STAGE_LABELS: Record<string, string> = {
@@ -552,6 +560,9 @@ export const ScheduleMatchTab: React.FC = () => {
   const liveOppTactic = liveOppProfile ? OPPONENT_TACTIC_LABELS[liveOppProfile] : undefined;
   const liveInstructionLabel = live?.activeInstruction
     ? ACTIVE_INSTRUCTION_LABELS[live.activeInstruction]
+    : null;
+  const liveTacticalDebrief = live
+    ? live.tacticalDebrief ?? live.finalResult?.tacticalDebrief ?? null
     : null;
   const liveTotalMinutes = live?.extraTimePlayed ? 120 : 90;
 
@@ -1128,6 +1139,51 @@ export const ScheduleMatchTab: React.FC = () => {
                 {live.pendingMoment.situation}
               </p>
 
+              {live.pendingMoment.contextClues && live.pendingMoment.contextClues.length > 0 && (
+                <div
+                  className="mb-3.5 rounded-xl border px-3 py-2.5 space-y-1.5 min-w-0"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div
+                    className="text-[10.5px] font-bold tracking-wider uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    赛场战术线索
+                  </div>
+                  <div className="space-y-1.5">
+                    {live.pendingMoment.contextClues.map((clue) => {
+                      const clueColor = TACTICAL_CLUE_TONE_COLOR[clue.tone] ?? 'var(--accent-sky)';
+                      return (
+                        <div
+                          key={clue.id}
+                          className="flex items-start gap-2 text-[11.5px] leading-snug min-w-0"
+                        >
+                          <span
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
+                            style={{
+                              color: clueColor,
+                              backgroundColor: `color-mix(in srgb, ${clueColor} 14%, transparent)`,
+                              border: `1px solid color-mix(in srgb, ${clueColor} 35%, transparent)`,
+                            }}
+                          >
+                            {clue.tag}
+                          </span>
+                          <span
+                            className="min-w-0 flex-1 break-words"
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {clue.text}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div
                 className={`grid grid-cols-1 gap-2.5 ${
                   live.pendingMoment.choices.length >= 4
@@ -1349,6 +1405,32 @@ export const ScheduleMatchTab: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              {liveTacticalDebrief && (
+                <div
+                  className="rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 text-xs min-w-0"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--accent-sky) 10%, var(--bg-surface))',
+                    borderColor: 'color-mix(in srgb, var(--accent-sky) 40%, transparent)',
+                  }}
+                >
+                  <span
+                    className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-black whitespace-nowrap"
+                    style={{
+                      backgroundColor: 'color-mix(in srgb, var(--accent-sky) 18%, transparent)',
+                      color: 'var(--accent-sky)',
+                    }}
+                  >
+                    赛后战术复盘
+                  </span>
+                  <p
+                    className="min-w-0 flex-1 leading-relaxed break-words"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {liveTacticalDebrief}
+                  </p>
+                </div>
+              )}
 
               {live.postMatchMedicalNote && (
                 <div
@@ -2540,6 +2622,21 @@ export const ScheduleMatchTab: React.FC = () => {
                         {ps.minutes > 0 ? `${ps.rating.toFixed(1)} 分` : '未出场'}
                       </span>
                     </div>
+
+                    {typeof res.tacticalDebrief === 'string' && res.tacticalDebrief.length > 0 && (
+                      <div
+                        className="pt-1.5 border-t text-[11px] leading-snug break-words min-w-0"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <span className="font-bold mr-1" style={{ color: 'var(--accent-sky)' }}>
+                          复盘：
+                        </span>
+                        {res.tacticalDebrief}
+                      </div>
+                    )}
                   </div>
                 );
               })}

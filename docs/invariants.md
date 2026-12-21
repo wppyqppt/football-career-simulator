@@ -10,7 +10,7 @@
 2. **退役绝对不可逆 & 三态诚实持久化红线**：退役 0ms 同步锁定；`saveDb.ts` 存储层硬拒绝未退役旧快照覆盖已退役 `saveId`（仅允许 `asCopy: true`）；`SaveReceipt` 严格区分 `persistent / memory / failed`，内存降级或写盘失败绝不推进 `persistedSaveRevision`。
 3. **比赛唯一权威结算 & 双轨一致红线**：所有比赛按 `fixtureId` 经 `settleFixture` 幂等结算一次；直播与快模共享同一套选人、停赛、战术克制与周度 ACWR 口径；国家队与俱乐部统计/奖金/承诺/纪律严格隔离；欧冠首回合永不加时，次回合仅总比分平局才加时/点球，仅真单场决赛触发决赛点球与冠军记忆；直播时间轴严格单调非递减。
 4. **合同、注册与荣誉权威归属红线**：博斯曼预签生效前全路径排他锁（含 `changeClubRegistration`），仅可经 `activatePreSignedContract` 按原锁定条款激活；自由身统一以 `getRegisteredClubId(player)` 判定；奖杯与合同夺冠奖金经 `getTrophyEligibility` / `grantPlayerTrophyOnce` / `settleTrophyBonusOnce` 幂等归属。
-5. **回归防线只增不减红线**：`#1–#74` 所有单测、蒙特卡洛统计校准与 Playwright 真实浏览器验收均须持续保持绿灯。
+5. **回归防线只增不减红线**：`#1–#88` 所有单测、蒙特卡洛统计校准与 Playwright 真实浏览器验收均须持续保持绿灯。
 
 ---
 
@@ -91,3 +91,22 @@
 | `#72` | **(Wave 9A)** `schemaVersion: 1` 旧档无损迁移与坏档拒绝 | 损坏 JSON 与分享战报 JSON 被安全拒绝；缺省 Wave 8 字段的 `schemaVersion: 1` 旧档与自由身旧档无损迁移至 v2 并可正常推进 | `src/storage/saveDb.ts` | `useGameStore.test.ts` #72, `e2e/persistence-chaos.spec.ts` |
 | `#73` | **(Wave 9A)** 真实 DOM 模态框快捷键隔离与焦点恢复 | 任意 `role="dialog"[aria-modal="true"]` 存在时屏蔽背景 `Space`/`s`/`t`/`c`/`h` 快捷键；关闭弹窗后焦点准确恢复至触发控件 | `src/components/layout/AppShell.tsx`, `EventDecisionModal.tsx`, `SeasonSummaryModal.tsx`, `SaveLoadModal.tsx` | `e2e/mobile-lifecycle.spec.ts` |
 | `#74` | **(Wave 9A)** 多视口移动端安全区与零溢出 | `360px`/`390px`/`430px`/`1366×768` 与 7 页签摸鱼模式全链路零水平溢出、底部导航适配 `env(safe-area-inset-bottom)` 且不遮挡操作按钮 | `index.html`, `src/index.css`, `AppShell.tsx`, `StealthTableView.tsx` | `e2e/mobile-lifecycle.spec.ts` |
+
+### 2.5 跨赛季因果链与赛场战术线索/复盘（#75–#88 · Wave 9C）
+
+| 编号 | 名称 | 核心规则 | 权威文件 | 回归用例 |
+|---|---|---|---|---|
+| `#75` | **(Wave 9C)** 因果账本唯一权威与冻结幂等 | `GameState.causalEchoes` 为唯一权威账本；每条因果链在 `build()` 冻结 `causalMeta` 身份并在 `resolve()` 先置校验，缺失/损坏元数据 fail-closed，重放与跨 JSON 往返绝不重复结算 | `src/engine/causalChains.ts`, `narrativeEngine.ts`, `types.ts` | `wave9c.test.ts` (#75, W9C-02, R2-06, R3-03) |
+| `#76` | **(Wave 9C)** 因果调度 A 级预算与单季上限 | 全部 10 条因果事件模板均为 `A` 级（零 `S` 级），单季实际因果剧情触发上限 `<= 2`（被动导师转型不占额度），超出上限在调度与结算前双层拦截 | `src/engine/causalChains.ts`, `narrativeEngine.ts` | `wave9c.test.ts` (#76, W9C-02 & W9C-14) |
+| `#77` | **(Wave 9C)** 恩师召唤守门禁 | 严格尊重博斯曼 `preSignedContract` 排他锁、非自由身避开转会窗尾周（W≤8 / W≤29）与 `negotiationCooldowns`，永不直接改写合同，仅向 `pendingOffers` 投递合法报价 | `src/engine/causalChains.ts`, `gameController.ts` | `wave9c.test.ts` (#77, W9C-04 & W9C-05) |
+| `#78` | **(Wave 9C)** 老将导师 1:1 转型真实主帅 | 季末合资格老将导师（`age >= 36, affinity >= 35`）1:1 写入唯一 `ManagerEntity`（`currentClubId: null` 防双主帅），并从 `mentor_session` 与旧球员导师剧情线中彻底排除 | `src/engine/causalChains.ts`, `gameController.ts`, `storyEvents.ts` | `wave9c.test.ts` (#78, W9C-06) |
+| `#79` | **(Wave 9C)** 人脉稳定 ID 与跨年真相 | 异队重逢绑定稳定 NPC ID 与真实 `formerClubId`；宿敌跨年严格按真实 `firstMetSeason` 计算（<10 年绝不虚标「十年」）；损坏人脉 ID 导入拒错并安全清洗 | `src/engine/causalChains.ts`, `relationshipsAndLockerRoom.ts`, `saveDb.ts` | `wave9c.test.ts` (#79, W9C-07, R4-01) |
+| `#80` | **(Wave 9C)** 重返旧主赛程双向互斥 | `causal_former_club_reception`、`arc_ot_3_return_boos`、`dyn_ps_return_former_club` 同场客战旧主严格双向互斥（`markFormerClubFixtureConsumed`）；已踢/已完成背誓重放绝不回落至忠诚加冕奖励 | `src/engine/causalChains.ts`, `src/data/storyEvents.ts` | `wave9c.test.ts` (#80, W9C-03, R2-05, R3-02) |
+| `#81` | **(Wave 9C)** 带伤夺冠旧患回声实证隔离 | 严格仅采信比赛级 `memory.bodyPart`（俱乐部与国家队同步写入），永不挪用无关后发伤病历史，且回声事件零二次伤病、零 ACWR 负荷污染、零重复奖杯 | `src/engine/causalChains.ts`, `gameController.ts` | `wave9c.test.ts` (#81, W9C-08) |
+| `#82` | **(Wave 9C)** 跨季时间因果与状态合法性 | 已救赎失点不可触发未救赎弧线；国家英雄归队需在籍俱乐部且不在进行中大赛内（不因新季初预建下夏大赛误阻）；所有跨季回忆严格晚于源赛季 | `src/engine/causalChains.ts` | `wave9c.test.ts` (#82) |
+| `#83` | **(Wave 9C)** 退役后因果与事件零突变 | 退役后 `resolveStoryEventChoice`、`autoResolveEventByPersonality`、`promoteRetiringMentorsToManagers`、`recordCausalEchoOnce` 及《退役人物志》投影 100% 零状态/RNG 变更 | `src/engine/causalChains.ts`, `narrativeEngine.ts`, `mediaTemplates.ts` | `wave9c.test.ts` (#83, W9C-01) |
+| `#84` | **(Wave 9C)** 全入口存档校验与损坏字段清洗 | `loadGameSlot` 与 `importSaveFromJson` 共用 `normalizeLoadedGameState`，校验/清洗全部 10 类 Wave 9C 字段及存量 `activeInstruction`/`opponentTacticalProfile`，并保留国家队实时断点 | `src/storage/saveDb.ts`, `src/engine/tacticalClues.ts` | `wave9c.test.ts` (#84, W9C-09, R2-03, R3-01, R4-01, R5-01) |
+| `#85` | **(Wave 9C)** 赛场战术上下文线索迷雾与 RNG 隔离 | 全部 3 类关键瞬间输出 2–3 条定性线索（零 `%`/PA/内部概率泄露、90 分钟常规赛不误报加时）；线索生成与因果手动/自动结算及新闻 ID 完全隔离主生涯 RNG | `src/engine/tacticalClues.ts`, `matchEngine.ts`, `narrativeEngine.ts` | `wave9c.test.ts` (#85, W9C-11, R2-04, R5-01) |
+| `#86` | **(Wave 9C)** 双轨同源战术复盘与零分钟诚实播报 | 直播、俱乐部快模、国家队快模共用 `composeTacticalDebrief`；停赛/伤缺/未入选/替补未登场（含全部 5 处快模缺席路径）绝不编造场上表现 | `src/engine/tacticalClues.ts`, `matchEngine.ts`, `gameController.ts` | `wave9c.test.ts` (#86, W9C-10, R2-01, R2-02) |
+| `#87` | **(Wave 9C)** 国家队与俱乐部战术完全隔离 | 国家队赛事战术线索与复盘严格忽略俱乐部主帅姓名与战术风格，国家队淘汰赛快模全量填充诚实 `tacticalDebrief` | `src/engine/tacticalClues.ts`, `internationalTournament.ts`, `gameController.ts` | `wave9c.test.ts` (#87, R2-01) |
+| `#88` | **(Wave 9C)** 多视口与摸鱼模式只读 UI 集成 | 标准 390px 与 7 页签摸鱼模式完整展示战术线索、强制断言赛后复盘、转型主帅徽章与跨赛季因果回响录，且刷新重载后持久留存、零水平溢出 | `ScheduleMatchTab.tsx`, `LockerRoomTab.tsx`, `CareerArchiveTab.tsx`, `StealthTableView.tsx` | `e2e/mobile-lifecycle.spec.ts` |
