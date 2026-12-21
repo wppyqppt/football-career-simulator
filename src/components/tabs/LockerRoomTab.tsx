@@ -16,7 +16,6 @@ import {
   Sparkles,
   Swords,
   UserCheck,
-  Users,
 } from 'lucide-react';
 import type {
   FactionId,
@@ -41,6 +40,7 @@ import {
 } from '../../engine/constants';
 import { evaluateEmergentCareerPath } from '../../engine/careerPaths';
 import { useGameStore } from '../../store/useGameStore';
+import { ClubCrest } from '../common/ClubCrest';
 
 const TIER_ORDER: LockerRoomTier[] = [
   'youth_rookie',
@@ -114,9 +114,9 @@ const StatBar: React.FC<{ label: string; value: number; color: string }> = ({
   color,
 }) => (
   <div className="space-y-1">
-    <div className="flex items-center justify-between text-[11px]">
+    <div className="flex items-center justify-between gap-2 text-[11px]">
       <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
-      <span className="font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+      <span className="font-display text-sm font-bold leading-none tabular-nums" style={{ color: 'var(--text-primary)' }}>
         {Math.round(value)}
       </span>
     </div>
@@ -314,47 +314,47 @@ export const LockerRoomTab: React.FC = () => {
     npcFilter === 'all' ? NPC_GROUPS : NPC_GROUPS.filter((g) => g.type === npcFilter);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 animate-stage-in">
       {/* Row 1: Current Manager (or Free Agent status) & Former Coaches */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {isFreeAgent ? (
           <div
-            className="xl:col-span-7 rounded-2xl border p-5 flex flex-col justify-center gap-3"
+            className="xl:col-span-7 rounded-2xl border border-l-2 p-5 flex flex-col justify-center gap-3 min-w-0"
             style={{
               backgroundColor: 'var(--bg-surface)',
-              borderColor: 'color-mix(in srgb, var(--accent-amber) 38%, var(--border-subtle))',
+              borderColor: 'var(--border-subtle)',
+              borderLeftColor: 'var(--accent-amber)',
             }}
           >
-            <div className="flex items-center gap-2">
-              <Users className="h-5 w-5" style={{ color: 'var(--accent-amber)' }} />
-              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ClubCrest clubId="fa" clubName="自由球员" isFreeAgent size={32} />
+              <h3 className="text-base font-extrabold break-words" style={{ color: 'var(--text-primary)' }}>
                 自由球员状态：当前暂无所属俱乐部更衣室
               </h3>
             </div>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
               你目前处于待签约求职期，暂不隶属于任何俱乐部的主帅体系、派系政治或队长阶梯，队内互动已自动停用。
               你仍可随时查看下方故人教练、历史宿敌与盟友档案、更换经纪人及管理个人媒体人设与生涯印记。
             </p>
           </div>
         ) : (
         <div
-          className="xl:col-span-7 rounded-2xl border p-5"
+          className="xl:col-span-7 rounded-2xl border p-5 min-w-0"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="mb-4 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <UserCheck className="h-4 w-4" style={{ color: 'var(--accent-emerald)' }} />
-              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center gap-2 min-w-0">
+              <UserCheck className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-emerald)' }} />
+              <h3 className="text-base font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
                 现任主教练档案与信任关系
               </h3>
             </div>
             {currentManager && (
               <span
-                className="rounded-full border px-3 py-0.5 text-xs font-bold"
+                className="rounded-full px-3 py-0.5 text-xs font-bold shrink-0"
                 style={{
                   color: RELATION_TAG_COLORS[currentManager.relationshipTag],
                   backgroundColor: `color-mix(in srgb, ${RELATION_TAG_COLORS[currentManager.relationshipTag]} 14%, transparent)`,
-                  borderColor: `color-mix(in srgb, ${RELATION_TAG_COLORS[currentManager.relationshipTag]} 38%, transparent)`,
                 }}
               >
                 {currentManager.relationshipTag}
@@ -363,25 +363,24 @@ export const LockerRoomTab: React.FC = () => {
           </div>
 
           {!currentManager ? (
-            <div className="rounded-xl border border-dashed py-8 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
+            <div className="rounded-xl py-8 text-center text-xs" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
               俱乐部暂由看守教练组带队。
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <div
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border text-lg font-black"
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl font-display text-2xl font-bold"
                     style={{
                       color: 'var(--accent-emerald)',
-                      backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, var(--bg-surface))',
-                      borderColor: 'color-mix(in srgb, var(--accent-emerald) 35%, transparent)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, var(--bg-elevated))',
                     }}
                   >
                     {currentManager.name.charAt(0)}
                   </div>
-                  <div>
-                    <div className="text-lg font-black leading-tight" style={{ color: 'var(--text-primary)' }}>
+                  <div className="min-w-0">
+                    <div className="text-lg font-black leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
                       {currentManager.name}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -395,20 +394,18 @@ export const LockerRoomTab: React.FC = () => {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <span
-                    className="rounded-lg border px-2.5 py-1 text-xs font-bold"
+                    className="rounded-lg px-2.5 py-1 text-xs font-bold"
                     style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-elevated)',
                       color: 'var(--accent-sky)',
                     }}
                   >
                     {TACTICAL_STYLE_LABELS[currentManager.tacticalStyle]}
                   </span>
                   <span
-                    className="rounded-lg border px-2.5 py-1 text-xs font-mono font-bold"
+                    className="rounded-lg px-2.5 py-1 font-display text-sm font-bold tracking-wide"
                     style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-elevated)',
                       color: 'var(--text-primary)',
                     }}
                   >
@@ -417,18 +414,24 @@ export const LockerRoomTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-xl border p-3.5 space-y-2.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-0 sm:divide-x rounded-xl p-4"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="space-y-2.5 sm:pr-5" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                     对你的信任度
                   </div>
                   <div className="flex items-end justify-between">
-                    <span className="text-3xl font-black tabular-nums leading-none" style={{ color: RELATION_TAG_COLORS[currentManager.relationshipTag] }}>
+                    <span
+                      className="font-display text-4xl font-bold tabular-nums leading-none"
+                      style={{ color: RELATION_TAG_COLORS[currentManager.relationshipTag] }}
+                    >
                       {Math.round(currentManager.trustInPlayer)}
                     </span>
-                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>/ 100</span>
+                    <span className="font-display text-sm font-bold" style={{ color: 'var(--text-muted)' }}>/ 100</span>
                   </div>
-                  <div className="h-2.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                  <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
                     <div
                       className="h-full rounded-full transition-all"
                       style={{
@@ -439,7 +442,7 @@ export const LockerRoomTab: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="rounded-xl border p-3.5 space-y-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="space-y-2.5 sm:pl-5" style={{ borderColor: 'var(--border-subtle)' }}>
                   <StatBar label="执教声望" value={currentManager.reputation} color="var(--accent-gold)" />
                   <StatBar label="提拔新人倾向" value={currentManager.youthTrust} color="var(--accent-emerald)" />
                   <StatBar label="纪律严厉度" value={currentManager.strictness} color="var(--accent-crimson)" />
@@ -452,27 +455,27 @@ export const LockerRoomTab: React.FC = () => {
 
         {/* Former Mentors / Rivals Coaches */}
         <div
-          className="xl:col-span-5 rounded-2xl border p-5 flex flex-col"
+          className="xl:col-span-5 rounded-2xl border p-5 flex flex-col min-w-0"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <History className="h-4 w-4" style={{ color: 'var(--accent-gold)' }} />
-              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+          <div className="mb-2.5 flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center gap-2 min-w-0">
+              <History className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
+              <h3 className="text-base font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
                 足坛故人教练
               </h3>
             </div>
-            <span className="text-[11px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <span className="font-display text-sm font-bold tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
               {formerManagers.length} 位
             </span>
           </div>
-          <p className="mb-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <p className="mb-2.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
             曾执教过你的恩师跳槽豪门后，转会窗可能会亲自致电召唤你加盟！
           </p>
 
-          <div className="flex-1 space-y-2.5 max-h-[260px] overflow-y-auto">
+          <div className="flex-1 divide-y max-h-[260px] overflow-y-auto" style={{ borderColor: 'var(--border-subtle)' }}>
             {formerManagers.length === 0 ? (
-              <div className="rounded-xl border border-dashed py-10 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
+              <div className="rounded-xl py-10 text-center text-xs" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
                 随着教练席更迭与转会经历，此处将追踪故人主帅去向。
               </div>
             ) : (
@@ -482,11 +485,11 @@ export const LockerRoomTab: React.FC = () => {
                 return (
                   <div
                     key={m.id}
-                    className="rounded-xl border p-3 flex items-center justify-between gap-2"
-                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    className="py-2.5 first:pt-1 last:pb-1 flex items-center justify-between gap-2 min-w-0"
+                    style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                           {m.name}
                         </span>
@@ -504,7 +507,7 @@ export const LockerRoomTab: React.FC = () => {
                         当前执教：{nowClub ? nowClub.name : '自由身待业'}
                       </div>
                     </div>
-                    <span className="text-xs font-bold tabular-nums shrink-0" style={{ color: tagColor }}>
+                    <span className="font-display text-sm font-bold tabular-nums shrink-0" style={{ color: tagColor }}>
                       信任 {Math.round(m.trustInPlayer)}
                     </span>
                   </div>
@@ -515,7 +518,7 @@ export const LockerRoomTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Emergent Career Path Card (single authoritative source, qualitative only) */}
+      {/* Emergent Career Path Card (.glass-hud spotlight, qualitative only — ZERO hidden numbers!) */}
       {emergentPath && (() => {
         const pathAccent =
           emergentPath.pathId === 'one_club_icon'
@@ -528,13 +531,12 @@ export const LockerRoomTab: React.FC = () => {
         return (
           <div
             data-testid="emergent-path-card"
-            className="rounded-2xl border p-4 sm:p-5 space-y-3 min-w-0 overflow-hidden"
+            className="glass-hud rounded-2xl border-l-2 p-4 sm:p-5 space-y-3 min-w-0 overflow-hidden"
             style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor:
+              borderLeftColor:
                 emergentPath.pathId === 'uncommitted'
-                  ? 'var(--border-subtle)'
-                  : `color-mix(in srgb, ${pathAccent} 36%, var(--border-subtle))`,
+                  ? 'var(--border-strong)'
+                  : pathAccent,
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
@@ -545,11 +547,10 @@ export const LockerRoomTab: React.FC = () => {
                 </h3>
               </div>
               <span
-                className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold break-words max-w-full"
+                className="rounded-full px-2.5 py-0.5 text-[11px] font-bold break-words max-w-full"
                 style={{
                   color: pathAccent,
-                  backgroundColor: `color-mix(in srgb, ${pathAccent} 12%, transparent)`,
-                  borderColor: `color-mix(in srgb, ${pathAccent} 36%, transparent)`,
+                  backgroundColor: `color-mix(in srgb, ${pathAccent} 14%, transparent)`,
                 }}
               >
                 {emergentPath.badgeText}
@@ -558,11 +559,11 @@ export const LockerRoomTab: React.FC = () => {
             <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
               {emergentPath.summary}
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
-              <div
-                className="rounded-xl border p-3 space-y-1 min-w-0"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-              >
+            <div
+              className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-0 md:divide-x border-t pt-3 min-w-0"
+              style={{ borderColor: 'var(--glass-border)' }}
+            >
+              <div className="space-y-1 md:pr-4 min-w-0" style={{ borderColor: 'var(--glass-border)' }}>
                 <div className="text-[11px] font-bold" style={{ color: 'var(--accent-emerald)' }}>
                   你获得了什么
                 </div>
@@ -570,10 +571,7 @@ export const LockerRoomTab: React.FC = () => {
                   {emergentPath.gainNote}
                 </p>
               </div>
-              <div
-                className="rounded-xl border p-3 space-y-1 min-w-0"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-              >
+              <div className="space-y-1 md:pl-4 min-w-0" style={{ borderColor: 'var(--glass-border)' }}>
                 <div className="text-[11px] font-bold" style={{ color: 'var(--accent-amber)' }}>
                   你放弃了什么
                 </div>
@@ -589,21 +587,41 @@ export const LockerRoomTab: React.FC = () => {
       {/* Row 2: Locker Room Hierarchy & Factions (only when registered at a club) */}
       {!isFreeAgent && (
       <div
-        className="rounded-2xl border p-5 space-y-5"
+        className="rounded-2xl border p-5 space-y-5 min-w-0"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Users className="h-4 w-4" style={{ color: 'var(--accent-sky)' }} />
-            <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
-              更衣室层级与派系政治
-            </h3>
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 border-b pb-3.5"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ClubCrest
+              clubId={registeredClubId ?? 'fa'}
+              clubName={club?.name ?? 'FC'}
+              primaryColor={club?.primaryColor}
+              secondaryColor={club?.secondaryColor}
+              isFreeAgent={isFreeAgent}
+              size={32}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="text-base font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                  更衣室层级与派系政治
+                </h3>
+              </div>
+              {club && (
+                <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  {club.name} · 效力第 {seasonsAtClub} 季
+                </div>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-baseline gap-2 text-xs shrink-0">
             <span style={{ color: 'var(--text-muted)' }}>更衣室总支持度</span>
-            <span className="text-base font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
-              {Math.round(lr.dressingRoomSupport)} / 100
+            <span className="font-display text-2xl font-bold leading-none tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+              {Math.round(lr.dressingRoomSupport)}
             </span>
+            <span className="font-display text-xs font-bold" style={{ color: 'var(--text-muted)' }}>/ 100</span>
           </div>
         </div>
 
@@ -616,21 +634,20 @@ export const LockerRoomTab: React.FC = () => {
             return (
               <div
                 key={tierKey}
-                className="relative rounded-xl border p-3 text-center transition-all"
+                className={`relative rounded-xl p-3 text-center transition-all ${isCurrent ? 'border' : ''}`}
                 style={{
                   backgroundColor: isCurrent
-                    ? 'color-mix(in srgb, var(--accent-emerald) 16%, var(--bg-elevated))'
+                    ? 'color-mix(in srgb, var(--accent-emerald) 14%, var(--bg-elevated))'
                     : passed
                       ? 'color-mix(in srgb, var(--accent-emerald) 6%, var(--bg-elevated))'
                       : 'var(--bg-elevated)',
-                  borderColor: isCurrent
-                    ? 'var(--accent-emerald)'
-                    : passed
-                      ? 'color-mix(in srgb, var(--accent-emerald) 30%, transparent)'
-                      : 'var(--border-subtle)',
+                  borderColor: isCurrent ? 'var(--accent-emerald)' : undefined,
                 }}
               >
-                <div className="text-[10px] font-bold uppercase tracking-wider tabular-nums mb-1" style={{ color: isCurrent ? 'var(--accent-emerald)' : 'var(--text-muted)' }}>
+                <div
+                  className="font-display text-[11px] font-bold uppercase tracking-wider tabular-nums mb-1"
+                  style={{ color: isCurrent ? 'var(--accent-emerald)' : 'var(--text-muted)' }}
+                >
                   Lv.{meta.rank} {isCurrent ? '· 当前' : ''}
                 </div>
                 <div className="text-xs font-extrabold leading-tight" style={{ color: isCurrent || passed ? 'var(--text-primary)' : 'var(--text-muted)' }}>
@@ -647,10 +664,10 @@ export const LockerRoomTab: React.FC = () => {
 
         {/* Qualitative Fog-of-War Locker Room Feedback */}
         <div
-          className="rounded-xl border px-4 py-3 space-y-2 text-xs"
+          className="rounded-xl border-l-2 px-4 py-3 space-y-2 text-xs"
           style={{
             backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-subtle)',
+            borderLeftColor: nextTierKey ? 'var(--accent-sky)' : 'var(--accent-gold)',
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -688,7 +705,7 @@ export const LockerRoomTab: React.FC = () => {
         </div>
 
         {/* Weekly Proactive Locker Room Interactions */}
-        <div className="space-y-2">
+        <div className="space-y-2.5 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
               每周更衣室主动互动
@@ -736,10 +753,11 @@ export const LockerRoomTab: React.FC = () => {
                   type="button"
                   disabled={player.retired || isFreeAgent || Boolean('disabled' in item && item.disabled)}
                   onClick={() => performLockerRoomAction(item.action)}
-                  className="text-left rounded-xl border p-3.5 transition-all cursor-pointer hover:-translate-y-0.5 disabled:opacity-45 disabled:cursor-not-allowed flex items-start gap-3"
+                  className="text-left rounded-xl border border-t-2 p-3.5 transition-all cursor-pointer hover:-translate-y-0.5 disabled:opacity-45 disabled:cursor-not-allowed flex items-start gap-3 min-w-0"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
-                    borderColor: `color-mix(in srgb, ${item.accent} 36%, var(--border-subtle))`,
+                    borderColor: 'var(--border-subtle)',
+                    borderTopColor: item.accent,
                   }}
                 >
                   <span
@@ -752,10 +770,10 @@ export const LockerRoomTab: React.FC = () => {
                     <Icon className="w-4 h-4" />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                    <div className="text-xs font-extrabold break-words" style={{ color: 'var(--text-primary)' }}>
                       {item.title}
                     </div>
-                    <p className="text-[11px] leading-snug mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[11px] leading-snug mt-0.5 break-words" style={{ color: 'var(--text-muted)' }}>
                       {item.desc}
                     </p>
                   </div>
@@ -765,8 +783,11 @@ export const LockerRoomTab: React.FC = () => {
           </div>
         </div>
 
-        {/* 3 Factions */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {/* 3 Factions (Hairline Divided Strip) */}
+        <div
+          className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-0 md:divide-x rounded-xl p-4"
+          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+        >
           {FACTION_IDS.map((fid) => {
             const fac = lr.factions[fid];
             const influencePct = factionInfluencePct[fid];
@@ -779,15 +800,15 @@ export const LockerRoomTab: React.FC = () => {
             return (
               <div
                 key={fid}
-                className="rounded-xl border p-4 space-y-2.5"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                className="space-y-2.5 md:px-4 first:md:pl-0 last:md:pr-0 min-w-0"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                     {fac.name}
                   </span>
                   <span
-                    className="rounded px-2 py-0.5 text-[10px] font-bold tabular-nums"
+                    className="font-display rounded px-2 py-0.5 text-xs font-bold tabular-nums shrink-0"
                     style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
                   >
                     话语权 {influencePct}%
@@ -804,12 +825,15 @@ export const LockerRoomTab: React.FC = () => {
 
       {/* Row 3: Persistent Relationship Network */}
       <div
-        className="rounded-2xl border p-5 space-y-4"
+        className="rounded-2xl border p-5 space-y-4 min-w-0"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 border-b pb-3.5"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4" style={{ color: 'var(--accent-amber)' }} />
+            <Shield className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-amber)' }} />
             <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
               持久化人际关系网
             </h3>
@@ -818,10 +842,9 @@ export const LockerRoomTab: React.FC = () => {
             <button
               type="button"
               onClick={() => setNpcFilter('all')}
-              className="rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+              className="rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors"
               style={{
                 backgroundColor: npcFilter === 'all' ? 'var(--accent-emerald)' : 'var(--bg-elevated)',
-                borderColor: npcFilter === 'all' ? 'var(--accent-emerald)' : 'var(--border-subtle)',
                 color: npcFilter === 'all' ? '#06150e' : 'var(--text-secondary)',
               }}
             >
@@ -832,10 +855,10 @@ export const LockerRoomTab: React.FC = () => {
                 key={g.type}
                 type="button"
                 onClick={() => setNpcFilter(g.type)}
-                className="rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors ${npcFilter === g.type ? 'border' : ''}`}
                 style={{
                   backgroundColor: npcFilter === g.type ? `color-mix(in srgb, ${g.accent} 20%, var(--bg-elevated))` : 'var(--bg-elevated)',
-                  borderColor: npcFilter === g.type ? g.accent : 'var(--border-subtle)',
+                  borderColor: npcFilter === g.type ? g.accent : undefined,
                   color: npcFilter === g.type ? g.accent : 'var(--text-secondary)',
                 }}
               >
@@ -850,13 +873,13 @@ export const LockerRoomTab: React.FC = () => {
             const Icon = group.icon;
             const list = groupedNpcs[group.type];
             return (
-              <div key={group.type} className="space-y-2">
+              <div key={group.type} className="space-y-2.5">
                 <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: group.accent }}>
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span>{group.label}</span>
                 </div>
                 {list.length === 0 ? (
-                  <div className="rounded-xl border border-dashed px-4 py-3 text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  <div className="rounded-xl px-4 py-3 text-xs" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
                     {group.emptyText}
                   </div>
                 ) : (
@@ -873,13 +896,13 @@ export const LockerRoomTab: React.FC = () => {
                       return (
                         <div
                           key={rel.id}
-                          className="rounded-xl border p-3.5 space-y-2.5"
-                          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                          className="rounded-xl p-3.5 space-y-2.5 min-w-0"
+                          style={{ backgroundColor: 'var(--bg-elevated)' }}
                         >
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start justify-between gap-2 min-w-0">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                                <span className="text-sm font-bold break-words" style={{ color: 'var(--text-primary)' }}>
                                   {rel.name}
                                 </span>
                                 <span
@@ -894,20 +917,19 @@ export const LockerRoomTab: React.FC = () => {
                                     style={{
                                       color: 'var(--accent-gold)',
                                       backgroundColor: 'color-mix(in srgb, var(--accent-gold) 16%, transparent)',
-                                      border: '1px solid color-mix(in srgb, var(--accent-gold) 36%, transparent)',
                                     }}
                                   >
                                     已转型主帅
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              <div className="text-[11px] mt-0.5 break-words" style={{ color: 'var(--text-muted)' }}>
                                 {rel.clubName} · {COUNTRIES_MAP[rel.nationality]?.name ?? rel.nationality}
                               </div>
                             </div>
                             <div className="text-right shrink-0">
                               <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>好感</div>
-                              <div className="text-sm font-black tabular-nums" style={{ color: affColor }}>
+                              <div className="font-display text-lg font-bold leading-none tabular-nums" style={{ color: affColor }}>
                                 {rel.affinity > 0 ? `+${rel.affinity}` : rel.affinity}
                               </div>
                             </div>
@@ -945,14 +967,13 @@ export const LockerRoomTab: React.FC = () => {
                                 </span>
                                 {!isRetiredToManager && teachTrait && (
                                   <span
-                                    className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold"
+                                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-semibold"
                                     style={{
                                       color: 'var(--accent-gold)',
                                       backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
-                                      borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
                                     }}
                                   >
-                                    <Sparkles className="h-3 w-3" />
+                                    <Sparkles className="h-3 w-3 shrink-0" />
                                     <span>可传授特性：{teachTrait.name}</span>
                                   </span>
                                 )}
@@ -962,20 +983,23 @@ export const LockerRoomTab: React.FC = () => {
 
                           {/* League Rival H2H */}
                           {rel.type === 'rival_league' && (
-                            <div className="grid grid-cols-3 gap-2 rounded-lg border p-2 text-center text-[11px] tabular-nums" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                              <div>
-                                <div style={{ color: 'var(--text-muted)' }}>交手场次</div>
-                                <div className="font-bold" style={{ color: 'var(--text-primary)' }}>{rel.headToHeadMatches} 场</div>
+                            <div
+                              className="grid grid-cols-3 divide-x rounded-lg py-2 text-center text-[11px] tabular-nums"
+                              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                            >
+                              <div style={{ borderColor: 'var(--border-subtle)' }}>
+                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>交手场次</div>
+                                <div className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{rel.headToHeadMatches} 场</div>
                               </div>
-                              <div>
-                                <div style={{ color: 'var(--text-muted)' }}>胜负战绩</div>
-                                <div className="font-bold" style={{ color: 'var(--accent-emerald)' }}>
+                              <div style={{ borderColor: 'var(--border-subtle)' }}>
+                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>胜负战绩</div>
+                                <div className="font-display text-sm font-bold" style={{ color: 'var(--accent-emerald)' }}>
                                   {rel.playerWins} 胜 / {rel.npcWins} 负
                                 </div>
                               </div>
-                              <div>
-                                <div style={{ color: 'var(--text-muted)' }}>直接进球</div>
-                                <div className="font-bold" style={{ color: 'var(--accent-gold)' }}>
+                              <div style={{ borderColor: 'var(--border-subtle)' }}>
+                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>直接进球</div>
+                                <div className="font-display text-sm font-bold" style={{ color: 'var(--accent-gold)' }}>
                                   {rel.playerGoalsAgainst} : {rel.npcGoalsAgainst}
                                 </div>
                               </div>
@@ -991,14 +1015,14 @@ export const LockerRoomTab: React.FC = () => {
                                 className="inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
                                 style={{ color: 'var(--accent-sky)' }}
                               >
-                                <MessageCircle className="h-3 w-3" />
+                                <MessageCircle className="h-3 w-3 shrink-0" />
                                 <span>历史互动记录 ({rel.historyNotes.length})</span>
                                 {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                               </button>
                               {expanded && (
                                 <ul className="mt-2 space-y-1 border-l-2 pl-3 text-[11px]" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>
                                   {rel.historyNotes.slice(-6).reverse().map((note, ni) => (
-                                    <li key={ni}>{note}</li>
+                                    <li key={ni} className="break-words">{note}</li>
                                   ))}
                                 </ul>
                               )}
@@ -1021,10 +1045,10 @@ export const LockerRoomTab: React.FC = () => {
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-extrabold" style={{ color: 'var(--accent-sky)' }}>
-                <GitBranch className="h-3.5 w-3.5" />
+                <GitBranch className="h-3.5 w-3.5 shrink-0" />
                 <span>足坛旧缘回响</span>
               </div>
-              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-display text-xs font-bold tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 最近 {recentCausalEchoes.length} 条
               </span>
             </div>
@@ -1032,11 +1056,8 @@ export const LockerRoomTab: React.FC = () => {
               {recentCausalEchoes.map((echo) => (
                 <div
                   key={echo.id}
-                  className="rounded-xl border p-3 space-y-1 min-w-0"
-                  style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: 'var(--border-subtle)',
-                  }}
+                  className="rounded-xl p-3 space-y-1 min-w-0"
+                  style={{ backgroundColor: 'var(--bg-elevated)' }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span
@@ -1046,7 +1067,7 @@ export const LockerRoomTab: React.FC = () => {
                       {echo.title}
                     </span>
                     <span
-                      className="text-[10px] font-bold tabular-nums shrink-0"
+                      className="font-display text-[11px] font-bold tabular-nums shrink-0"
                       style={{ color: 'var(--accent-sky)' }}
                     >
                       {formatSeasonLabel(echo.sourceSeason)}→{formatSeasonLabel(echo.triggeredSeason)}
@@ -1077,12 +1098,12 @@ export const LockerRoomTab: React.FC = () => {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Agent Card */}
         <div
-          className="xl:col-span-6 rounded-2xl border p-5 space-y-4"
+          className="xl:col-span-6 rounded-2xl border p-5 space-y-4 min-w-0"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
             <div className="flex items-center gap-2">
-              <Briefcase className="h-4 w-4" style={{ color: 'var(--accent-gold)' }} />
+              <Briefcase className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
               <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
                 专属经纪人档案
               </h3>
@@ -1090,11 +1111,10 @@ export const LockerRoomTab: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAgentDrawer((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer"
               style={{
-                borderColor: 'color-mix(in srgb, var(--accent-gold) 42%, transparent)',
                 color: 'var(--accent-gold)',
-                backgroundColor: 'color-mix(in srgb, var(--accent-gold) 10%, transparent)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
               }}
             >
               <span>{showAgentDrawer ? '收起经纪人名单' : '更换经纪人'}</span>
@@ -1102,35 +1122,35 @@ export const LockerRoomTab: React.FC = () => {
             </button>
           </div>
 
-          <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+          <div className="rounded-xl p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-lg font-black" style={{ color: 'var(--text-primary)' }}>
+                  <span className="text-lg font-black break-words" style={{ color: 'var(--text-primary)' }}>
                     {agent.name}
                   </span>
                   <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                    className="font-display rounded px-1.5 py-0.5 text-[11px] font-bold shrink-0"
                     style={{
                       backgroundColor: 'color-mix(in srgb, var(--accent-gold) 18%, transparent)',
                       color: 'var(--accent-gold)',
                     }}
                   >
-                    Tier {agent.tier}
+                    T{agent.tier}
                   </span>
                 </div>
-                <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <div className="text-xs break-words" style={{ color: 'var(--text-secondary)' }}>
                   {agent.agencyName}
                 </div>
               </div>
-              <div className="text-right text-xs tabular-nums">
+              <div className="text-right text-xs tabular-nums shrink-0">
                 <div style={{ color: 'var(--text-muted)' }}>抽成比例</div>
-                <div className="text-base font-black" style={{ color: 'var(--accent-amber)' }}>
+                <div className="font-display text-2xl font-bold leading-none mt-0.5" style={{ color: 'var(--accent-amber)' }}>
                   {agent.commissionPercent}%
                 </div>
               </div>
             </div>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
               {agent.bio}
             </p>
             <div className="grid grid-cols-2 gap-3 pt-1">
@@ -1139,84 +1159,85 @@ export const LockerRoomTab: React.FC = () => {
               <StatBar label="逐利贪婪" value={agent.greed} color="var(--accent-crimson)" />
               <StatBar label="忠诚度" value={agent.loyalty} color="var(--accent-gold)" />
             </div>
-            <div className="pt-1 border-t text-[11px] flex justify-between" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+            <div className="pt-2 border-t text-[11px] flex justify-between items-center" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
               <span>与你的关系度</span>
-              <span className="font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>{agent.relationship} / 100</span>
+              <span className="font-display text-sm font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>{agent.relationship} / 100</span>
             </div>
           </div>
 
           {showAgentDrawer && (
-            <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
               <div
-                className="rounded-lg border px-3 py-2 text-[11px]"
+                className="rounded-lg border-l-2 px-3 py-2 text-[11px]"
                 style={{
                   backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)',
-                  borderColor: 'color-mix(in srgb, var(--accent-amber) 32%, transparent)',
+                  borderLeftColor: 'var(--accent-amber)',
                   color: 'var(--accent-amber)',
                 }}
               >
                 若解约当前经纪人，预计需支付违约金 <strong>{formatMoney(buyoutFee)}</strong>（已按账户余额 20% 封顶）。
               </div>
-              {AGENT_CATALOG.filter((a) => a.id !== agent.id).map((cand) => (
-                <div
-                  key={cand.id}
-                  className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3"
-                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                        {cand.name}
-                      </span>
-                      <span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)' }}>
-                        T{cand.tier}
-                      </span>
-                      <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                        抽成 {cand.commissionPercent}%
-                      </span>
-                    </div>
-                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                      {cand.agencyName} · 人脉 {cand.network} / 谈判 {cand.negotiation} / 贪婪 {cand.greed} / 忠诚 {cand.loyalty}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      changeAgent(cand.id);
-                      setShowAgentDrawer(false);
-                    }}
-                    className="rounded-lg px-3 py-1.5 text-xs font-bold shrink-0 cursor-pointer"
-                    style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+              <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {AGENT_CATALOG.filter((a) => a.id !== agent.id).map((cand) => (
+                  <div
+                    key={cand.id}
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-3 min-w-0"
+                    style={{ borderColor: 'var(--border-subtle)' }}
                   >
-                    签约（{buyoutFee > 0 ? formatMoney(buyoutFee) : '免违约金'}）
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {cand.name}
+                        </span>
+                        <span className="font-display rounded px-1.5 py-0.5 text-[11px] font-bold" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--accent-gold)' }}>
+                          T{cand.tier}
+                        </span>
+                        <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                          抽成 {cand.commissionPercent}%
+                        </span>
+                      </div>
+                      <div className="text-[11px] mt-0.5 break-words" style={{ color: 'var(--text-secondary)' }}>
+                        {cand.agencyName} · 人脉 {cand.network} / 谈判 {cand.negotiation} / 贪婪 {cand.greed} / 忠诚 {cand.loyalty}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        changeAgent(cand.id);
+                        setShowAgentDrawer(false);
+                      }}
+                      className="rounded-lg px-3 py-1.5 text-xs font-bold shrink-0 cursor-pointer"
+                      style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                    >
+                      签约（{buyoutFee > 0 ? formatMoney(buyoutFee) : '免违约金'}）
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
 
         {/* Media Persona & Career Imprints */}
         <div
-          className="xl:col-span-6 rounded-2xl border p-5 space-y-4"
+          className="xl:col-span-6 rounded-2xl border p-5 space-y-4 min-w-0"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4" style={{ color: 'var(--accent-sky)' }} />
+          <div className="flex items-center gap-2 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <Sparkles className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-sky)' }} />
             <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
               媒体人设与生涯印记
             </h3>
           </div>
 
-          <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+          <div className="rounded-xl p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)' }}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs" style={{ color: 'var(--text-muted)' }}>当前公开人设</span>
               <span
-                className="rounded-full border px-3 py-0.5 text-xs font-black"
+                className="rounded-full px-3 py-0.5 text-xs font-black"
                 style={{
                   color: 'var(--accent-sky)',
                   backgroundColor: 'color-mix(in srgb, var(--accent-sky) 14%, transparent)',
-                  borderColor: 'color-mix(in srgb, var(--accent-sky) 36%, transparent)',
                 }}
               >
                 {lr.mediaPersona}
@@ -1229,11 +1250,11 @@ export const LockerRoomTab: React.FC = () => {
           </div>
 
           <div className="space-y-2.5">
-            <div className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+            <div className="text-xs font-bold border-b pb-1.5" style={{ color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }}>
               已铭刻生涯印记 ({player.imprints.length})
             </div>
             {player.imprints.length === 0 ? (
-              <div className="rounded-xl border border-dashed py-10 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
+              <div className="rounded-xl py-10 text-center text-xs px-4" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
                 尚未触发永久生涯印记。重要赛事表现、转会忠背与伤病抗争都将化为你的传奇标签！
               </div>
             ) : (
@@ -1249,17 +1270,17 @@ export const LockerRoomTab: React.FC = () => {
                   return (
                     <div
                       key={`${imp.id}-${imp.earnedSeason}`}
-                      className="rounded-xl border p-3.5"
+                      className="rounded-xl border-l-2 p-3.5"
                       style={{
                         backgroundColor: `color-mix(in srgb, ${color} 8%, var(--bg-elevated))`,
-                        borderColor: `color-mix(in srgb, ${color} 38%, transparent)`,
+                        borderLeftColor: color,
                       }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <span className="text-sm font-black" style={{ color }}>
+                        <span className="text-sm font-black break-words" style={{ color }}>
                           {imp.name}
                         </span>
-                        <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                        <span className="font-display text-xs font-bold tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
                           {formatSeasonLabel(imp.earnedSeason)}
                           {imp.clubName ? ` · ${imp.clubName}` : ''}
                         </span>
@@ -1267,20 +1288,19 @@ export const LockerRoomTab: React.FC = () => {
 
                       {fromName && (
                         <div
-                          className="mb-2 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold"
+                          className="mb-2 inline-flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold"
                           style={{
                             backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, var(--bg-surface))',
-                            borderColor: 'color-mix(in srgb, var(--accent-crimson) 45%, transparent)',
                             color: 'var(--accent-crimson)',
                           }}
                         >
                           <span>由「{fromName}」</span>
-                          <ArrowRight className="h-3 w-3" />
+                          <ArrowRight className="h-3 w-3 shrink-0" />
                           <span>翻转为「{imp.name}」</span>
                         </div>
                       )}
 
-                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
                         {imp.description}
                       </p>
                     </div>

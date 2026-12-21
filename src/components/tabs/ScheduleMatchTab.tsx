@@ -57,6 +57,14 @@ import {
 } from '../../engine/constants';
 import type { AdvanceStopReason } from '../../engine/gameController';
 import { QualitativeBadge } from '../common/QualitativeBadge';
+import { ClubCrest } from '../common/ClubCrest';
+import { safeGet } from '../../engine/safeLookup';
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
 
 // ============================================================================
 // Metadata & Labels
@@ -359,8 +367,8 @@ export const ScheduleMatchTab: React.FC = () => {
 
   const registeredClubId = getRegisteredClubId(game.player);
   const isFreeAgent = registeredClubId === null;
-  const playerClub = registeredClubId ? game.world.clubs[registeredClubId] : undefined;
-  const playerLeague = playerClub ? game.world.leagues[playerClub.leagueId] : undefined;
+  const playerClub = registeredClubId ? safeGet(game.world.clubs, registeredClubId) : undefined;
+  const playerLeague = playerClub ? safeGet(game.world.leagues, playerClub.leagueId) : undefined;
   const hasNonRenewalNegotiation =
     Boolean(game.activeNegotiation) && game.activeNegotiation?.type !== 'renewal';
   const pendingLoanBuyout = game.pendingLoanBuyout ?? null;
@@ -388,7 +396,7 @@ export const ScheduleMatchTab: React.FC = () => {
   }[] = [];
 
   const pt = game.player.lockerRoom.promiseTracker;
-  const expectedRatio = SQUAD_STATUS_META[pt.promisedStatus]?.expectedStartRatio ?? 0.5;
+  const expectedRatio = safeGet(SQUAD_STATUS_META, pt.promisedStatus)?.expectedStartRatio ?? 0.5;
   const inSummer = isSummerWindow(game.week);
   const inWinter = isWinterWindow(game.week);
 
@@ -417,7 +425,7 @@ export const ScheduleMatchTab: React.FC = () => {
     const compStatsMap = game.player.competitionStats ?? {};
     const directKey = `${game.season}|${playerClub.id}|${playerLeague.id}`;
     const leagueStat =
-      compStatsMap[directKey] ??
+      safeGet(compStatsMap, directKey) ??
       Object.values(compStatsMap).find(
         (cs) =>
           cs.season === game.season &&
@@ -446,7 +454,7 @@ export const ScheduleMatchTab: React.FC = () => {
   ).length;
   const med = game.player.medical;
   const lastPartLabel = med.lastRecoveredBodyPart
-    ? BODY_PART_META[med.lastRecoveredBodyPart]?.label
+    ? safeGet(BODY_PART_META, med.lastRecoveredBodyPart)?.label
     : null;
   if (med.activeInjury) {
     situationGoals.push({
@@ -532,12 +540,26 @@ export const ScheduleMatchTab: React.FC = () => {
   }
 
   const topSituationGoals = situationGoals.slice(0, 3);
+  const situationGridClass =
+    topSituationGoals.length === 1
+      ? 'grid-cols-1'
+      : topSituationGoals.length === 2
+        ? 'grid-cols-1 md:grid-cols-2'
+        : 'grid-cols-1 md:grid-cols-3';
 
   const progressPct = Math.min(100, Math.max(0, (game.week / 52) * 100));
 
+  const nextFixture = upcomingFixtures[0] ?? null;
+  const nextOppClubId = nextFixture
+    ? nextFixture.isHome
+      ? nextFixture.awayClubId
+      : nextFixture.homeClubId
+    : '';
+  const nextOppClub = nextOppClubId ? safeGet(game.world.clubs, nextOppClubId) : undefined;
+
   // Resolve club names & colors for active live match
-  const liveHomeClub = live ? game.world.clubs[live.fixture.homeClubId] : undefined;
-  const liveAwayClub = live ? game.world.clubs[live.fixture.awayClubId] : undefined;
+  const liveHomeClub = live ? safeGet(game.world.clubs, live.fixture.homeClubId) : undefined;
+  const liveAwayClub = live ? safeGet(game.world.clubs, live.fixture.awayClubId) : undefined;
   const liveHomeName = live
     ? liveHomeClub?.shortName ??
       liveHomeClub?.name ??
@@ -548,23 +570,28 @@ export const ScheduleMatchTab: React.FC = () => {
       liveAwayClub?.name ??
       (!live.fixture.isHome ? playerClub?.shortName ?? '本方' : live.fixture.opponentName)
     : '';
+  const liveHomeGlow = safeHexColor(liveHomeClub?.primaryColor, '#2dd48f');
+  const liveAwayGlow = safeHexColor(liveAwayClub?.primaryColor, '#5593ff');
 
   const pendingIntl = game.pendingInternationalTournament ?? null;
   const intlMatches = pendingIntl?.matches ?? [];
   const intlStageLabel = pendingIntl
-    ? INTL_STAGE_LABELS[pendingIntl.currentStage ?? ''] ?? pendingIntl.stageReached
+    ? safeGet(INTL_STAGE_LABELS, pendingIntl.currentStage ?? '') ?? pendingIntl.stageReached
     : '';
   const liveOppProfile = live
     ? live.opponentTacticalProfile ?? live.fixture.opponentTacticalProfile
     : undefined;
-  const liveOppTactic = liveOppProfile ? OPPONENT_TACTIC_LABELS[liveOppProfile] : undefined;
+  const liveOppTactic = liveOppProfile ? safeGet(OPPONENT_TACTIC_LABELS, liveOppProfile) : undefined;
   const liveInstructionLabel = live?.activeInstruction
-    ? ACTIVE_INSTRUCTION_LABELS[live.activeInstruction]
+    ? safeGet(ACTIVE_INSTRUCTION_LABELS, live.activeInstruction) ?? null
     : null;
   const liveTacticalDebrief = live
     ? live.tacticalDebrief ?? live.finalResult?.tacticalDebrief ?? null
     : null;
   const liveTotalMinutes = live?.extraTimePlayed ? 120 : 90;
+  const lastStopMeta = lastAdvanceNotice?.stopReason
+    ? safeGet(STOP_REASON_META, lastAdvanceNotice.stopReason)
+    : undefined;
 
   return (
     <div className="flex flex-col gap-4 pb-6">
@@ -574,29 +601,31 @@ export const ScheduleMatchTab: React.FC = () => {
       {pendingIntl && (
         <section
           aria-label="国家队大赛淘汰赛进行中"
-          className="rounded-2xl border-2 p-4 space-y-3 shadow-lg"
-          style={{
-            background:
-              'linear-gradient(135deg, color-mix(in srgb, var(--accent-sky) 14%, var(--bg-surface)) 0%, var(--bg-surface) 60%, color-mix(in srgb, var(--accent-gold) 10%, var(--bg-surface)) 100%)',
-            borderColor: 'color-mix(in srgb, var(--accent-sky) 55%, transparent)',
-          }}
+          className="glass-hud animate-stage-in rounded-2xl p-4 sm:p-5 space-y-3"
+          style={
+            {
+              '--club-glow-primary': '#5593ff',
+              '--club-glow-secondary': '#f4c868',
+              borderColor: 'color-mix(in srgb, var(--accent-sky) 45%, var(--glass-border))',
+            } as React.CSSProperties
+          }
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11.5px] font-black"
                 style={{ backgroundColor: 'var(--accent-sky)', color: '#04131c' }}
               >
                 <Flag className="w-3 h-3" />
                 国家队大赛淘汰赛进行中
               </span>
-              <h3 className="text-sm sm:text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
+              <h3 className="font-display text-base sm:text-lg font-bold tracking-tight truncate" style={{ color: 'var(--text-primary)' }}>
                 {pendingIntl.name}（{pendingIntl.year}）
               </h3>
             </div>
             <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
               <span
-                className="px-2 py-0.5 rounded-full border"
+                className="px-2.5 py-0.5 rounded-full border"
                 style={{
                   color: 'var(--accent-gold)',
                   borderColor: 'color-mix(in srgb, var(--accent-gold) 45%, transparent)',
@@ -605,7 +634,7 @@ export const ScheduleMatchTab: React.FC = () => {
               >
                 当前阶段：{intlStageLabel}
               </span>
-              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                 个人 {pendingIntl.playerMatches}场 / {pendingIntl.playerGoals}球 / {pendingIntl.playerAssists}助
               </span>
             </div>
@@ -614,8 +643,8 @@ export const ScheduleMatchTab: React.FC = () => {
           {intlMatches.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {intlMatches.map((m) => {
-                const homeName = COUNTRIES_MAP[m.homeCountryCode]?.name ?? m.homeCountryCode;
-                const awayName = COUNTRIES_MAP[m.awayCountryCode]?.name ?? m.awayCountryCode;
+                const homeName = safeGet(COUNTRIES_MAP, m.homeCountryCode)?.name ?? m.homeCountryCode;
+                const awayName = safeGet(COUNTRIES_MAP, m.awayCountryCode)?.name ?? m.awayCountryCode;
                 const isActive = pendingIntl.activeFixtureId === m.id;
                 const isPlayerMatch =
                   m.homeCountryCode === game.player.nationality ||
@@ -623,19 +652,19 @@ export const ScheduleMatchTab: React.FC = () => {
                 return (
                   <div
                     key={m.id}
-                    className="rounded-xl border px-2.5 py-2 text-[11px] space-y-1"
+                    className="rounded-xl px-3 py-2 text-xs space-y-1 min-w-0"
                     style={{
                       backgroundColor: isActive
-                        ? 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-elevated))'
-                        : 'var(--bg-elevated)',
-                      borderColor: isActive
-                        ? 'var(--accent-gold)'
+                        ? 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-surface))'
+                        : 'color-mix(in srgb, var(--bg-surface) 78%, transparent)',
+                      borderLeft: isActive
+                        ? '2px solid var(--accent-gold)'
                         : isPlayerMatch
-                          ? 'color-mix(in srgb, var(--accent-sky) 45%, transparent)'
-                          : 'var(--border-subtle)',
+                          ? '2px solid var(--accent-sky)'
+                          : '2px solid transparent',
                     }}
                   >
-                    <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
                       <span style={{ color: isActive ? 'var(--accent-gold)' : 'var(--text-muted)' }}>
                         {m.roundName}
                       </span>
@@ -645,7 +674,7 @@ export const ScheduleMatchTab: React.FC = () => {
                     </div>
                     <div className="flex items-center justify-between gap-1.5 font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
                       <span className="truncate">{homeName}</span>
-                      <span className="shrink-0 font-black">
+                      <span className="shrink-0 font-display text-sm font-bold">
                         {m.played && m.homeScore != null && m.awayScore != null
                           ? `${m.homeScore}:${m.awayScore}`
                           : 'vs'}
@@ -653,7 +682,7 @@ export const ScheduleMatchTab: React.FC = () => {
                       <span className="truncate text-right">{awayName}</span>
                     </div>
                     {(m.extraTime || m.penaltyShootout) && (
-                      <div className="text-[10px] tabular-nums" style={{ color: 'var(--accent-amber)' }}>
+                      <div className="text-[11px] tabular-nums" style={{ color: 'var(--accent-amber)' }}>
                         {m.extraTime ? '含加时' : ''}
                         {m.penaltyShootout
                           ? `${m.extraTime ? ' · ' : ''}点球 ${m.penaltyShootout.homePen}-${m.penaltyShootout.awayPen}`
@@ -674,24 +703,34 @@ export const ScheduleMatchTab: React.FC = () => {
       {live && (
         <section
           aria-label="关键战文字直播"
-          className="rounded-2xl border overflow-hidden shadow-xl"
-          style={{
-            background:
-              'radial-gradient(ellipse 95% 65% at 50% -15%, color-mix(in srgb, var(--accent-emerald) 18%, transparent), transparent 68%), var(--bg-surface)',
-            borderColor: 'color-mix(in srgb, var(--accent-gold) 42%, var(--border-strong))',
-          }}
+          className="relative glass-hero animate-stage-in rounded-2xl overflow-hidden"
+          style={
+            {
+              '--club-glow-primary': liveHomeGlow,
+              '--club-glow-secondary': liveAwayGlow,
+            } as React.CSSProperties
+          }
         >
+          {/* Dual Team-Color Corner Stadium Floodlight Glows */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              backgroundImage: `radial-gradient(ellipse 52% 46% at 4% 6%, color-mix(in srgb, ${liveHomeGlow} 22%, transparent), transparent 68%), radial-gradient(ellipse 52% 46% at 96% 6%, color-mix(in srgb, ${liveAwayGlow} 22%, transparent), transparent 68%)`,
+            }}
+          />
+
           {/* Stadium Floodlight Top Strip */}
           <div
-            className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
+            className="relative px-3.5 sm:px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
             style={{
-              backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 82%, transparent)',
-              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 55%, transparent)',
+              borderColor: 'var(--glass-border)',
             }}
           >
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
               <span
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold tracking-wide"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11.5px] font-bold tracking-wide"
                 style={{
                   backgroundColor: live.finished
                     ? 'color-mix(in srgb, var(--accent-gold) 18%, transparent)'
@@ -711,17 +750,17 @@ export const ScheduleMatchTab: React.FC = () => {
                 {live.finished ? '全场终场' : 'LIVE 关键战直播'}
               </span>
               <span
-                className="text-xs font-semibold"
+                className="text-xs font-bold"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {live.fixture.competitionName}
               </span>
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 {live.fixture.roundName}
               </span>
               {live.fixture.isDerby && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
                   style={{
                     color: 'var(--accent-amber)',
                     backgroundColor: 'color-mix(in srgb, var(--accent-amber) 14%, transparent)',
@@ -734,14 +773,14 @@ export const ScheduleMatchTab: React.FC = () => {
               )}
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {liveOppTactic && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
                   style={{
                     color: liveOppTactic.accent,
                     backgroundColor: `color-mix(in srgb, ${liveOppTactic.accent} 12%, transparent)`,
-                    borderColor: `color-mix(in srgb, ${liveOppTactic.accent} 36%, transparent)`,
+                    borderColor: `color-mix(in srgb, ${liveOppTactic.accent} 34%, transparent)`,
                   }}
                 >
                   <Shield className="w-3 h-3" />
@@ -750,7 +789,7 @@ export const ScheduleMatchTab: React.FC = () => {
               )}
               {liveInstructionLabel && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
                   style={{
                     color: 'var(--accent-emerald)',
                     backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
@@ -762,7 +801,7 @@ export const ScheduleMatchTab: React.FC = () => {
               )}
               {live.dismissedAtMinute != null && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-black border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black border"
                   style={{
                     color: '#fff',
                     backgroundColor: 'var(--accent-crimson)',
@@ -774,7 +813,7 @@ export const ScheduleMatchTab: React.FC = () => {
               )}
               {live.playedWithInjection && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border"
                   style={{
                     color: 'var(--accent-crimson)',
                     backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
@@ -787,7 +826,7 @@ export const ScheduleMatchTab: React.FC = () => {
               )}
               {live.startedAsSub && (
                 <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border"
                   style={{
                     color: 'var(--accent-sky)',
                     backgroundColor: 'color-mix(in srgb, var(--accent-sky) 12%, transparent)',
@@ -799,7 +838,7 @@ export const ScheduleMatchTab: React.FC = () => {
               )}
               {live.fixture.keyMatchReason && (
                 <span
-                  className="text-[11px] font-medium hidden sm:inline"
+                  className="text-[11.5px] font-medium hidden sm:inline"
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   {live.fixture.keyMatchReason}
@@ -808,70 +847,71 @@ export const ScheduleMatchTab: React.FC = () => {
             </div>
           </div>
 
-          {/* Immersive Scoreboard */}
-          <div className="px-4 pt-5 pb-4">
-            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6 max-w-2xl mx-auto">
+          {/* Immersive Broadcast Scoreboard */}
+          <div className="relative px-3.5 sm:px-6 pt-6 pb-5">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:gap-6 max-w-3xl mx-auto">
               {/* Home */}
-              <div className="flex items-center justify-end gap-2.5 sm:gap-3 min-w-0">
+              <div className="flex items-center justify-end gap-2 sm:gap-3.5 min-w-0">
                 <div className="text-right min-w-0">
                   <div
-                    className="text-sm sm:text-lg font-extrabold truncate"
+                    className="text-sm sm:text-xl font-extrabold tracking-tight truncate"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {liveHomeName}
                   </div>
-                  <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                     {live.fixture.isHome ? '主队 · 我方' : '主队'}
                   </div>
                 </div>
-                <span
-                  className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl border shrink-0 flex items-center justify-center text-xs font-black shadow-inner"
-                  style={{
-                    backgroundColor: liveHomeClub?.primaryColor ?? 'var(--accent-emerald)',
-                    color: '#ffffff',
-                    borderColor: 'rgba(255,255,255,0.22)',
-                    textShadow: '0 1px 2px rgba(0,0,0,0.45)',
-                  }}
-                >
-                  {liveHomeName.slice(0, 2)}
-                </span>
+                <ClubCrest
+                  clubId={liveHomeClub?.id ?? live.fixture.homeClubId ?? liveHomeName}
+                  clubName={liveHomeName}
+                  primaryColor={liveHomeClub?.primaryColor}
+                  secondaryColor={liveHomeClub?.secondaryColor}
+                  size={48}
+                  className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-md"
+                />
               </div>
 
-              {/* Center Score + Minute */}
-              <div className="flex flex-col items-center px-2">
+              {/* Center Score + Broadcast Minute Pill */}
+              <div className="flex flex-col items-center px-1.5 sm:px-4">
                 <div
-                  className="text-3xl sm:text-4xl font-black tracking-tight tabular-nums leading-none"
+                  className="font-display text-5xl sm:text-[62px] font-bold tracking-tight tabular-nums leading-none flex items-center"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  {live.homeScore}
+                  <span>{live.homeScore}</span>
                   <span
-                    className="mx-2 text-2xl sm:text-3xl font-bold"
+                    className="mx-1.5 sm:mx-2.5 text-3xl sm:text-4xl font-bold opacity-55"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     :
                   </span>
-                  {live.awayScore}
+                  <span>{live.awayScore}</span>
                 </div>
                 <div
-                  className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums border"
+                  className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums border"
                   style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: 'var(--border-strong)',
-                    color: live.finished ? 'var(--accent-gold)' : 'var(--accent-emerald)',
+                    backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 68%, transparent)',
+                    borderColor: live.finished
+                      ? 'color-mix(in srgb, var(--accent-gold) 45%, transparent)'
+                      : 'color-mix(in srgb, var(--accent-emerald) 45%, transparent)',
+                    color: live.finished ? 'var(--accent-gold)' : 'var(--accent-lime)',
                   }}
                 >
-                  <Clock className="w-3 h-3" />
-                  {live.finished
-                    ? live.extraTimePlayed
-                      ? 'AET 120\''
-                      : 'FT 90\''
-                    : live.extraTimePlayed && live.minute > 90
-                      ? `${live.minute}' 加时赛`
-                      : `${live.minute}'`}
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <span className="font-display tracking-wide">
+                    {live.finished
+                      ? live.extraTimePlayed
+                        ? "AET 120'"
+                        : "FT 90'"
+                      : live.extraTimePlayed && live.minute > 90
+                        ? `${live.minute}' 加时赛`
+                        : `${live.minute}'`}
+                  </span>
                 </div>
                 {live.extraTimePlayed && !live.finished && (
                   <div
-                    className="mt-1 text-[10.5px] font-bold tabular-nums"
+                    className="mt-1 text-[11px] font-bold tabular-nums"
                     style={{ color: 'var(--accent-amber)' }}
                   >
                     90&apos;+ 加时赛
@@ -879,7 +919,7 @@ export const ScheduleMatchTab: React.FC = () => {
                 )}
                 {live.penaltyShootout && (
                   <div
-                    className="mt-1 px-2 py-0.5 rounded-full text-[10.5px] font-black tabular-nums border"
+                    className="mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black tabular-nums border"
                     style={{
                       color: 'var(--accent-gold)',
                       borderColor: 'color-mix(in srgb, var(--accent-gold) 50%, transparent)',
@@ -892,26 +932,23 @@ export const ScheduleMatchTab: React.FC = () => {
               </div>
 
               {/* Away */}
-              <div className="flex items-center justify-start gap-2.5 sm:gap-3 min-w-0">
-                <span
-                  className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl border shrink-0 flex items-center justify-center text-xs font-black shadow-inner"
-                  style={{
-                    backgroundColor: liveAwayClub?.primaryColor ?? 'var(--accent-sky)',
-                    color: '#ffffff',
-                    borderColor: 'rgba(255,255,255,0.22)',
-                    textShadow: '0 1px 2px rgba(0,0,0,0.45)',
-                  }}
-                >
-                  {liveAwayName.slice(0, 2)}
-                </span>
+              <div className="flex items-center justify-start gap-2 sm:gap-3.5 min-w-0">
+                <ClubCrest
+                  clubId={liveAwayClub?.id ?? live.fixture.awayClubId ?? liveAwayName}
+                  clubName={liveAwayName}
+                  primaryColor={liveAwayClub?.primaryColor}
+                  secondaryColor={liveAwayClub?.secondaryColor}
+                  size={48}
+                  className="w-10 h-10 sm:w-12 sm:h-12 drop-shadow-md"
+                />
                 <div className="text-left min-w-0">
                   <div
-                    className="text-sm sm:text-lg font-extrabold truncate"
+                    className="text-sm sm:text-xl font-extrabold tracking-tight truncate"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {liveAwayName}
                   </div>
-                  <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                     {!live.fixture.isHome ? '客队 · 我方' : '客队'}
                   </div>
                 </div>
@@ -919,17 +956,17 @@ export const ScheduleMatchTab: React.FC = () => {
             </div>
 
             {/* 0' - 45' - 90' (120' ET) Minute Progress Track */}
-            <div className="mt-4 max-w-2xl mx-auto">
+            <div className="mt-5 max-w-3xl mx-auto">
               <div
                 className="relative h-2 rounded-full overflow-hidden"
-                style={{ backgroundColor: 'var(--bg-elevated)' }}
+                style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 75%, transparent)' }}
               >
                 <div
                   className="h-full rounded-full transition-all duration-300"
                   style={{
                     width: `${Math.min(100, (live.minute / liveTotalMinutes) * 100)}%`,
                     background:
-                      'linear-gradient(90deg, var(--accent-emerald), var(--accent-gold))',
+                      'linear-gradient(90deg, var(--accent-emerald), var(--accent-lime))',
                   }}
                 />
                 {/* Halftime marker */}
@@ -955,11 +992,11 @@ export const ScheduleMatchTab: React.FC = () => {
                 )}
               </div>
               <div
-                className="mt-1 flex items-center justify-between text-[10px] tabular-nums"
-                style={{ color: 'var(--text-muted)' }}
+                className="mt-1.5 flex items-center justify-between text-[11.5px] font-medium tabular-nums"
+                style={{ color: 'var(--text-secondary)' }}
               >
                 <span>0&apos; 开球</span>
-                <span>45&apos; 中场休息</span>
+                <span>45&apos; 中场</span>
                 {live.extraTimePlayed ? (
                   <>
                     <span>90&apos; 常规</span>
@@ -1055,7 +1092,7 @@ export const ScheduleMatchTab: React.FC = () => {
                           style={{ color: 'var(--text-primary)' }}
                         >
                           <kbd
-                            className="mr-1.5 px-1 py-0.5 rounded text-[9.5px] font-mono border align-middle"
+                            className="mr-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono border align-middle"
                             style={{
                               borderColor: 'var(--border-strong)',
                               backgroundColor: 'var(--bg-elevated)',
@@ -1069,13 +1106,13 @@ export const ScheduleMatchTab: React.FC = () => {
                         <QualitativeBadge odds={opt.oddsLabel} size="sm" />
                       </div>
                       <p
-                        className="text-[11px] leading-relaxed flex-1"
+                        className="text-[11.5px] leading-relaxed flex-1"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         {opt.description}
                       </p>
                       <div
-                        className="text-[10.5px] font-medium flex items-center gap-1 pt-1.5 border-t"
+                        className="text-[11.5px] font-medium flex items-center gap-1 pt-1.5 border-t"
                         style={{
                           color: isInject ? 'var(--accent-crimson)' : 'var(--text-muted)',
                           borderColor: 'var(--border-subtle)',
@@ -1098,34 +1135,32 @@ export const ScheduleMatchTab: React.FC = () => {
           {/* ---- Key Moment 3-4 Option Tactical Decision Card ---- */}
           {live.pendingMoment && (
             <div
-              className="mx-4 mb-4 rounded-xl border p-4 shadow-lg"
+              className="relative glass-hud animate-stage-in mx-3 sm:mx-4 mb-4 rounded-2xl p-4 sm:p-5"
               style={{
-                background:
-                  'linear-gradient(155deg, color-mix(in srgb, var(--accent-gold) 12%, var(--bg-elevated)), var(--bg-elevated))',
-                borderColor: 'color-mix(in srgb, var(--accent-gold) 58%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-gold) 52%, var(--glass-border))',
               }}
             >
-              <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap mb-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <span
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-black tabular-nums"
+                    className="font-display inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-sm font-bold tabular-nums shrink-0"
                     style={{
                       backgroundColor: 'var(--accent-gold)',
-                      color: '#09110c',
+                      color: '#161102',
                     }}
                   >
-                    <Zap className="w-3 h-3" />
+                    <Zap className="w-3.5 h-3.5" />
                     {live.pendingMoment.minute}&apos;
                   </span>
                   <h3
-                    className="text-sm sm:text-base font-extrabold"
+                    className="text-sm sm:text-base font-extrabold break-words"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {live.pendingMoment.title}
                   </h3>
                 </div>
                 <span
-                  className="text-[10.5px] font-semibold uppercase tracking-wider"
+                  className="text-[11.5px] font-bold tracking-wider uppercase"
                   style={{ color: 'var(--accent-gold)' }}
                 >
                   赛中战术拍板
@@ -1133,46 +1168,41 @@ export const ScheduleMatchTab: React.FC = () => {
               </div>
 
               <p
-                className="text-xs sm:text-[13px] leading-relaxed mb-3.5"
-                style={{ color: 'var(--text-secondary)' }}
+                className="text-xs sm:text-[13.5px] leading-relaxed mb-3.5"
+                style={{ color: 'var(--text-primary)' }}
               >
                 {live.pendingMoment.situation}
               </p>
 
               {live.pendingMoment.contextClues && live.pendingMoment.contextClues.length > 0 && (
-                <div
-                  className="mb-3.5 rounded-xl border px-3 py-2.5 space-y-1.5 min-w-0"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
-                    borderColor: 'var(--border-subtle)',
-                  }}
-                >
+                <div className="mb-4 space-y-2 min-w-0">
                   <div
-                    className="text-[10.5px] font-bold tracking-wider uppercase"
+                    className="text-[11.5px] font-bold tracking-wider uppercase"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     赛场战术线索
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {live.pendingMoment.contextClues.map((clue) => {
-                      const clueColor = TACTICAL_CLUE_TONE_COLOR[clue.tone] ?? 'var(--accent-sky)';
+                      const clueColor =
+                        safeGet(TACTICAL_CLUE_TONE_COLOR, clue.tone) ?? 'var(--accent-sky)';
                       return (
                         <div
                           key={clue.id}
-                          className="flex items-start gap-2 text-[11.5px] leading-snug min-w-0"
+                          className="inline-flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-snug max-w-full min-w-0"
+                          style={{
+                            backgroundColor: `color-mix(in srgb, ${clueColor} 11%, var(--bg-surface))`,
+                            borderLeft: `2px solid ${clueColor}`,
+                          }}
                         >
                           <span
-                            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
-                            style={{
-                              color: clueColor,
-                              backgroundColor: `color-mix(in srgb, ${clueColor} 14%, transparent)`,
-                              border: `1px solid color-mix(in srgb, ${clueColor} 35%, transparent)`,
-                            }}
+                            className="shrink-0 font-bold whitespace-nowrap"
+                            style={{ color: clueColor }}
                           >
                             {clue.tag}
                           </span>
                           <span
-                            className="min-w-0 flex-1 break-words"
+                            className="min-w-0 break-words"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             {clue.text}
@@ -1201,21 +1231,21 @@ export const ScheduleMatchTab: React.FC = () => {
                       key={choice.id}
                       type="button"
                       onClick={() => makeLiveMatchChoice(choice.id)}
-                      className="group text-left rounded-xl border p-3.5 transition-all cursor-pointer flex flex-col gap-2 hover:scale-[1.01]"
+                      className="group text-left rounded-xl border p-3.5 transition-all cursor-pointer flex flex-col gap-2 hover:-translate-y-0.5 active:translate-y-0"
                       style={{
                         backgroundColor: hasSignature
-                          ? `color-mix(in srgb, ${sigColor} 10%, var(--bg-surface))`
-                          : 'var(--bg-surface)',
+                          ? `color-mix(in srgb, ${sigColor} 11%, var(--bg-surface))`
+                          : 'color-mix(in srgb, var(--bg-surface) 90%, transparent)',
                         borderColor: hasSignature ? sigColor : 'var(--border-strong)',
                         boxShadow: hasSignature
-                          ? `0 0 0 1px color-mix(in srgb, ${sigColor} 35%, transparent), 0 6px 18px color-mix(in srgb, ${sigColor} 14%, transparent)`
+                          ? `0 0 0 1px color-mix(in srgb, ${sigColor} 35%, transparent), 0 8px 20px color-mix(in srgb, ${sigColor} 16%, transparent)`
                           : undefined,
                       }}
                     >
                       {hasSignature && (
                         <div className="flex items-center gap-1.5">
                           <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black tracking-wide"
                             style={{
                               backgroundColor: sigColor,
                               color: '#1b1404',
@@ -1229,11 +1259,11 @@ export const ScheduleMatchTab: React.FC = () => {
                       )}
                       <div className="flex items-start justify-between gap-2">
                         <span
-                          className="text-xs sm:text-[13px] font-bold group-hover:underline"
+                          className="text-[13px] font-bold group-hover:underline"
                           style={{ color: hasSignature ? sigColor : 'var(--text-primary)' }}
                         >
                           <kbd
-                            className="mr-1.5 px-1 py-0.5 rounded text-[9.5px] font-mono border align-middle"
+                            className="mr-1.5 px-1.5 py-0.5 rounded text-[11px] font-mono border align-middle"
                             style={{
                               borderColor: 'var(--border-strong)',
                               backgroundColor: 'var(--bg-elevated)',
@@ -1248,24 +1278,24 @@ export const ScheduleMatchTab: React.FC = () => {
                       </div>
 
                       <p
-                        className="text-[11.5px] leading-relaxed flex-1"
+                        className="text-xs leading-relaxed flex-1"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         {choice.description}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
                         <span
-                          className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
+                          className="px-2 py-0.5 rounded text-[11.5px] font-semibold"
                           style={{
                             color: 'var(--accent-sky)',
-                            backgroundColor: 'color-mix(in srgb, var(--accent-sky) 12%, transparent)',
+                            backgroundColor: 'color-mix(in srgb, var(--accent-sky) 13%, transparent)',
                           }}
                         >
                           {choice.styleTag}
                         </span>
                         <span
-                          className="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                          className="px-2 py-0.5 rounded text-[11.5px] font-medium"
                           style={{
                             color: 'var(--text-secondary)',
                             backgroundColor: 'var(--bg-elevated)',
@@ -1277,10 +1307,10 @@ export const ScheduleMatchTab: React.FC = () => {
 
                       {choice.riskWarning && (
                         <div
-                          className="text-[10.5px] flex items-center gap-1 font-medium"
+                          className="text-[11.5px] flex items-center gap-1 font-medium"
                           style={{ color: 'var(--accent-amber)' }}
                         >
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                           {choice.riskWarning}
                         </div>
                       )}
@@ -1294,11 +1324,9 @@ export const ScheduleMatchTab: React.FC = () => {
           {/* ---- Full-Time Stats Summary Panel ---- */}
           {live.finished && (
             <div
-              className="mx-4 mb-4 rounded-xl border p-4 flex flex-col gap-3.5"
+              className="relative glass-hud animate-stage-in mx-3 sm:mx-4 mb-4 rounded-2xl p-4 sm:p-5 flex flex-col gap-4"
               style={{
-                background:
-                  'linear-gradient(155deg, color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated)), var(--bg-elevated))',
-                borderColor: 'color-mix(in srgb, var(--accent-emerald) 45%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-emerald) 40%, var(--glass-border))',
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1309,12 +1337,12 @@ export const ScheduleMatchTab: React.FC = () => {
                   />
                   <div>
                     <h3
-                      className="text-sm font-extrabold"
+                      className="text-sm sm:text-base font-extrabold"
                       style={{ color: 'var(--text-primary)' }}
                     >
                       终场哨响 · 个人技术统计
                     </h3>
-                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                       {live.playerStats.minutes}&apos; 出场
                       {live.playerStats.started ? '（首发）' : '（替补登场）'}
                       {live.playerStats.playedWithInjection ? ' · 封闭出战' : ''}
@@ -1323,12 +1351,12 @@ export const ScheduleMatchTab: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="text-right">
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-right pr-2 border-r" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                       赛后评分
                     </div>
                     <div
-                      className="text-2xl font-black tabular-nums leading-none"
+                      className="font-display text-3xl font-bold tabular-nums leading-none"
                       style={{ color: getRatingColor(live.playerStats.rating) }}
                     >
                       {live.playerStats.rating.toFixed(1)}
@@ -1341,12 +1369,7 @@ export const ScheduleMatchTab: React.FC = () => {
                         setIsAutoPlaying(false);
                         finishLiveMatch();
                       }}
-                      className="px-3.5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition-colors"
-                      style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
+                      className="cta-stadium px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       结束并返回日程
                     </button>
@@ -1357,10 +1380,11 @@ export const ScheduleMatchTab: React.FC = () => {
                         finishLiveMatch();
                         smartAdvanceWeeks();
                       }}
-                      className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-opacity hover:opacity-90"
+                      className="px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer border transition-colors hover:opacity-90"
                       style={{
-                        backgroundColor: 'var(--accent-emerald)',
-                        color: '#09110c',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, var(--bg-surface))',
+                        borderColor: 'color-mix(in srgb, var(--accent-emerald) 45%, transparent)',
+                        color: 'var(--accent-emerald)',
                       }}
                     >
                       结束并继续智能推进
@@ -1370,7 +1394,10 @@ export const ScheduleMatchTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              <div
+                className="grid grid-cols-3 sm:grid-cols-6 gap-x-2 gap-y-3 rounded-xl px-3 py-3"
+                style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 45%, transparent)' }}
+              >
                 {[
                   { label: '出场分钟', value: `${live.playerStats.minutes}'` },
                   { label: '进球', value: String(live.playerStats.goals), accent: live.playerStats.goals > 0 ? 'var(--accent-emerald)' : undefined },
@@ -1385,19 +1412,12 @@ export const ScheduleMatchTab: React.FC = () => {
                   { label: '体能消耗', value: `-${Math.round(live.playerStats.fatigueCost)}`, accent: 'var(--accent-amber)' },
                   { label: '出战方式', value: live.playerStats.playedWithInjection ? '打封闭' : '常规' },
                 ].map((stat) => (
-                  <div
-                    key={stat.label}
-                    className="rounded-lg border px-2.5 py-2 text-center"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  <div key={stat.label} className="text-center min-w-0">
+                    <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                       {stat.label}
                     </div>
                     <div
-                      className="mt-0.5 text-sm font-extrabold tabular-nums"
+                      className="mt-0.5 font-display text-lg font-bold tabular-nums leading-tight"
                       style={{ color: stat.accent ?? 'var(--text-primary)' }}
                     >
                       {stat.value}
@@ -1408,23 +1428,23 @@ export const ScheduleMatchTab: React.FC = () => {
 
               {liveTacticalDebrief && (
                 <div
-                  className="rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 text-xs min-w-0"
+                  className="rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-3 min-w-0"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--accent-sky) 10%, var(--bg-surface))',
-                    borderColor: 'color-mix(in srgb, var(--accent-sky) 40%, transparent)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-sky) 13%, var(--bg-surface))',
+                    borderLeft: '3px solid var(--accent-sky)',
                   }}
                 >
                   <span
-                    className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-black whitespace-nowrap"
+                    className="shrink-0 self-start rounded px-2 py-0.5 text-[11.5px] font-black whitespace-nowrap"
                     style={{
-                      backgroundColor: 'color-mix(in srgb, var(--accent-sky) 18%, transparent)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-sky) 22%, transparent)',
                       color: 'var(--accent-sky)',
                     }}
                   >
                     赛后战术复盘
                   </span>
                   <p
-                    className="min-w-0 flex-1 leading-relaxed break-words"
+                    className="min-w-0 flex-1 text-xs sm:text-[13px] font-medium leading-relaxed break-words"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {liveTacticalDebrief}
@@ -1434,18 +1454,18 @@ export const ScheduleMatchTab: React.FC = () => {
 
               {live.postMatchMedicalNote && (
                 <div
-                  className="rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+                  className="rounded-xl px-4 py-3 flex items-start gap-2.5 text-xs sm:text-[13px]"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-surface))',
-                    borderColor: 'color-mix(in srgb, var(--accent-crimson) 40%, transparent)',
+                    backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, var(--bg-surface))',
+                    borderLeft: '3px solid var(--accent-crimson)',
                   }}
                 >
                   <Stethoscope className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-crimson)' }} />
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-[11px]" style={{ color: 'var(--accent-crimson)' }}>
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-bold text-[11.5px]" style={{ color: 'var(--accent-crimson)' }}>
                       赛后队医复查结论
                     </div>
-                    <p className="leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                    <p className="leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
                       {live.postMatchMedicalNote}
                     </p>
                   </div>
@@ -1454,21 +1474,21 @@ export const ScheduleMatchTab: React.FC = () => {
 
               {live.decisionOutcomes.length > 0 && (
                 <div
-                  className="rounded-lg border px-3 py-2 text-[11.5px]"
+                  className="rounded-xl px-4 py-2.5 text-xs"
                   style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 45%, transparent)',
+                    borderLeft: '3px solid var(--accent-gold)',
                   }}
                 >
                   <div
-                    className="font-bold mb-1 text-[10.5px] uppercase tracking-wider"
+                    className="font-bold mb-1.5 text-[11.5px] tracking-wider uppercase"
                     style={{ color: 'var(--accent-gold)' }}
                   >
                     关键时刻复盘
                   </div>
                   <ul className="space-y-1">
                     {live.decisionOutcomes.map((line, i) => (
-                      <li key={i} style={{ color: 'var(--text-secondary)' }}>
+                      <li key={i} className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                         • {line}
                       </li>
                     ))}
@@ -1480,8 +1500,8 @@ export const ScheduleMatchTab: React.FC = () => {
 
           {/* ---- Live Commentary Controls & Stream ---- */}
           <div
-            className="border-t px-4 py-3 flex flex-col gap-3"
-            style={{ borderColor: 'var(--border-subtle)' }}
+            className="relative border-t px-3.5 sm:px-5 py-3.5 flex flex-col gap-3"
+            style={{ borderColor: 'var(--glass-border)' }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
@@ -1489,16 +1509,24 @@ export const ScheduleMatchTab: React.FC = () => {
                   type="button"
                   disabled={!canStepLive}
                   onClick={() => setIsAutoPlaying((p) => !p)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                  style={{
-                    backgroundColor: isAutoPlaying
-                      ? 'color-mix(in srgb, var(--accent-amber) 18%, transparent)'
-                      : 'var(--accent-emerald)',
-                    borderColor: isAutoPlaying
-                      ? 'var(--accent-amber)'
-                      : 'var(--accent-emerald)',
-                    color: isAutoPlaying ? 'var(--accent-amber)' : '#09110c',
-                  }}
+                  className={`${
+                    isAutoPlaying || live.finished ? 'border' : 'cta-stadium'
+                  } px-3.5 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors`}
+                  style={
+                    isAutoPlaying
+                      ? {
+                          backgroundColor: 'color-mix(in srgb, var(--accent-amber) 18%, transparent)',
+                          borderColor: 'var(--accent-amber)',
+                          color: 'var(--accent-amber)',
+                        }
+                      : live.finished
+                        ? {
+                            backgroundColor: 'var(--bg-elevated)',
+                            borderColor: 'var(--border-strong)',
+                            color: 'var(--text-secondary)',
+                          }
+                        : undefined
+                  }
                 >
                   {isAutoPlaying ? (
                     <>
@@ -1525,7 +1553,7 @@ export const ScheduleMatchTab: React.FC = () => {
                       key={spd}
                       type="button"
                       onClick={() => setPlaySpeed(spd)}
-                      className="px-2.5 py-1.5 text-[11px] font-bold tabular-nums cursor-pointer transition-colors"
+                      className="px-2.5 py-1.5 text-[11.5px] font-bold tabular-nums cursor-pointer transition-colors"
                       style={{
                         backgroundColor:
                           playSpeed === spd ? 'var(--bg-hover)' : 'transparent',
@@ -1562,11 +1590,11 @@ export const ScheduleMatchTab: React.FC = () => {
                     setIsAutoPlaying(false);
                     skipLiveMatch();
                   }}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors hover:opacity-90"
                   style={{
-                    backgroundColor: 'transparent',
+                    backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 85%, transparent)',
                     borderColor: 'var(--border-strong)',
-                    color: 'var(--text-secondary)',
+                    color: 'var(--text-primary)',
                   }}
                 >
                   <FastForward className="w-3.5 h-3.5" />
@@ -1577,7 +1605,7 @@ export const ScheduleMatchTab: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setKeyOnlyEvents((prev) => !prev)}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-colors"
+                className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition-colors"
                 style={{
                   backgroundColor: keyOnlyEvents
                     ? 'color-mix(in srgb, var(--accent-gold) 15%, transparent)'
@@ -1597,9 +1625,9 @@ export const ScheduleMatchTab: React.FC = () => {
 
             <div
               ref={commentaryScrollRef}
-              className="max-h-72 overflow-y-auto rounded-xl border p-2.5 space-y-1.5"
+              className="max-h-72 overflow-y-auto rounded-xl border divide-y"
               style={{
-                backgroundColor: 'var(--bg-canvas)',
+                backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-subtle)',
               }}
             >
@@ -1618,24 +1646,23 @@ export const ScheduleMatchTab: React.FC = () => {
                   return (
                     <div
                       key={`${ev.minute}-${idx}`}
-                      className="rounded-lg px-2.5 py-2 flex items-start gap-2.5 text-xs border"
+                      className="px-3 py-2 flex items-start gap-2.5 text-xs"
                       style={{
+                        borderColor: 'var(--border-subtle)',
                         backgroundColor: ev.isKey
-                          ? `color-mix(in srgb, ${accent} 10%, var(--bg-surface))`
-                          : 'var(--bg-surface)',
-                        borderColor: ev.isKey
-                          ? `color-mix(in srgb, ${accent} 32%, transparent)`
-                          : 'var(--border-subtle)',
+                          ? `color-mix(in srgb, ${accent} 8%, transparent)`
+                          : 'transparent',
+                        borderLeft: ev.isKey ? `2px solid ${accent}` : '2px solid transparent',
                       }}
                     >
                       <span
-                        className="w-9 shrink-0 font-black tabular-nums text-right"
+                        className="font-display w-9 shrink-0 text-sm font-bold tabular-nums text-right leading-5"
                         style={{ color: ev.isKey ? accent : 'var(--text-muted)' }}
                       >
                         {ev.minute}&apos;
                       </span>
                       <span
-                        className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                        className="shrink-0 px-1.5 py-0.5 rounded text-[11px] font-bold"
                         style={{
                           color: accent,
                           backgroundColor: `color-mix(in srgb, ${accent} 14%, transparent)`,
@@ -1644,7 +1671,7 @@ export const ScheduleMatchTab: React.FC = () => {
                         {getEventLabel(ev)}
                       </span>
                       <span
-                        className="flex-1 leading-relaxed"
+                        className="flex-1 leading-relaxed min-w-0 break-words"
                         style={{
                           color: ev.isKey
                             ? 'var(--text-primary)'
@@ -1655,7 +1682,7 @@ export const ScheduleMatchTab: React.FC = () => {
                         {ev.text}
                       </span>
                       <span
-                        className="shrink-0 text-[10.5px] font-bold tabular-nums hidden sm:inline"
+                        className="shrink-0 font-display text-xs font-bold tabular-nums hidden sm:inline"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         {ev.scoreSnapshot}
@@ -1675,18 +1702,20 @@ export const ScheduleMatchTab: React.FC = () => {
       {pendingLoanBuyout && (
         <section
           aria-label="租借买断 S 级抉择"
-          className="rounded-2xl border-2 p-4 sm:p-5 space-y-4 shadow-xl"
-          style={{
-            background:
-              'linear-gradient(135deg, color-mix(in srgb, var(--accent-gold) 14%, var(--bg-surface)) 0%, var(--bg-surface) 70%)',
-            borderColor: 'var(--accent-gold)',
-          }}
+          className="glass-hud animate-stage-in rounded-2xl p-4 sm:p-5 space-y-4"
+          style={
+            {
+              '--club-glow-primary': '#f4c868',
+              '--club-glow-secondary': '#2dd48f',
+              borderColor: 'color-mix(in srgb, var(--accent-gold) 65%, var(--glass-border))',
+            } as React.CSSProperties
+          }
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className="px-2 py-0.5 rounded-full text-[10.5px] font-black"
+                  className="px-2.5 py-0.5 rounded-full text-[11px] font-black"
                   style={{ backgroundColor: 'var(--accent-gold)', color: '#1b1404' }}
                 >
                   S 级抉择 · {pendingLoanBuyout.isMandatory ? '强制买断条款触发' : '租借买断选项激活'}
@@ -1695,47 +1724,50 @@ export const ScheduleMatchTab: React.FC = () => {
                   {formatSeasonLabel(pendingLoanBuyout.season)} 赛季
                 </span>
               </div>
-              <h3 className="text-base sm:text-lg font-black" style={{ color: 'var(--text-primary)' }}>
+              <h3 className="text-base sm:text-lg font-black break-words" style={{ color: 'var(--text-primary)' }}>
                 {pendingLoanBuyout.borrowerClubName} 正式启动买断协议
               </h3>
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
                 {pendingLoanBuyout.reasonText}
               </p>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>买断费用</div>
-              <div className="text-xl font-black tabular-nums" style={{ color: 'var(--accent-gold)' }}>
+              <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>买断费用</div>
+              <div className="font-display text-2xl font-bold tabular-nums" style={{ color: 'var(--accent-gold)' }}>
                 {formatMoney(pendingLoanBuyout.buyoutFee)}
               </div>
-              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                 原母队：{pendingLoanBuyout.parentClubName}
               </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs tabular-nums">
-            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>正式税后周薪</div>
+          <div
+            className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl px-3.5 py-3 text-xs tabular-nums"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 45%, transparent)' }}
+          >
+            <div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>正式税后周薪</div>
               <div className="font-black mt-0.5" style={{ color: 'var(--accent-emerald)' }}>
                 {formatWage(pendingLoanBuyout.proposedTerms.weeklyWageNet)}
               </div>
             </div>
-            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>税前周薪</div>
+            <div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪</div>
               <div className="font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>
                 {formatWage(pendingLoanBuyout.proposedTerms.weeklyWageGross)}
               </div>
             </div>
-            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>合同年限</div>
+            <div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>合同年限</div>
               <div className="font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>
                 {pendingLoanBuyout.proposedTerms.years} 年（至 {pendingLoanBuyout.proposedTerms.endSeason}）
               </div>
             </div>
-            <div className="rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>承诺地位</div>
+            <div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>承诺地位</div>
               <div className="font-bold mt-0.5" style={{ color: 'var(--accent-gold)' }}>
-                {SQUAD_STATUS_META[pendingLoanBuyout.proposedTerms.squadStatus].label}
+                {safeGet(SQUAD_STATUS_META, pendingLoanBuyout.proposedTerms.squadStatus)?.label ?? pendingLoanBuyout.proposedTerms.squadStatus}
               </div>
             </div>
           </div>
@@ -1850,23 +1882,23 @@ export const ScheduleMatchTab: React.FC = () => {
                 当前职业处境
               </h3>
             </div>
-            <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
               动态提炼核心目标（{topSituationGoals.length}/3）
             </span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <div className={`grid ${situationGridClass} gap-2.5`}>
             {topSituationGoals.map((goal) => (
               <div
                 key={goal.id}
-                className="rounded-xl border px-3 py-2.5 flex flex-col justify-between gap-2"
+                className="rounded-xl px-3.5 py-2.5 flex flex-col justify-between gap-2 min-w-0"
                 style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: `color-mix(in srgb, ${goal.accent} 32%, var(--border-subtle))`,
+                  backgroundColor: `color-mix(in srgb, ${goal.accent} 7%, var(--bg-elevated))`,
+                  borderLeft: `3px solid ${goal.accent}`,
                 }}
               >
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <span
-                    className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold"
+                    className="inline-block px-2 py-0.5 rounded text-[11px] font-bold"
                     style={{
                       color: goal.accent,
                       backgroundColor: `color-mix(in srgb, ${goal.accent} 14%, transparent)`,
@@ -1874,7 +1906,7 @@ export const ScheduleMatchTab: React.FC = () => {
                   >
                     {goal.tag}
                   </span>
-                  <p className="text-xs leading-snug" style={{ color: 'var(--text-primary)' }}>
+                  <p className="text-xs sm:text-[13px] leading-snug break-words" style={{ color: 'var(--text-primary)' }}>
                     {goal.text}
                   </p>
                 </div>
@@ -1882,11 +1914,11 @@ export const ScheduleMatchTab: React.FC = () => {
                   <button
                     type="button"
                     onClick={goal.onAction}
-                    className="self-start text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
+                    className="self-start text-xs font-bold inline-flex items-center gap-0.5 cursor-pointer hover:underline"
                     style={{ color: goal.accent }}
                   >
                     {goal.actionLabel}
-                    <ArrowRight className="w-3 h-3" />
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
@@ -1896,24 +1928,29 @@ export const ScheduleMatchTab: React.FC = () => {
       )}
 
       {/* ====================================================================
-          3. SMART TIME ADVANCEMENT CONTROL BAR (Zero-filler core)
+          3. COMMAND CENTER & NEXT MATCH SPOTLIGHT (Zero-filler core)
       ==================================================================== */}
       <section
-        className="rounded-2xl border p-4 flex flex-col gap-3"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-        }}
+        className="glass-hud animate-stage-in rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5"
+        style={
+          {
+            '--club-glow-primary': safeHexColor(playerClub?.primaryColor, '#2dd48f'),
+            '--club-glow-secondary': safeHexColor(
+              nextOppClub?.primaryColor ?? playerClub?.secondaryColor,
+              '#5593ff',
+            ),
+          } as React.CSSProperties
+        }
       >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
           {/* Date & Club Info */}
           <div className="flex items-center gap-3 min-w-0">
             <div
-              className="w-10 h-10 rounded-xl border flex items-center justify-center shrink-0"
+              className="w-11 h-11 rounded-xl border flex items-center justify-center shrink-0"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
-                borderColor: 'color-mix(in srgb, var(--accent-emerald) 32%, transparent)',
-                color: 'var(--accent-emerald)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-lime) 14%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-lime) 32%, transparent)',
+                color: 'var(--accent-lime)',
               }}
             >
               <Calendar className="w-5 h-5" />
@@ -1921,20 +1958,20 @@ export const ScheduleMatchTab: React.FC = () => {
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2
-                  className="text-sm sm:text-base font-extrabold"
+                  className="font-display text-lg sm:text-xl font-bold tracking-tight leading-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {formatSeasonLabel(game.season)} 赛季 · 第 {game.week} 周
                 </h2>
                 <span
-                  className="text-xs font-medium"
+                  className="text-xs font-semibold"
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   {weekToCalendarLabel(game.season, game.week)}
                 </span>
                 {(inSummer || inWinter) && (
                   <span
-                    className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                    className="px-2 py-0.5 rounded-full text-[11px] font-bold border"
                     style={{
                       color: 'var(--accent-sky)',
                       backgroundColor: 'color-mix(in srgb, var(--accent-sky) 13%, transparent)',
@@ -1945,7 +1982,7 @@ export const ScheduleMatchTab: React.FC = () => {
                   </span>
                 )}
               </div>
-              <p className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-xs truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                 {isFreeAgent
                   ? '自由球员 · 待签约求职期'
                   : playerClub?.name ?? '当前俱乐部'}{' '}
@@ -1960,11 +1997,7 @@ export const ScheduleMatchTab: React.FC = () => {
               type="button"
               disabled={isBlockedForAdvance}
               onClick={() => smartAdvanceWeeks()}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-all hover:opacity-92 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm"
-              style={{
-                backgroundColor: 'var(--accent-emerald)',
-                color: '#09110c',
-              }}
+              className="cta-stadium w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <FastForward className="w-4 h-4 shrink-0" />
               智能推进至下一决策点
@@ -1977,7 +2010,7 @@ export const ScheduleMatchTab: React.FC = () => {
                 onClick={() => advanceWeek()}
                 className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1 whitespace-nowrap border cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                 style={{
-                  backgroundColor: 'var(--bg-elevated)',
+                  backgroundColor: 'color-mix(in srgb, var(--bg-surface) 82%, transparent)',
                   borderColor: 'var(--border-strong)',
                   color: 'var(--text-primary)',
                 }}
@@ -1992,7 +2025,9 @@ export const ScheduleMatchTab: React.FC = () => {
                 aria-expanded={autoStopOpen}
                 className="w-full sm:w-auto px-3 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap border cursor-pointer transition-colors"
                 style={{
-                  backgroundColor: autoStopOpen ? 'var(--bg-hover)' : 'var(--bg-elevated)',
+                  backgroundColor: autoStopOpen
+                    ? 'var(--bg-hover)'
+                    : 'color-mix(in srgb, var(--bg-surface) 68%, transparent)',
                   borderColor: autoStopOpen ? 'var(--border-strong)' : 'var(--border-subtle)',
                   color: 'var(--text-secondary)',
                 }}
@@ -2009,26 +2044,132 @@ export const ScheduleMatchTab: React.FC = () => {
           </div>
         </div>
 
+        {/* Integrated Next Opponent Spotlight Strip */}
+        {!live && nextFixture && (
+          <div
+            className="rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 min-w-0"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 52%, transparent)',
+              borderLeft:
+                nextFixture.isKeyMatch || nextFixture.isDerby
+                  ? '3px solid var(--accent-gold)'
+                  : '3px solid var(--accent-emerald)',
+            }}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="font-display shrink-0 px-2 py-0.5 rounded text-xs font-bold tabular-nums"
+                style={{
+                  color: nextFixture.isKeyMatch || nextFixture.isDerby ? 'var(--accent-gold)' : 'var(--accent-emerald)',
+                  backgroundColor:
+                    nextFixture.isKeyMatch || nextFixture.isDerby
+                      ? 'color-mix(in srgb, var(--accent-gold) 15%, transparent)'
+                      : 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                }}
+              >
+                下一战 · W{nextFixture.week}
+              </span>
+              <ClubCrest
+                clubId={nextOppClub?.id ?? nextOppClubId ?? nextFixture.opponentName}
+                clubName={nextFixture.opponentName}
+                primaryColor={nextOppClub?.primaryColor}
+                secondaryColor={nextOppClub?.secondaryColor}
+                size={30}
+                className="w-[30px] h-[30px]"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span
+                    className="text-[11px] font-bold px-1.5 py-0.5 rounded"
+                    style={{
+                      color: nextFixture.isHome ? 'var(--accent-emerald)' : 'var(--accent-sky)',
+                      backgroundColor: nextFixture.isHome
+                        ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                        : 'color-mix(in srgb, var(--accent-sky) 14%, transparent)',
+                    }}
+                  >
+                    {nextFixture.isHome ? '主场' : '客场'}
+                  </span>
+                  <span className="text-sm font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                    vs {nextFixture.opponentName}
+                  </span>
+                  {nextFixture.isDerby && (
+                    <span
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-bold"
+                      style={{
+                        color: 'var(--accent-crimson)',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
+                      }}
+                    >
+                      <Flame className="w-3 h-3" />
+                      德比
+                    </span>
+                  )}
+                  {nextFixture.isKeyMatch && (
+                    <span
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-bold"
+                      style={{
+                        color: 'var(--accent-gold)',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-gold) 15%, transparent)',
+                      }}
+                    >
+                      <Zap className="w-3 h-3" />
+                      关键战
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  {nextFixture.competitionName} · {nextFixture.roundName}
+                  {nextFixture.keyMatchReason ? ` · ${nextFixture.keyMatchReason}` : ''}
+                </div>
+              </div>
+            </div>
+            <div
+              className="hidden sm:flex items-center gap-1 shrink-0 text-[11.5px] font-medium"
+              style={{ color: 'var(--text-muted)' }}
+              title={`比赛重要度 ${nextFixture.importance}/5`}
+            >
+              <span>焦点度</span>
+              <div className="flex items-center gap-0.5">
+                {[1, 2, 3, 4, 5].map((lvl) => (
+                  <span
+                    key={lvl}
+                    className="w-1.5 h-3 rounded-xs"
+                    style={{
+                      backgroundColor:
+                        lvl <= nextFixture.importance
+                          ? nextFixture.isKeyMatch || nextFixture.isDerby
+                            ? 'var(--accent-gold)'
+                            : 'var(--accent-emerald)'
+                          : 'var(--border-subtle)',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Non-renewal Active Negotiation Advance Warning */}
         {hasNonRenewalNegotiation && game.activeNegotiation && (
           <div
-            className="rounded-xl border px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+            className="rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
             style={{
-              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 10%, var(--bg-elevated))',
-              borderColor: 'color-mix(in srgb, var(--accent-amber) 40%, transparent)',
+              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 12%, var(--bg-surface))',
+              borderLeft: '3px solid var(--accent-amber)',
               color: 'var(--accent-amber)',
             }}
           >
-            <span className="inline-flex items-center gap-1.5 font-semibold">
+            <span className="inline-flex items-center gap-1.5 font-semibold min-w-0">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>
+              <span className="break-words">
                 存在进行中谈判（{game.activeNegotiation.clubName}），推进跨周可能导致源报价过期或转会窗关闭
               </span>
             </span>
             <button
               type="button"
               onClick={() => setActiveTab('contract')}
-              className="px-2.5 py-0.5 rounded-md text-[11px] font-bold cursor-pointer shrink-0"
+              className="px-2.5 py-1 rounded-md text-[11.5px] font-bold cursor-pointer shrink-0"
               style={{
                 backgroundColor: 'color-mix(in srgb, var(--accent-amber) 20%, transparent)',
                 color: 'var(--accent-amber)',
@@ -2042,15 +2183,15 @@ export const ScheduleMatchTab: React.FC = () => {
         {/* 3 Pacing Preset Pills */}
         <div
           className="pt-2.5 border-t flex flex-wrap items-center justify-between gap-2"
-          style={{ borderColor: 'var(--border-subtle)' }}
+          style={{ borderColor: 'var(--glass-border)' }}
         >
-          <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+          <span className="text-[11.5px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
             推进节奏预设：
           </span>
           <div
             className="inline-flex rounded-xl border p-0.5 gap-0.5"
             style={{
-              backgroundColor: 'var(--bg-elevated)',
+              backgroundColor: 'color-mix(in srgb, var(--bg-surface) 75%, transparent)',
               borderColor: 'var(--border-subtle)',
             }}
           >
@@ -2079,18 +2220,18 @@ export const ScheduleMatchTab: React.FC = () => {
         {autoStopOpen && (
           <div
             className="pt-3 border-t space-y-3"
-            style={{ borderColor: 'var(--border-subtle)' }}
+            style={{ borderColor: 'var(--glass-border)' }}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5" style={{ backgroundColor: 'color-mix(in srgb, var(--bg-surface) 78%, transparent)' }}>
               <div>
                 <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
                   自动跳过风格
                 </div>
-                <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
                   一键跳过或快进比赛时采用的赛场抉择倾向
                 </div>
               </div>
-              <div className="inline-flex rounded-lg border p-0.5 gap-0.5" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+              <div className="inline-flex rounded-lg border p-0.5 gap-0.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
                 {AUTO_PLAY_STYLES.map((st) => {
                   const active = activePlayStyle === st.id;
                   return (
@@ -2098,7 +2239,7 @@ export const ScheduleMatchTab: React.FC = () => {
                       key={st.id}
                       type="button"
                       onClick={() => setAutoPlayStyle(st.id)}
-                      className="px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors"
+                      className="px-2.5 py-1 rounded-md text-[11.5px] font-bold cursor-pointer transition-colors"
                       style={{
                         backgroundColor: active ? 'var(--accent-sky)' : 'transparent',
                         color: active ? '#04131c' : 'var(--text-secondary)',
@@ -2123,8 +2264,8 @@ export const ScheduleMatchTab: React.FC = () => {
                   className="text-left rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
                   style={{
                     backgroundColor: enabled
-                      ? 'color-mix(in srgb, var(--accent-emerald) 9%, var(--bg-elevated))'
-                      : 'var(--bg-elevated)',
+                      ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-surface))'
+                      : 'color-mix(in srgb, var(--bg-surface) 78%, transparent)',
                     borderColor: enabled
                       ? 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)'
                       : 'var(--border-subtle)',
@@ -2140,7 +2281,7 @@ export const ScheduleMatchTab: React.FC = () => {
                       {item.label}
                     </div>
                     <div
-                      className="text-[10.5px] truncate"
+                      className="text-[11.5px] truncate"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       {item.desc}
@@ -2172,42 +2313,39 @@ export const ScheduleMatchTab: React.FC = () => {
         {/* Last Advance Notice */}
         {lastAdvanceNotice && (
           <div
-            className="rounded-xl border px-3.5 py-2.5 flex items-start justify-between gap-3"
+            className="rounded-xl px-3.5 py-2.5 flex items-start justify-between gap-3"
             style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: lastAdvanceNotice.stopReason
-                ? `color-mix(in srgb, ${STOP_REASON_META[lastAdvanceNotice.stopReason].accent} 36%, transparent)`
-                : 'var(--border-subtle)',
+              backgroundColor: 'color-mix(in srgb, var(--bg-surface) 82%, transparent)',
+              borderLeft: `3px solid ${lastStopMeta?.accent ?? 'var(--border-strong)'}`,
             }}
           >
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span
-                  className="px-2 py-0.5 rounded-full text-[10.5px] font-bold tabular-nums"
+                  className="px-2 py-0.5 rounded-full text-[11.5px] font-bold tabular-nums"
                   style={{
-                    backgroundColor: 'var(--bg-surface)',
+                    backgroundColor: 'var(--bg-elevated)',
                     color: 'var(--text-primary)',
                   }}
                 >
                   推进 {lastAdvanceNotice.weeksAdvanced} 周
                 </span>
-                {lastAdvanceNotice.stopReason && (
+                {lastStopMeta && (
                   <span
-                    className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                    className="px-2 py-0.5 rounded-full text-[11.5px] font-bold"
                     style={{
-                      color: STOP_REASON_META[lastAdvanceNotice.stopReason].accent,
-                      backgroundColor: `color-mix(in srgb, ${STOP_REASON_META[lastAdvanceNotice.stopReason].accent} 13%, transparent)`,
-                      borderColor: `color-mix(in srgb, ${STOP_REASON_META[lastAdvanceNotice.stopReason].accent} 36%, transparent)`,
+                      color: lastStopMeta.accent,
+                      backgroundColor: `color-mix(in srgb, ${lastStopMeta.accent} 14%, transparent)`,
                     }}
                   >
-                    停止原因：{STOP_REASON_META[lastAdvanceNotice.stopReason].label}
+                    停止原因：{lastStopMeta.label}
                   </span>
                 )}
               </div>
               {lastAdvanceNotice.messages.length > 0 && (
                 <div className="space-y-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
                   {lastAdvanceNotice.messages.slice(-4).map((msg, idx) => (
-                    <div key={idx} className="leading-snug">
+                    <div key={idx} className="leading-snug break-words">
                       • {msg}
                     </div>
                   ))}
@@ -2244,7 +2382,7 @@ export const ScheduleMatchTab: React.FC = () => {
           >
             52 周赛季赛历进度
           </h3>
-          <div className="flex items-center gap-3 text-[10.5px] flex-wrap" style={{ color: 'var(--text-muted)' }}>
+          <div className="flex items-center gap-3 text-[11.5px] flex-wrap" style={{ color: 'var(--text-muted)' }}>
             <span className="inline-flex items-center gap-1">
               <span
                 className="w-2.5 h-2 rounded-xs"
@@ -2337,7 +2475,7 @@ export const ScheduleMatchTab: React.FC = () => {
         </div>
 
         <div
-          className="mt-1.5 flex items-center justify-between text-[10px] tabular-nums"
+          className="mt-1.5 flex items-center justify-between text-[11.5px] tabular-nums"
           style={{ color: 'var(--text-muted)' }}
         >
           <span>W1 7月开季</span>
@@ -2349,85 +2487,92 @@ export const ScheduleMatchTab: React.FC = () => {
       </section>
 
       {/* ====================================================================
-          5. UPCOMING 5 FIXTURES & RECENT 3 RESULTS
+          5. UPCOMING 5 FIXTURES & RECENT 3 RESULTS (De-Cluttered Hairline Lists)
       ==================================================================== */}
       <div className="grid grid-cols-1 xl:grid-cols-[1.55fr_1fr] gap-4">
         {/* Upcoming 5 Fixtures */}
         <section
-          className="rounded-2xl border p-4 flex flex-col gap-3"
+          className="rounded-2xl border overflow-hidden flex flex-col"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div
+            className="px-4 py-3 border-b flex items-center justify-between gap-2"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
             <h3
               className="text-xs font-bold tracking-wider uppercase"
               style={{ color: 'var(--text-secondary)' }}
             >
               接下来 5 场赛程
             </h3>
-            <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
               剩余 {game.fixtures.filter((f) => !f.played).length} 场
             </span>
           </div>
 
           {upcomingFixtures.length === 0 ? (
             <div
-              className="rounded-xl border py-8 text-center text-xs"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-muted)',
-              }}
+              className="py-10 px-4 text-center text-xs"
+              style={{ color: 'var(--text-muted)' }}
             >
               {isFreeAgent
                 ? '自由球员 · 待签约求职期，暂无俱乐部赛程。'
                 : '本赛季赛程已全部完赛，继续推进即可进入赛季结算。'}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+            <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
               {upcomingFixtures.map((f, idx) => {
                 const isNext = idx === 0;
                 const hot = f.isKeyMatch || f.isDerby;
+                const oppId = f.isHome ? f.awayClubId : f.homeClubId;
+                const oppClub = safeGet(game.world.clubs, oppId);
                 return (
                   <div
                     key={f.id}
-                    className="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors"
+                    className="px-4 py-3 flex items-center justify-between gap-3 transition-colors"
                     style={{
+                      borderColor: 'var(--border-subtle)',
                       backgroundColor: hot
-                        ? 'color-mix(in srgb, var(--accent-gold) 7%, var(--bg-elevated))'
-                        : 'var(--bg-elevated)',
-                      borderColor: isNext
-                        ? 'color-mix(in srgb, var(--accent-emerald) 45%, transparent)'
+                        ? 'color-mix(in srgb, var(--accent-gold) 6%, transparent)'
+                        : isNext
+                          ? 'color-mix(in srgb, var(--accent-emerald) 5%, transparent)'
+                          : 'transparent',
+                      borderLeft: isNext
+                        ? '3px solid var(--accent-emerald)'
                         : hot
-                          ? 'color-mix(in srgb, var(--accent-gold) 36%, transparent)'
-                          : 'var(--border-subtle)',
+                          ? '3px solid var(--accent-gold)'
+                          : '3px solid transparent',
                     }}
                   >
                     <div className="min-w-0 flex items-center gap-3">
-                      <div
-                        className="w-11 shrink-0 rounded-lg border py-1 text-center tabular-nums"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-subtle)',
-                        }}
-                      >
-                        <div className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="w-10 shrink-0 text-center tabular-nums">
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           赛周
                         </div>
                         <div
-                          className="text-xs font-extrabold leading-tight"
+                          className="font-display text-sm font-bold leading-tight"
                           style={{ color: isNext ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
                         >
                           W{f.week}
                         </div>
                       </div>
 
+                      <ClubCrest
+                        clubId={oppClub?.id ?? oppId ?? f.opponentName}
+                        clubName={f.opponentName}
+                        primaryColor={oppClub?.primaryColor}
+                        secondaryColor={oppClub?.secondaryColor}
+                        size={26}
+                        className="w-[26px] h-[26px]"
+                      />
+
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
-                            className="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                            className="text-[11px] font-bold px-1.5 py-0.5 rounded"
                             style={{
                               color: f.isHome ? 'var(--accent-emerald)' : 'var(--accent-sky)',
                               backgroundColor: f.isHome
@@ -2438,38 +2583,38 @@ export const ScheduleMatchTab: React.FC = () => {
                             {f.isHome ? '主' : '客'}
                           </span>
                           <span
-                            className="text-sm font-extrabold truncate"
+                            className="text-sm font-bold truncate"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             vs {f.opponentName}
                           </span>
                           {f.isDerby && (
                             <span
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-bold"
                               style={{
                                 color: 'var(--accent-crimson)',
                                 backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
                               }}
                             >
-                              <Flame className="w-2.5 h-2.5" />
+                              <Flame className="w-3 h-3" />
                               德比
                             </span>
                           )}
                           {f.isKeyMatch && (
                             <span
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-bold"
                               style={{
                                 color: 'var(--accent-gold)',
                                 backgroundColor: 'color-mix(in srgb, var(--accent-gold) 15%, transparent)',
                               }}
                             >
-                              <Zap className="w-2.5 h-2.5" />
+                              <Zap className="w-3 h-3" />
                               关键战
                             </span>
                           )}
                         </div>
                         <div
-                          className="mt-0.5 text-[11px] truncate"
+                          className="mt-0.5 text-[11.5px] truncate"
                           style={{ color: 'var(--text-muted)' }}
                         >
                           {f.competitionName} · {f.roundName}
@@ -2506,37 +2651,36 @@ export const ScheduleMatchTab: React.FC = () => {
 
         {/* Recent 3 Played Results */}
         <section
-          className="rounded-2xl border p-4 flex flex-col gap-3"
+          className="rounded-2xl border overflow-hidden flex flex-col"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div
+            className="px-4 py-3 border-b flex items-center justify-between gap-2"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
             <h3
               className="text-xs font-bold tracking-wider uppercase"
               style={{ color: 'var(--text-secondary)' }}
             >
               最近 3 场完赛回顾
             </h3>
-            <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
               共 {game.fixtures.filter((f) => f.played).length} 场
             </span>
           </div>
 
           {recentFixtures.length === 0 ? (
             <div
-              className="rounded-xl border py-8 text-center text-xs flex-1 flex items-center justify-center"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-muted)',
-              }}
+              className="py-10 px-4 text-center text-xs flex-1 flex items-center justify-center"
+              style={{ color: 'var(--text-muted)' }}
             >
               暂无已完赛记录，快推进日程迎接首战！
             </div>
           ) : (
-            <div className="flex flex-col gap-2.5 flex-1">
+            <div className="divide-y flex-1" style={{ borderColor: 'var(--border-subtle)' }}>
               {recentFixtures.map((f) => {
                 const res = f.result!;
                 const outcome = getMatchOutcome(f);
@@ -2553,55 +2697,49 @@ export const ScheduleMatchTab: React.FC = () => {
                 return (
                   <div
                     key={f.id}
-                    className="rounded-xl border p-3 flex flex-col gap-2"
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
+                    className="px-4 py-3 flex flex-col gap-2"
+                    style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <span
-                          className="w-6 h-6 rounded-md text-[11px] font-black flex items-center justify-center shrink-0"
+                          className="w-6 h-6 rounded-md text-[11.5px] font-black flex items-center justify-center shrink-0"
                           style={{
                             color: outcomeColor,
-                            backgroundColor: `color-mix(in srgb, ${outcomeColor} 15%, transparent)`,
+                            backgroundColor: `color-mix(in srgb, ${outcomeColor} 16%, transparent)`,
                           }}
                         >
                           {outcomeText}
                         </span>
                         <div className="min-w-0">
                           <div
-                            className="text-xs font-bold truncate"
+                            className="text-xs sm:text-[13px] font-bold truncate"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             {f.isHome ? '主' : '客'} vs {f.opponentName}
                           </div>
-                          <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                          <div className="text-[11.5px] truncate" style={{ color: 'var(--text-muted)' }}>
                             W{f.week} · {f.competitionName}
                           </div>
                         </div>
                       </div>
 
                       <div
-                        className="text-base font-black tabular-nums shrink-0"
+                        className="font-display text-xl font-bold tabular-nums shrink-0 leading-none"
                         style={{ color: 'var(--text-primary)' }}
                       >
                         {res.homeGoals}:{res.awayGoals}
                       </div>
                     </div>
 
-                    <div
-                      className="pt-2 border-t flex items-center justify-between gap-2 text-[11px]"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <div className="flex items-center gap-2 flex-wrap tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                      <div className="flex items-center gap-2.5 flex-wrap tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                         <span>{ps.minutes}&apos;</span>
                         <span>⚽ {ps.goals}</span>
                         <span>🎯 {ps.assists}</span>
                         {res.manOfTheMatch && (
                           <span
-                            className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                            className="px-1.5 py-0.5 rounded text-[11px] font-bold"
                             style={{
                               color: 'var(--accent-gold)',
                               backgroundColor: 'color-mix(in srgb, var(--accent-gold) 15%, transparent)',
@@ -2612,11 +2750,10 @@ export const ScheduleMatchTab: React.FC = () => {
                         )}
                       </div>
                       <span
-                        className="px-2 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums border"
+                        className="font-display px-2 py-0.5 rounded-md text-xs font-bold tabular-nums"
                         style={{
                           color: getRatingColor(ps.rating),
-                          backgroundColor: `color-mix(in srgb, ${getRatingColor(ps.rating)} 12%, transparent)`,
-                          borderColor: `color-mix(in srgb, ${getRatingColor(ps.rating)} 35%, transparent)`,
+                          backgroundColor: `color-mix(in srgb, ${getRatingColor(ps.rating)} 14%, transparent)`,
                         }}
                       >
                         {ps.minutes > 0 ? `${ps.rating.toFixed(1)} 分` : '未出场'}
@@ -2625,11 +2762,8 @@ export const ScheduleMatchTab: React.FC = () => {
 
                     {typeof res.tacticalDebrief === 'string' && res.tacticalDebrief.length > 0 && (
                       <div
-                        className="pt-1.5 border-t text-[11px] leading-snug break-words min-w-0"
-                        style={{
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-secondary)',
-                        }}
+                        className="text-[11.5px] leading-snug break-words min-w-0"
+                        style={{ color: 'var(--text-secondary)' }}
                       >
                         <span className="font-bold mr-1" style={{ color: 'var(--accent-sky)' }}>
                           复盘：
@@ -2649,13 +2783,16 @@ export const ScheduleMatchTab: React.FC = () => {
           6. MULTI-VOICE FOOTBALL NEWS FEED
       ==================================================================== */}
       <section
-        className="rounded-2xl border p-4 flex flex-col gap-3"
+        className="rounded-2xl border overflow-hidden flex flex-col"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2.5"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <div className="flex items-center gap-2">
             <Newspaper className="w-4 h-4" style={{ color: 'var(--accent-gold)' }} />
             <h3
@@ -2669,14 +2806,14 @@ export const ScheduleMatchTab: React.FC = () => {
           <div className="flex flex-wrap items-center gap-1.5">
             {(['all', 'tactical', 'tabloid', 'ultras', 'official'] as const).map(
               (voice) => {
-                const meta = NEWS_VOICE_META[voice];
+                const meta = safeGet(NEWS_VOICE_META, voice) ?? NEWS_VOICE_META.all;
                 const active = newsFilter === voice;
                 return (
                   <button
                     key={voice}
                     type="button"
                     onClick={() => setNewsFilter(voice)}
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors"
+                    className="px-2.5 py-1 rounded-full text-[11.5px] font-semibold border cursor-pointer transition-colors"
                     style={{
                       color: active ? meta.accent : 'var(--text-secondary)',
                       backgroundColor: active ? meta.badgeBg : 'var(--bg-elevated)',
@@ -2695,99 +2832,83 @@ export const ScheduleMatchTab: React.FC = () => {
 
         {filteredNews.length === 0 ? (
           <div
-            className="rounded-xl border py-8 text-center text-xs"
-            style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-muted)',
-            }}
+            className="py-10 px-4 text-center text-xs"
+            style={{ color: 'var(--text-muted)' }}
           >
             该媒体频道暂无最新报道，推进赛程后将持续更新足坛动态。
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {filteredNews.map((article) => {
-              const meta = NEWS_VOICE_META[article.voice];
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0" style={{ borderColor: 'var(--border-subtle)' }}>
+            {filteredNews.map((article, idx) => {
+              const meta = safeGet(NEWS_VOICE_META, article.voice) ?? NEWS_VOICE_META.official;
               return (
                 <article
                   key={article.id}
-                  className="rounded-xl border overflow-hidden flex flex-col"
+                  className={`p-4 flex flex-col gap-1.5 min-w-0 ${idx >= 2 ? 'md:border-t' : ''} ${idx % 2 === 1 ? 'md:border-l' : ''}`}
                   style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: article.isImportant
-                      ? `color-mix(in srgb, ${meta.accent} 45%, transparent)`
-                      : 'var(--border-subtle)',
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: article.isImportant
+                      ? `color-mix(in srgb, ${meta.accent} 4.5%, transparent)`
+                      : 'transparent',
                   }}
                 >
-                  {/* Distinct masthead strip */}
-                  <div
-                    className="px-3.5 py-1.5 flex items-center justify-between gap-2 border-b"
-                    style={{
-                      backgroundColor: meta.badgeBg,
-                      borderColor: `color-mix(in srgb, ${meta.accent} 24%, transparent)`,
-                    }}
-                  >
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         className="w-1.5 h-1.5 rounded-full shrink-0"
                         style={{ backgroundColor: meta.accent }}
                       />
                       <span
-                        className="text-[11px] font-extrabold truncate"
+                        className="text-[11.5px] font-bold truncate"
                         style={{ color: meta.accent }}
                       >
                         {article.outletName} · {meta.shortLabel}
                       </span>
                     </div>
                     <span
-                      className="text-[10px] tabular-nums shrink-0"
+                      className="text-[11px] tabular-nums shrink-0"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       {formatSeasonLabel(article.season)} W{article.week}
                     </span>
                   </div>
 
-                  <div className="p-3.5 flex flex-col gap-1.5 flex-1">
-                    <h4
-                      className="text-sm font-bold leading-snug"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {article.isImportant && (
-                        <span
-                          className="mr-1.5 px-1.5 py-0.5 rounded text-[9.5px] font-black align-middle"
-                          style={{
-                            color: meta.accent,
-                            backgroundColor: meta.badgeBg,
-                          }}
-                        >
-                          头条
-                        </span>
-                      )}
-                      {article.headline}
-                    </h4>
-                    <p
-                      className="text-xs leading-relaxed flex-1"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {article.body}
-                    </p>
-                    {article.tags.length > 0 && (
-                      <div className="pt-1.5 flex flex-wrap gap-1">
-                        {article.tags.slice(0, 4).map((tag) => (
-                          <span
-                            key={tag}
-                            className="px-1.5 py-0.5 rounded text-[10px]"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--text-muted)',
-                            }}
-                          >
-                            #{tag}
-                          </span>
-                        ))}
-                      </div>
+                  <h4
+                    className="text-sm font-bold leading-snug break-words"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {article.isImportant && (
+                      <span
+                        className="mr-1.5 px-1.5 py-0.5 rounded text-[11px] font-black align-middle"
+                        style={{
+                          color: meta.accent,
+                          backgroundColor: meta.badgeBg,
+                        }}
+                      >
+                        头条
+                      </span>
                     )}
-                  </div>
+                    {article.headline}
+                  </h4>
+                  <p
+                    className="text-xs leading-relaxed flex-1 break-words"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {article.body}
+                  </p>
+                  {article.tags.length > 0 && (
+                    <div className="pt-1 flex flex-wrap gap-1.5">
+                      {article.tags.slice(0, 4).map((tag) => (
+                        <span
+                          key={tag}
+                          className="text-[11px] font-medium"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </article>
               );
             })}
