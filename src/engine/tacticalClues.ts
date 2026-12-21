@@ -18,6 +18,7 @@ import type {
   TacticalInstructionChoice,
 } from './types';
 import { TACTICAL_STYLE_LABELS } from './constants';
+import { safeGet } from './safeLookup';
 import { TRAITS_MAP, canonicalizeTraitId } from '../data/rolesAndTraits';
 
 // ============================================================================
@@ -134,19 +135,13 @@ const INSTRUCTION_CLUE_META: Record<
 function getSafeOppProfileMeta(
   profile: unknown,
 ): { tag: string; label: string; clueText: string; tone: TacticalClueTone } | null {
-  if (typeof profile !== 'string' || !Object.prototype.hasOwnProperty.call(OPP_TACTICAL_PROFILE_META, profile)) {
-    return null;
-  }
-  return OPP_TACTICAL_PROFILE_META[profile as OpponentTacticalProfile];
+  return safeGet(OPP_TACTICAL_PROFILE_META, profile) ?? null;
 }
 
 function getSafeInstructionMeta(
   instruction: unknown,
 ): { tag: string; text: string; debriefLabel: string; tone: TacticalClueTone } | null {
-  if (typeof instruction !== 'string' || !Object.prototype.hasOwnProperty.call(INSTRUCTION_CLUE_META, instruction)) {
-    return null;
-  }
-  return INSTRUCTION_CLUE_META[instruction as TacticalInstructionChoice];
+  return safeGet(INSTRUCTION_CLUE_META, instruction) ?? null;
 }
 
 function isInternationalFixture(
@@ -167,9 +162,7 @@ function getBestSignatureTrait(
   for (const t of traits) {
     if (!t || typeof t.id !== 'string' || t.stage < 2) continue;
     const canonical = canonicalizeTraitId(t.id);
-    const def = Object.prototype.hasOwnProperty.call(TRAITS_MAP, canonical)
-      ? TRAITS_MAP[canonical]
-      : undefined;
+    const def = safeGet(TRAITS_MAP, canonical);
     if (!def || def.category === 'negative') continue;
     const stage: 2 | 3 = t.stage === 3 ? 3 : 2;
     if (!best || stage > best.stage) {
@@ -438,12 +431,9 @@ export function composeTacticalDebrief(params: TacticalDebriefParams): string {
 
   // Strict international isolation (#87): NEVER read club manager name/style on intl matches
   const clubManager = isIntl ? null : params.manager ?? null;
-  const clubStyleLabel =
-    clubManager &&
-    typeof clubManager.tacticalStyle === 'string' &&
-    Object.prototype.hasOwnProperty.call(TACTICAL_STYLE_LABELS, clubManager.tacticalStyle)
-      ? TACTICAL_STYLE_LABELS[clubManager.tacticalStyle]
-      : null;
+  const clubStyleLabel = clubManager
+    ? safeGet(TACTICAL_STYLE_LABELS, clubManager.tacticalStyle) ?? null
+    : null;
 
   // Honest sideline / absence debrief (#86, #87): never fabricate on-pitch play
   if (isAbsentStatus(playerStats, selectionStatus)) {

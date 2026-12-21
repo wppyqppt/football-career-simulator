@@ -10,7 +10,7 @@
 2. **退役绝对不可逆 & 三态诚实持久化红线**：退役 0ms 同步锁定；`saveDb.ts` 存储层硬拒绝未退役旧快照覆盖已退役 `saveId`（仅允许 `asCopy: true`）；`SaveReceipt` 严格区分 `persistent / memory / failed`，内存降级或写盘失败绝不推进 `persistedSaveRevision`。
 3. **比赛唯一权威结算 & 双轨一致红线**：所有比赛按 `fixtureId` 经 `settleFixture` 幂等结算一次；直播与快模共享同一套选人、停赛、战术克制与周度 ACWR 口径；国家队与俱乐部统计/奖金/承诺/纪律严格隔离；欧冠首回合永不加时，次回合仅总比分平局才加时/点球，仅真单场决赛触发决赛点球与冠军记忆；直播时间轴严格单调非递减。
 4. **合同、注册与荣誉权威归属红线**：博斯曼预签生效前全路径排他锁（含 `changeClubRegistration`），仅可经 `activatePreSignedContract` 按原锁定条款激活；自由身统一以 `getRegisteredClubId(player)` 判定；奖杯与合同夺冠奖金经 `getTrophyEligibility` / `grantPlayerTrophyOnce` / `settleTrophyBonusOnce` 幂等归属。
-5. **回归防线只增不减红线**：`#1–#88` 所有单测、蒙特卡洛统计校准与 Playwright 真实浏览器验收均须持续保持绿灯。
+5. **回归防线只增不减红线**：`#1–#92` 所有单测、蒙特卡洛统计校准与 Playwright 真实浏览器验收均须持续保持绿灯。
 
 ---
 
@@ -110,3 +110,12 @@
 | `#86` | **(Wave 9C)** 双轨同源战术复盘与零分钟诚实播报 | 直播、俱乐部快模、国家队快模共用 `composeTacticalDebrief`；停赛/伤缺/未入选/替补未登场（含全部 5 处快模缺席路径）绝不编造场上表现 | `src/engine/tacticalClues.ts`, `matchEngine.ts`, `gameController.ts` | `wave9c.test.ts` (#86, W9C-10, R2-01, R2-02) |
 | `#87` | **(Wave 9C)** 国家队与俱乐部战术完全隔离 | 国家队赛事战术线索与复盘严格忽略俱乐部主帅姓名与战术风格，国家队淘汰赛快模全量填充诚实 `tacticalDebrief` | `src/engine/tacticalClues.ts`, `internationalTournament.ts`, `gameController.ts` | `wave9c.test.ts` (#87, R2-01) |
 | `#88` | **(Wave 9C)** 多视口与摸鱼模式只读 UI 集成 | 标准 390px 与 7 页签摸鱼模式完整展示战术线索、强制断言赛后复盘、转型主帅徽章与跨赛季因果回响录，且刷新重载后持久留存、零水平溢出 | `ScheduleMatchTab.tsx`, `LockerRoomTab.tsx`, `CareerArchiveTab.tsx`, `StealthTableView.tsx` | `e2e/mobile-lifecycle.spec.ts` |
+
+### 2.6 统一持久化契约、原型安全与 9B-lite 盲测物料（#89–#92 · Wave 9B-lite + 9D-0）
+
+| 编号 | 名称 | 核心规则 | 权威文件 | 回归用例 |
+|---|---|---|---|---|
+| `#89` | **(Wave 9D-0)** 原型安全查表与零原型链泄露 | 零运行时依赖叶模块 `safeLookup.ts` 提供 `safeGet`/`hasOwn`/`isDangerousProtoKey`/`isSafeEntityKey` 与全仓唯一权威枚举白名单（含 `CLUB_COMPETITION_TYPE_SET` / `INTL_COMPETITION_TYPE_SET` / `QUALITATIVE_ODDS_SET` / `CAREER_MEMORY_TAG_SET` / `MATCH_SELECTION_STATUS_SET`），动态字典查表与导入/分享报告彻底免疫 `__proto__`/`constructor`/`toString` 污染，同时不误伤普通展示文本 | `src/engine/safeLookup.ts`, `src/data/rolesAndTraits.ts`, `src/engine/causalChains.ts`, `src/engine/tacticalClues.ts` | `saveSchema.test.ts` (#89) |
+| `#90` | **(Wave 9D-0)** 统一持久化 Schema 契约、幂等性与跨边界完整性 | `saveSchema.ts` 集中维护 21 路径 `PERSISTED_FIELD_REGISTRY`、外部导入校验与本地加载清洗，满足严格幂等 `N(N(s)) === N(s)`、固定种子差分零漂移、6 大国际赛 `8/4/2` 签表拓扑与规范 ID 守恒、俱乐部/国际命名空间与赛事分类隔离、过滤前重复 ID 检测与俱乐部直播断点全字段身份对账、根部整数日历权威修复与 `weekContext`/`schedulerBudget` 跨季完整重置及同季未来周次拦截 | `src/storage/saveSchema.ts`, `src/storage/saveDb.ts` | `saveSchema.test.ts` (#90, R1–R28) |
+| `#91` | **(Wave 9D-0)** 四层自动化坏档矩阵与 5 件套契约门禁 | `PERSISTED_FIELD_REGISTRY` 与四层矩阵（Layer 1 外部导入拒错 → Layer 2 真实存储加载清洗 → Layer 3 实际引擎推进/结算 → Layer 4 真实 React SSR 渲染零异常/零 `[object Object]`）保持 100% 双向全覆盖，并写入 `docs/workflow.md` 强制 5 件套契约 | `src/storage/saveSchema.test.ts`, `docs/workflow.md` | `saveSchema.test.ts` (#91) |
+| `#92` | **(Wave 9B-lite)** 可复现真人盲测主持包与中后期展示档 | 交付完整盲测主持协议与真引擎生成的中后期展示存档（`PLAYTEST-9B-MID-05`，2029 W6 皇马 vs 巴萨），全量通过导入、副本加载、推进与重新导出往返校验 | `docs/playtest-kit.md`, `docs/playtest-midcareer-save.json`, `scripts/generate-playtest-save.ts` | `saveSchema.test.ts` (#92) |

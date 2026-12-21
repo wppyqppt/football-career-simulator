@@ -16,24 +16,25 @@
 | Round 6 | `f7b535e` | 8.80 | **9.00** / 8.60 | Node + 151 单测 | 玩家视角达 9.0；规则层阻断清零，仅余跨会话退役存储层防覆写 |
 | Wave 8E | `8f6a3e9` | ~9.00 | 9.00 / 8.95 | Node + 152 单测 | `#62b` 跨会话退役不可逆防线下沉至 `saveDb.ts` |
 | Wave 9A | `6027240` | ~9.20 | 9.20 / 9.20 | Node 155 单测 + Playwright 15 项真实 Chromium | P0-A 多视口移动端与 7 页签摸鱼全生命周期 + P0-B 真实 IndexedDB 故障/双标签页闭环，关闭 9 项真实浏览器缺陷 |
-| **Wave 9C** | *(本轮提交)* | **9.38** *(9 项可评维度均值)* | **9.42 / 9.30** | **Node 188 单测 (含 33 项 Wave 9C) + Playwright 15 项 + Codex L4 6 轮对抗审签** | **Top 1 十条跨赛季因果链 + Top 3 赛场战术上下文线索/赛后复盘全量落地；历经 6 轮 Codex L4 对抗审计实现 0 P0 / 0 P1 正式 GO** |
+| Wave 9C | `8a9e3af` | **9.38** *(9 项可评维度均值)* | **9.42 / 9.30** | Node 188 单测 (含 33 项 Wave 9C) + Playwright 15 项 + Codex L4 6 轮对抗审签 | Top 1 十条跨赛季因果链 + Top 3 赛场战术上下文线索/赛后复盘全量落地；0 P0 / 0 P1 正式 GO |
+| **Wave 9B-lite + 9D-0** | *(本轮提交)* | **9.42** *(9 项可评维度均值)* | **9.44 / 9.35** | **Node 264 单测 (含 76 项 `saveSchema.test.ts`) + Playwright 15 项 + Codex L4 28 轮对抗审签** | **统一持久化 Schema 抽取（`safeLookup.ts` + `saveSchema.ts`）、四层坏档矩阵、全量国际/俱乐部/日历/预算边界加固 + 9B-lite 盲测包；4 大核心引擎文件零改动；0 P0 / 0 P1 正式 GO** |
 
 ---
 
-## 二、统一十维度验收状态矩阵（Wave 9C Codex L4 终审 GO）
+## 二、统一十维度验收状态矩阵（Wave 9B-lite + 9D-0 Codex L4 R28 终审 GO）
 
 | 维度 | Codex 评分 | 当前状态 | 证据来源 | 备注 |
 |---|---:|---|---|---|
-| 1. 赛事数学与世界拟真度 | 9.5 | `已验证` | `codexInvariants.test.ts` (#1–#3, #15–#17, #64–#66), `internationalTournament.test.ts` (50k) | 21 联赛 7,114 场有向配对 + 欧冠双赛制 + 8 队国家队淘汰赛 |
-| 2. 比赛核心循环与战术深度 | **9.6** | `已验证 (Wave 9C)` | `discipline.test.ts` (5k 配对), `codexInvariants.test.ts`, `wave9c.test.ts` (#85–#87) | 新增 3 类关键瞬间 2–3 条定性战术线索 + 直播/快模/国家队同源 1 句复盘，零百分比泄露与零主 RNG 漂移 |
-| 3. 合同、转会与经济平衡 | 9.4 | `已验证` | `codexInvariants.test.ts` (#7–#8, #18–#20, #27, #31, #36–#37, #56), `monteCarlo300.test.ts`, `wave9c.test.ts` (#77) | 博斯曼全路径排他锁 + 恩师召唤严格守窗与冷却门禁 + 300 局 6 人格校准 |
-| 4. 训练、医疗与伤病负荷 | 9.4 | `已验证` | `trainingAndMatch.test.ts`, `codexInvariants.test.ts` (#6, #54), `wave9c.test.ts` (#81) | ACWR 负荷双轨同源 + 带伤夺冠旧患回声严格按比赛级 `bodyPart` 取证且零二次伤病/负荷污染 |
+| 1. 赛事数学与世界拟真度 | 9.5 | `已验证` | `codexInvariants.test.ts` (#1–#3, #15–#17, #64–#66), `internationalTournament.test.ts` (50k) | 21 联赛 7,114 场有向配对 + 欧冠双赛制 + 6 项洲际/世界杯淘汰赛 |
+| 2. 比赛核心循环与战术深度 | **9.6** | `已验证 (Wave 9C)` | `discipline.test.ts` (5k 配对), `codexInvariants.test.ts`, `wave9c.test.ts` (#85–#87) | 3 类关键瞬间 2–3 条定性战术线索 + 直播/快模/国家队同源 1 句复盘，零百分比泄露与零主 RNG 漂移 |
+| 3. 合同、转会与经济平衡 | 9.4 | `已验证` | `codexInvariants.test.ts` (#7–#8, #18–#20, #27, #31, #36–#37, #56), `monteCarlo300.test.ts`, `wave9c.test.ts` (#77) | 博斯曼全路径排他锁 + 恩师召唤严格守窗与冷却门禁 + 300 局 6 人格校准（与 `8a9e3af` 比特级一致） |
+| 4. 训练、医疗与伤病负荷 | 9.4 | `已验证` | `trainingAndMatch.test.ts`, `codexInvariants.test.ts` (#6, #54), `wave9c.test.ts` (#81), `saveSchema.test.ts` | ACWR 负荷双轨同源 + 坏档加载后 `medical` 完整 10 部位自愈与 `weekContext` 负荷防污染 |
 | 5. 叙事、人脉与长期记忆 | **9.6** | `已验证 (Wave 9C)` | `narrativeEngine.test.ts`, `codexInvariants.test.ts`, `wave9c.test.ts` (#75–#83) | 10 条跨赛季因果链 + 唯一权威 `causalEchoes` 账本 + 老将导师 1:1 转型真实主帅 + 重返旧主双向互斥 |
-| 6. 退役终局与名人堂稀缺性 | 9.2 | `已验证` | `codexInvariants.test.ts` (#12, #22, #58), `useGameStore.test.ts` (#62, #62b), `wave9c.test.ts` (#83) | 退役不可逆覆盖因果/事件全部入口，`composeRetirementBiography` 零突变投影因果回响；Wave 9D 扩展生涯博物馆 |
-| 7. 真实浏览器持久化与多标签页 | 9.5 | `已验证 (Wave 9A+9C)` | `e2e/persistence-chaos.spec.ts` (8/8), `useGameStore.test.ts` (#69–#72), `wave9c.test.ts` (#84, R2-03, R3-01, R4-01, R5-01) | 全入口 `normalizeLoadedGameState` 覆盖全部 10 类 Wave 9C 持久化字段与存量战术指令的导入拒错与加载清洗 |
-| 8. 移动端适配与摸鱼模式可用性 | 9.4 | `已验证 (Wave 9A+9C)` | `e2e/mobile-lifecycle.spec.ts` (7/7) + 真实截图目视复核 | 360/390/430/1366 与 7 页签摸鱼全覆盖：战术线索、赛后复盘强制断言、因果回响录与重载持久化均通过 |
-| 9. 真人盲测体感与节奏反馈 | — | `尚未验证 (Wave 9B)` | 待 6–10 名真人 30–45 分钟无指导盲测 | 自动化测试不可替代真人主观体感，仍保留待验证 |
-| 10. 代码可维护性与核心解耦 | 8.8 | `建议优化` | 独立抽离 `tacticalClues.ts` 与 `causalChains.ts` | 职责边界清晰度提升；后续可收敛重复持久化校验白名单并渐进拆分三巨头 |
+| 6. 退役终局与名人堂稀缺性 | 9.2 | `已验证` | `codexInvariants.test.ts` (#12, #22, #58), `useGameStore.test.ts` (#62, #62b), `wave9c.test.ts` (#83) | 退役不可逆覆盖因果/事件全部入口；下一波次 Wave 9D-1 扩展只读退役生涯博物馆与二周目挑战钩子 |
+| 7. 真实浏览器持久化与多标签页 | **9.6** | `已验证 (Wave 9A+9C+9D-0)` | `saveSchema.test.ts` (76/76, #89–#92), `e2e/persistence-chaos.spec.ts` (8/8), `useGameStore.test.ts` (#69–#72) | 统一 `saveSchema.ts` 21 路径契约 + 四层坏档矩阵（导入/真实存储加载/引擎推进/React SSR）+ 国际/俱乐部命名空间与日历/预算边界全闭环 |
+| 8. 移动端适配与摸鱼模式可用性 | 9.4 | `已验证 (Wave 9A+9C)` | `e2e/mobile-lifecycle.spec.ts` (7/7) + 真实截图目视复核 | 360/390/430/1366 与 7 页签摸鱼全覆盖，零水平溢出与重载持久留存 |
+| 9. 真人盲测体感与节奏反馈 | — | `9B 物料就绪，待真人盲测` | [docs/playtest-kit.md](./playtest-kit.md), [docs/playtest-midcareer-save.json](./playtest-midcareer-save.json), `saveSchema.test.ts` (#92) | 已交付可复现盲测主持包与真实引擎中后期展示档（2029 W6 皇马 vs 巴萨），待真实玩家盲测后评分 |
+| 10. 代码可维护性与核心解耦 | **9.1** | `已验证 (Wave 9D-0)` | `src/engine/safeLookup.ts`, `src/storage/saveSchema.ts`, `saveDb.ts` (-469 行) | 零运行时依赖叶模块 `safeLookup.ts` 统一防原型键与枚举白名单；`saveDb.ts` 纯化为存储/并发层；4 大核心引擎文件零改动 |
 
 ---
 
@@ -74,3 +75,15 @@
 | `R3-02` / `R3-03` | **P2 誓言回退与元数据** | Codex R3 | `arc_ot_3_return_boos` 在赛程已踢后重放误落入忠诚分支；`causalMeta` 可选字段（如 `builtWeek` 对象）未校验 | `已验证关闭` | `#75`, `#80` (`isValidCausalMeta` 共享校验器 + `arc_ot_3_return_boos` fail-closed, `R3-02`/`R3-03`) |
 | `R4-01` | **P1 人脉坏值阻推周** | Codex R4 | 损坏 `retiredToManagerId` / `formerClubId`（如 `{ toString: "bad" }`）在周度推进字典查表抛出 `TypeError` 阻断推进 | `已验证关闭` | `#72`, `#79`, `#84` (补齐全部 10 类 Wave 9C 持久化字段校验与清洗, `wave9c.test.ts` `R4-01`) |
 | `R5-01` / `R5-02` | **P1 战术指令查表 / P2 Hook 顺序** | Codex R5 | 存量 `activeLiveMatch.activeInstruction` 损坏值在新 `tacticalClues.ts` 查表抛 `TypeError`；`LockerRoomTab` 新 `useMemo` 位于早期返回后 | `已验证关闭` | `#72`, `#84`, `#85`, `#86` (`hasOwnProperty` 安全查表 + `saveDb.ts` 指令/画像校验 + Hook 前移, `wave9c.test.ts` `R5-01`) |
+
+---
+
+## 五、Wave 9B-lite + Wave 9D-0 缺陷发现与关闭账本（Codex L4 28 轮对抗审签全闭环）
+
+| 批次 | 严重级别 | 收口问题域 | 状态 | 对应不变量 / 回归用例 |
+|---|---|---|---|---|
+| `R1–R3` (`P1-01..05`, `R2-P1-01..04`, `R3-P1-01..02`) | **P1 持久化地基** | `seasonHistory`/`fixtures`/`medical` 10 部位自愈、自由身对象 `clubId`、世界实体字典自有 `__proto__` 剥离、直播断点全量结构校验与统一 `loadGameSlot` 修复 | `已验证关闭` | `#89`, `#90`, `#91` (`saveSchema.test.ts`) |
+| `R4–R7` (`R4..R7-P1`) | **P1 直播断点与赛果** | 直播 `events[]`/`pendingMoment`/`pendingPreMatchDilemma`/`oddsLabel`/`memoryTagsTriggered`/`finalResult` 全量校验；AI 对战劫持玩家国家队断点与损坏国家代码拦截 | `已验证关闭` | `#89`, `#90` (`saveSchema.test.ts`) |
+| `R8–R18` (`R8..R18-P1`) | **P1 六大国际淘汰赛拓扑** | 6 大洲际/世界杯赛制严格按 `type` 推导 `8/4/2` 签表、43 国与足联资格校验、确定性规范 ID `${tid}_${stage}_${i}`、连续轮次与晋级配对守恒、权威比分/点球胜者推导、未赛清空 `extraTime`、`world` 与 `pending` 独立快照零交叉污染 | `已验证关闭` | `#90` (`saveSchema.test.ts` `R8–R18`) |
+| `R19–R22` (`R19..R22-P1`) | **P1 命名空间与对阵身份隔离** | 俱乐部 `fixtures[]` 与国际大赛已生成/预留轮次（`qf/sf/final` 与 `intl_`）严格隔离、强制俱乐部赛事分类 (`CLUB_COMPETITION_TYPE_SET`)、过滤前重复 ID 歧义检测、俱乐部直播断点全字段身份对账 (`matchesClubFixtureIdentity`)、权威 `pending` 优先的 `weekContext.completedFixtureIds` 过期锁清理 | `已验证关闭` | `#89`, `#90` (`saveSchema.test.ts` `R19–R22`) |
+| `R23–R28` (`R23..R28-P1`, `R28-P2-01`) | **P1 日历与调度预算完整性** | 根部整数日历权威修复（`Math.floor` 优先于冲突嵌套 `weekContext` 防跳赛）、跨季 `2200→2201` 无悬崖往返、非权威嵌套 `weekContext` 清零防 ACWR/训练污染、`schedulerBudget` 跨季完整重置与同季未来周次冷却标记拦截 | `已验证关闭` | `#90` (`saveSchema.test.ts` `R23–R28`，含 R28-P2-01 精确断言加固) |

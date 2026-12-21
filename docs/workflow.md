@@ -81,6 +81,16 @@ flowchart LR
 
 - **可自由并行区域**：独立子模块（`narrativeEngine.ts`、`careerMemories.ts`、独立弹窗组件、独立测试文件、`e2e/*.spec.ts`）。
 
+- **强制门禁：持久化字段 5 件套契约（Wave 9D-0 起生效 · `#89–#91`）**
+  任何 Wave **新增持久化字段**或**新代码读取存量持久化字段**（如 `activeInstruction`、`opponentTacticalProfile`），冻结契约时必须同步交付以下 5 项，缺一不可：
+  1. **字段路径、类型、枚举及合法空值**：区分 `undefined`（缺省允许）与 `null`（如 `activeInstruction` 显式可空），禁止一刀切拒空误杀合法存档；枚举集合与安全查表统一收口至 `src/engine/safeLookup.ts`。
+  2. **写入来源、权威数据源及消费端清单**：列出所有读取该字段的引擎/存储/UI 文件，消费端统一使用 `safeGet` / `hasOwn` 防原型键（`__proto__` / `constructor` / `toString`）与非法类型。
+  3. **外部导入拒绝规则（`importSaveFromJson`）**：声明损坏结构/非法枚举/坏引用的明确报错，统一注册于 `src/storage/saveSchema.ts` 的 `PERSISTED_FIELD_REGISTRY`。
+  4. **本地加载清洗、旧档回填及引用修复规则（`normalizeLoadedGameState`）**：与导入共享同一字段契约，满足幂等性 `N(N(state)) = N(state)`，绝不静默伪造关键状态或破坏退役锁/主 RNG。
+  5. **四层坏档与行为覆盖矩阵测试（`saveSchema.test.ts` 等）**：对适用场景完整覆盖：
+     - **持久化四层**：外部导入拒错 → 真实存储读取清洗（含结构化克隆 `NaN`/`Infinity` 与原型键）→ 实际引擎推进/结算 → 真实 React SSR 渲染（零异常、零 `[object Object]` 泄露）；
+     - **行为入口矩阵**（按功能适用性勾选）：`手动 / 自动` × `直播 / 快模` × `俱乐部 / 国家队` × `正常 / 缺席 / 退役` × `首次执行 / 重放 / JSON 往返`。
+
 ### Stage 4 · Helium Workers 并行施工 + L1 自检
 - 所有 Worker 统一指定 `Gemini Helium (High)`。
 - 派单 Brief（模板 D）必须显式列出：**允许修改的文件白名单**、**只读参考文件**、**对应不变量编号**、**L1 必跑验收命令**。

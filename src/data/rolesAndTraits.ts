@@ -1,3 +1,4 @@
+import { safeGet } from '../engine/safeLookup';
 import type {
   AgentEntity,
   CareerImprintId,
@@ -949,7 +950,7 @@ export const TRAIT_MUTEX_MAP: Record<string, string> = Object.fromEntries(
 );
 
 export function canonicalizeTraitId(id: string): string {
-  return LEGACY_TRAIT_ID_MAP[id] ?? id;
+  return safeGet(LEGACY_TRAIT_ID_MAP, id) ?? id;
 }
 
 // ============================================================================

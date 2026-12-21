@@ -31,6 +31,14 @@ import {
   createUniqueAutoManagerId,
   deriveManagerRelationTag,
 } from './relationshipsAndLockerRoom';
+import {
+  BODY_PART_SET,
+  CAUSAL_CHAIN_ID_LIST,
+  isEnumValue,
+  isPlainObject,
+  isValidCausalMeta,
+  safeGet,
+} from './safeLookup';
 import type {
   ActiveStoryEvent,
   BodyPart,
@@ -49,6 +57,8 @@ import type {
   TransferOffer,
 } from './types';
 
+export { isValidCausalMeta };
+
 type CausalMeta = NonNullable<ActiveStoryEvent['causalMeta']>;
 
 const FORMER_CLUB_FX_ARC_ID = '__former_club_fx__';
@@ -58,19 +68,6 @@ const FORMER_CLUB_FX_ARC_ID = '__former_club_fx__';
 // ============================================================================
 
 export const MAX_CAUSAL_EVENTS_PER_SEASON = 2;
-
-const BODY_PART_KEYS: readonly BodyPart[] = [
-  'hamstring',
-  'quadriceps',
-  'groin',
-  'calf',
-  'knee_meniscus',
-  'knee_acl',
-  'ankle',
-  'shoulder',
-  'back',
-  'foot',
-];
 
 function ensureEchoList(state: GameState): CausalEchoRecord[] {
   if (!Array.isArray(state.causalEchoes)) {
@@ -82,7 +79,7 @@ function ensureEchoList(state: GameState): CausalEchoRecord[] {
 export function hasCausalEcho(state: GameState, echoId: string): boolean {
   const list = state.causalEchoes;
   if (!Array.isArray(list) || list.length === 0) return false;
-  return list.some((e) => e.id === echoId);
+  return list.some((e) => isPlainObject(e) && e.id === echoId);
 }
 
 /**
@@ -92,7 +89,7 @@ export function hasCausalEcho(state: GameState, echoId: string): boolean {
 export function recordCausalEchoOnce(state: GameState, echo: CausalEchoRecord): boolean {
   if (state.player.retired) return false;
   const list = ensureEchoList(state);
-  if (list.some((e) => e.id === echo.id)) {
+  if (list.some((e) => isPlainObject(e) && e.id === echo.id)) {
     return false;
   }
   list.push({ ...echo });
@@ -110,13 +107,13 @@ export function markFormerClubFixtureConsumed(state: GameState, fixtureId: strin
   if (!state.storyArcs || typeof state.storyArcs !== 'object') {
     state.storyArcs = {};
   }
-  const existing = state.storyArcs[FORMER_CLUB_FX_ARC_ID];
+  const existing = safeGet(state.storyArcs, FORMER_CLUB_FX_ARC_ID);
   state.storyArcs[FORMER_CLUB_FX_ARC_ID] = {
     arcId: FORMER_CLUB_FX_ARC_ID,
     stage: 1,
     completed: true,
     flags: {
-      ...(existing?.flags ?? {}),
+      ...(existing?.flags && isPlainObject(existing.flags) ? existing.flags : {}),
       [fixtureId]: true,
     },
     lastTriggeredSeason: state.season,
@@ -129,14 +126,15 @@ export function markFormerClubFixtureConsumed(state: GameState, fixtureId: strin
  */
 export function hasFormerClubReceptionTriggered(state: GameState, fixtureId: string): boolean {
   if (!fixtureId) return false;
-  if (state.storyArcs?.[FORMER_CLUB_FX_ARC_ID]?.flags?.[fixtureId] === true) {
+  const formerArc = safeGet(state.storyArcs, FORMER_CLUB_FX_ARC_ID);
+  if (safeGet(formerArc?.flags, fixtureId) === true) {
     return true;
   }
   const list = state.causalEchoes;
   if (!Array.isArray(list) || list.length === 0) return false;
   return list.some(
     (e) =>
-      e &&
+      isPlainObject(e) &&
       e.chainId === 'causal_former_club_reception' &&
       e.sourceFixtureId === fixtureId,
   );
@@ -151,58 +149,11 @@ export function countCausalStoryEventsThisSeason(state: GameState): number {
   if (!Array.isArray(list) || list.length === 0) return 0;
   return list.filter(
     (e) =>
-      e &&
+      isPlainObject(e) &&
       e.triggeredSeason === state.season &&
+      typeof e.id === 'string' &&
       !e.id.startsWith('causal_mentor_becomes_manager:promote:'),
   ).length;
-}
-
-const VALID_CAUSAL_CHAIN_ID_SET = new Set<string>([
-  'causal_mentor_summons',
-  'causal_displaced_teammate_reunion',
-  'causal_injured_trophy_echo',
-  'causal_mentor_becomes_manager',
-  'causal_penalty_redemption_arc',
-  'causal_former_club_reception',
-  'causal_academy_letter',
-  'causal_national_hero_return',
-  'causal_red_card_maturity',
-  'causal_decade_rival_respect',
-]);
-
-function isOptionalStringField(value: unknown): boolean {
-  return value === undefined || typeof value === 'string';
-}
-
-function isOptionalFiniteNumberField(value: unknown): boolean {
-  return value === undefined || (typeof value === 'number' && Number.isFinite(value));
-}
-
-/**
- * Shared structural validator for `ActiveStoryEvent.causalMeta` (#75/#76/R3-03).
- */
-export function isValidCausalMeta(
-  raw: unknown,
-  expectedChainId?: CausalChainId,
-): raw is CausalMeta {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const m = raw as Record<string, unknown>;
-  if (typeof m.echoId !== 'string' || m.echoId.trim().length === 0) return false;
-  if (typeof m.chainId !== 'string' || !VALID_CAUSAL_CHAIN_ID_SET.has(m.chainId)) return false;
-  if (expectedChainId && m.chainId !== expectedChainId) return false;
-  if (
-    !isOptionalStringField(m.sourceNpcId) ||
-    !isOptionalStringField(m.sourceClubId) ||
-    !isOptionalStringField(m.sourceFixtureId) ||
-    !isOptionalStringField(m.sourceMemoryId)
-  ) {
-    return false;
-  }
-  if (m.bodyPart !== undefined && !isValidBodyPart(m.bodyPart)) return false;
-  if (!isOptionalFiniteNumberField(m.builtWeek) || !isOptionalFiniteNumberField(m.builtSeason)) {
-    return false;
-  }
-  return true;
 }
 
 /**
@@ -236,7 +187,7 @@ function getCausalResolveGuard(
 
 function getCountryForClub(club: ClubData, fallbackTaxRate: number): CountryData {
   return (
-    COUNTRIES_MAP[club.countryCode] ?? {
+    safeGet(COUNTRIES_MAP, club.countryCode) ?? {
       code: club.countryCode,
       name: club.countryCode,
       englishName: club.countryCode,
@@ -254,7 +205,7 @@ function getCountryForClub(club: ClubData, fallbackTaxRate: number): CountryData
 
 function getClubNameById(state: GameState, clubId: string | null | undefined): string {
   if (typeof clubId !== 'string' || !clubId) return '旧东家';
-  const club = state.world.clubs[clubId];
+  const club = safeGet(state.world.clubs, clubId);
   if (club?.name) return club.name;
   const hist = state.seasonHistory.find((h) => h.clubId === clubId);
   if (hist?.clubName) return hist.clubName;
@@ -405,18 +356,18 @@ function findMentorSummonsCandidate(
         m.relationshipTag === '恩师' &&
         Boolean(m.currentClubId) &&
         m.currentClubId !== regClubId &&
-        Boolean(state.world.clubs[m.currentClubId!]) &&
+        Boolean(safeGet(state.world.clubs, m.currentClubId)) &&
         (!pinned?.sourceNpcId || m.id === pinned.sourceNpcId) &&
         (!pinned?.sourceClubId || m.currentClubId === pinned.sourceClubId),
     )
     .sort((a, b) => b.trustInPlayer - a.trustInPlayer || b.seasonsWorkedTogether - a.seasonsWorkedTogether);
 
   for (const mentor of mentors) {
-    const club = state.world.clubs[mentor.currentClubId!];
+    const club = safeGet(state.world.clubs, mentor.currentClubId);
     if (!club) continue;
     // Respect negotiation cooldowns (#77 / W9C-05)
-    if ((state.negotiationCooldowns?.[club.id] ?? 0) > state.week) continue;
-    const league = state.world.leagues[club.leagueId];
+    if ((safeGet(state.negotiationCooldowns, club.id) ?? 0) > state.week) continue;
+    const league = safeGet(state.world.leagues, club.leagueId);
     if (!league) continue;
     const echoId = `causal_mentor_summons:${mentor.id}:${club.id}`;
     if (pinned?.echoId && echoId !== pinned.echoId) continue;
@@ -505,7 +456,7 @@ function buildMentorSummonsOffer(
     competitors: [],
     tacticalFitScore: clamp(Math.round(74 + mentor.trustInPlayer * 0.2), 60, 96),
     expectedPlayingTimeLabel:
-      SQUAD_STATUS_META[expectedStatus].rank >= 4
+      (safeGet(SQUAD_STATUS_META, expectedStatus)?.rank ?? 0) >= 4
         ? '恩师承诺核心席位（70%+）'
         : '恩师重点轮换激活（45%~65%）',
     continentalQualification: getContinentalQual(club, league, country),
@@ -561,7 +512,7 @@ function findDisplacedTeammateCandidate(
 }
 
 function isValidBodyPart(part: unknown): part is BodyPart {
-  return typeof part === 'string' && (BODY_PART_KEYS as readonly string[]).includes(part);
+  return isEnumValue(part, BODY_PART_SET);
 }
 
 function resolveRealInjuredBodyPart(
@@ -623,16 +574,17 @@ function findMentorManagerReunionCandidate(
   for (const npc of state.relationships) {
     if (typeof npc.retiredToManagerId !== 'string' || !npc.retiredToManagerId) continue;
     if (pinned?.sourceNpcId && npc.id !== pinned.sourceNpcId) continue;
-    const mgr = state.world.managers[npc.retiredToManagerId];
+    const mgr = safeGet(state.world.managers, npc.retiredToManagerId);
     if (!mgr || !mgr.currentClubId) continue;
     if (pinned?.sourceClubId && mgr.currentClubId !== pinned.sourceClubId) continue;
-    const club = state.world.clubs[mgr.currentClubId];
+    const club = safeGet(state.world.clubs, mgr.currentClubId);
     if (!club) continue;
 
     const promoteEcho = echoes.find(
       (e) =>
-        e &&
+        isPlainObject(e) &&
         e.chainId === 'causal_mentor_becomes_manager' &&
+        typeof e.id === 'string' &&
         e.id.startsWith('causal_mentor_becomes_manager:promote:') &&
         (e.sourceNpcId === npc.id || e.consequenceManagerId === mgr.id),
     );
@@ -729,7 +681,7 @@ function findFormerClubReceptionCandidate(
 
     const formerClubName = getClubNameById(state, formerClubId);
     const stadiumName =
-      state.world.clubs[formerClubId]?.stadiumName ?? `${formerClubName}主场`;
+      safeGet(state.world.clubs, formerClubId)?.stadiumName ?? `${formerClubName}主场`;
 
     const isOathbreaker = state.player.imprints.some(
       (i) => i.id === 'oathbreaker' && (!i.clubId || i.clubId === formerClubId),
@@ -1159,7 +1111,7 @@ export const CAUSAL_EVENT_TEMPLATES: StoryEventTemplate[] = [
       if (choiceId === 'accept_summons') {
         // Double-check hard gates #77 & #83 before appending offer
         const windowLegal = cand.isFreeAgent || isTransferWindowOpen(s.week);
-        const cooldownClear = (s.negotiationCooldowns?.[cand.club.id] ?? 0) <= s.week;
+        const cooldownClear = (safeGet(s.negotiationCooldowns, cand.club.id) ?? 0) <= s.week;
         if (s.player.retired || s.player.preSignedContract !== null || !windowLegal || !cooldownClear) {
           return {
             summary: '受限于当前转会窗口、冷静期或预签合同规则，这笔邀约未能落地为正式报价。',
@@ -1332,7 +1284,7 @@ export const CAUSAL_EVENT_TEMPLATES: StoryEventTemplate[] = [
     condition: (s) => findInjuredTrophyEchoCandidate(s) !== null,
     build: (s) => {
       const cand = findInjuredTrophyEchoCandidate(s)!;
-      const partLabel = BODY_PART_META[cand.bodyPart].label;
+      const partLabel = safeGet(BODY_PART_META, cand.bodyPart)?.label ?? cand.bodyPart;
       return {
         id: 'causal_injured_trophy_echo',
         priority: 'A',
@@ -1375,7 +1327,7 @@ export const CAUSAL_EVENT_TEMPLATES: StoryEventTemplate[] = [
       if (!cand || hasCausalEcho(s, cand.echoId)) {
         return { summary: '你收下了队医的日常恢复提醒。', succeeded: false, statChanges: log };
       }
-      const partLabel = BODY_PART_META[cand.bodyPart].label;
+      const partLabel = safeGet(BODY_PART_META, cand.bodyPart)?.label ?? cand.bodyPart;
       // #81: Zero secondary injury, zero ACWR load mutation, zero permanent attr loss, zero duplicate trophy
       if (choiceId === 'heed_recovery') {
         adjustMental(s, 'professionalism', 2, log, '职业素养');
@@ -2087,17 +2039,6 @@ export const CAUSAL_EVENT_TEMPLATES: StoryEventTemplate[] = [
 ];
 
 // Keep runtime type linkage checked cleanly
-export const CAUSAL_CHAIN_IDS: readonly CausalChainId[] = [
-  'causal_mentor_summons',
-  'causal_displaced_teammate_reunion',
-  'causal_injured_trophy_echo',
-  'causal_mentor_becomes_manager',
-  'causal_penalty_redemption_arc',
-  'causal_former_club_reception',
-  'causal_academy_letter',
-  'causal_national_hero_return',
-  'causal_red_card_maturity',
-  'causal_decade_rival_respect',
-];
+export const CAUSAL_CHAIN_IDS: readonly CausalChainId[] = CAUSAL_CHAIN_ID_LIST;
 
 export type CausalEventResolution = EventResolutionResult;
