@@ -4,6 +4,9 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
   Dices,
   Eye,
   FileSearch,
@@ -76,6 +79,7 @@ type CreationSubMode = 'deep' | 'quick3' | 'seed';
 export const CreationWizard: React.FC = () => {
   const {
     creationDraft,
+    activeRun2Challenge,
     customPacks,
     updateCreationDraft,
     randomizeDraftName,
@@ -105,6 +109,7 @@ export const CreationWizard: React.FC = () => {
   const [selectedClubId, setSelectedClubId] = useState<string>('');
   const [selectedPackId, setSelectedPackId] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [run2BannerCollapsed, setRun2BannerCollapsed] = useState(false);
 
   const safeNationality = creationDraft?.nationality ?? 'ENG';
   const safePosition = creationDraft?.position ?? 'ST';
@@ -301,6 +306,76 @@ export const CreationWizard: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        {/* Run 2 Challenge Guidance Banner */}
+        {activeRun2Challenge && (
+          <section
+            aria-label="二周目挑战指引"
+            className="mb-5 rounded-2xl border p-3.5 sm:p-4 min-w-0 overflow-hidden"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--accent-gold) 10%, var(--bg-surface))',
+              borderColor: 'color-mix(in srgb, var(--accent-gold) 45%, transparent)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="space-y-1 min-w-0 flex-1">
+                <div
+                  className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--accent-gold)' }}
+                >
+                  <Compass className="h-3.5 w-3.5 shrink-0" />
+                  <span>二周目挑战指引</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <h2 className="text-sm sm:text-base font-black break-words text-[var(--text-primary)]">
+                    {activeRun2Challenge.title}
+                  </h2>
+                  <span
+                    className="rounded px-2 py-0.5 text-[10px] font-semibold shrink-0"
+                    style={{
+                      backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                      color: 'var(--accent-emerald)',
+                    }}
+                  >
+                    已预填：{COUNTRIES_MAP[activeRun2Challenge.suggestedNationality]?.name ?? activeRun2Challenge.suggestedNationality} ·{' '}
+                    {POSITION_META[activeRun2Challenge.suggestedPosition]?.name ?? activeRun2Challenge.suggestedPosition}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRun2BannerCollapsed((v) => !v)}
+                aria-expanded={!run2BannerCollapsed}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {run2BannerCollapsed ? (
+                  <>
+                    展开
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    收起
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+            {!run2BannerCollapsed && (
+              <div className="mt-2.5 pt-2.5 border-t border-[color-mix(in_srgb,var(--accent-gold)_25%,transparent)] space-y-1 text-xs min-w-0">
+                <p className="font-semibold break-words" style={{ color: 'var(--accent-gold)' }}>
+                  {activeRun2Challenge.tagline}
+                </p>
+                <p className="leading-relaxed break-words text-[var(--text-secondary)]">
+                  {activeRun2Challenge.inspirationNote}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)] break-words">
+                  上一世退役档案已安全保留；你仍可自由微调姓名、位置、国籍或使用球探重随。
+                </p>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* ================= STEP 1: Identity & Pitch Position ================= */}
         {step === 1 && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

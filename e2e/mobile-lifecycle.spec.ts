@@ -244,9 +244,48 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
 
     // Reload browser and confirm HoF & retired save persist
     await page.reload();
-    await expect(page.getByText('已退役').first()).toBeVisible();
+    const retiredSlotCard = page
+      .locator('div')
+      .filter({ hasText: '已退役' })
+      .filter({ has: page.getByRole('button', { name: '读取', exact: true }) })
+      .last();
+    await expect(retiredSlotCard).toBeVisible();
     await page.getByRole('button', { name: /传奇殿堂/ }).first().click();
     await expect(page.getByText('林致远').first()).toBeVisible();
+
+    // Return to 继续生涯 list and reload retired save -> unconditionally assert Career Museum + Run 2 Hook -> CreationWizard -> back to title
+    await page.getByRole('button', { name: /继续生涯/ }).first().click();
+    await expect(retiredSlotCard).toBeVisible();
+    await retiredSlotCard.getByRole('button', { name: '读取', exact: true }).click();
+    await page.locator('nav[aria-label="移动端底部导航"] button').nth(5).click();
+    const museumSection = page.locator('section[aria-label="退役生涯博物馆"]');
+    await expect(museumSection).toBeVisible();
+    await expect(museumSection.getByText('人生注脚')).toBeVisible();
+    await expect(museumSection.getByText('生涯最重要的人物')).toBeVisible();
+    await expect(museumSection.getByText('生涯十大时刻时间轴')).toBeVisible();
+    await expect(museumSection.getByText('决定性转折')).toBeVisible();
+    await expect(museumSection.getByText('诚实遗憾与释怀')).toBeVisible();
+    await expect(museumSection.getByText('下一世启程 · 二周目挑战推荐')).toBeVisible();
+    const run2Btn = museumSection.locator('[data-testid="run2-hook-btn"]').first();
+    await expect(run2Btn).toBeVisible();
+    await assertNoHorizontalOverflow(page, '390px Retired Career Museum');
+
+    await run2Btn.click();
+    await expect(page.locator('section[aria-label="二周目挑战指引"]')).toBeVisible();
+    await assertNoHorizontalOverflow(page, '390px CreationWizard Run 2 Banner');
+
+    // Return to title and verify original retired save remains intact, marked 已退役, and reloadable
+    await page.getByRole('button', { name: '返回标题页' }).click();
+    await expect(page.getByRole('heading', { name: /绿茵生涯/ })).toBeVisible();
+    const retiredCardAfterCancel = page
+      .locator('div')
+      .filter({ hasText: '已退役' })
+      .filter({ has: page.getByRole('button', { name: '读取', exact: true }) })
+      .last();
+    await expect(retiredCardAfterCancel).toBeVisible();
+    await retiredCardAfterCancel.getByRole('button', { name: '读取', exact: true }).click();
+    await page.locator('nav[aria-label="移动端底部导航"] button').nth(5).click();
+    await expect(page.locator('section[aria-label="退役生涯博物馆"]')).toBeVisible();
 
     expect(errors).toEqual([]);
     await context.close();
@@ -302,7 +341,15 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
       await page.getByRole('button', { name: /主动宣布退役|退役归档/ }).first().click();
       await page.getByRole('button', { name: /确认.*退役|确认正式挂靴/ }).first().click();
       await expect(page.getByText('[已退役归档]')).toBeVisible();
-      await assertNoHorizontalOverflow(page, `${vp.name} Stealth Retired`);
+      const stealthMuseum = page.locator('section[aria-label="退役生涯博物馆"]');
+      await expect(stealthMuseum).toBeVisible();
+      const stealthRun2Btn = stealthMuseum.locator('[data-testid="run2-hook-btn"]').first();
+      await expect(stealthRun2Btn).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${vp.name} Stealth Retired Museum`);
+
+      await stealthRun2Btn.click();
+      await expect(page.locator('section[aria-label="二周目挑战指引"]')).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${vp.name} Stealth Run 2 CreationWizard`);
 
       expect(errors).toEqual([]);
       await context.close();

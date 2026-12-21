@@ -27,6 +27,8 @@ import {
   weekToCalendarLabel,
 } from '../../engine/constants';
 import { COUNTRIES_MAP } from '../../data/countries';
+import { safeGet } from '../../engine/safeLookup';
+import { sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
 import { useGameStore, type ActiveTab } from '../../store/useGameStore';
 import { LeftDossier } from './LeftDossier';
 import { StealthTableView, type StealthTab } from '../common/StealthTableView';
@@ -112,6 +114,7 @@ export const AppShell: React.FC = () => {
     walkAwayDeal,
     performLockerRoomAction,
     confirmSeasonSummary,
+    startRun2FromChallenge,
   } = useGameStore();
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
@@ -265,14 +268,16 @@ export const AppShell: React.FC = () => {
   const { player, world, season, week } = game;
   const registeredClubId = getRegisteredClubId(player);
   const isFreeAgent = registeredClubId === null;
-  const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
-  const league = club ? world.leagues[club.leagueId] : undefined;
+  const club = registeredClubId ? safeGet(world.clubs, registeredClubId) : undefined;
+  const league = club ? safeGet(world.leagues, club.leagueId) : undefined;
   const currentClubMentorCount = registeredClubId
     ? game.relationships.filter(
         (r) => r.type === 'mentor' && r.clubId === registeredClubId && !r.retiredToManagerId,
       ).length
     : 0;
-  const country = COUNTRIES_MAP[player.nationality];
+  const country = safeGet(COUNTRIES_MAP, player.nationality);
+  const safeNationalityLabel =
+    country?.name ?? sanitizeOptionalDisplayText(player.nationality) ?? '未知';
   const seasonLabel = formatSeasonLabel(season);
   const calendarLabel = weekToCalendarLabel(season, week);
   const summerOpen = isSummerWindow(week);
@@ -424,10 +429,11 @@ export const AppShell: React.FC = () => {
     return (
       <>
         <StealthTableView
+          game={game}
           season={season}
           week={week}
           playerName={player.name}
-          nationalityLabel={country?.name ?? player.nationality}
+          nationalityLabel={safeNationalityLabel}
           position={player.position}
           age={player.age}
           ovr={player.ovr}
@@ -471,11 +477,31 @@ export const AppShell: React.FC = () => {
           upcomingFixtures={upcomingFixtures}
           recentNews={recentNews}
           seasonStatsSummary={{
-            appearances: player.currentSeasonStats.appearances,
-            starts: player.currentSeasonStats.starts,
-            goals: player.currentSeasonStats.goals,
-            assists: player.currentSeasonStats.assists,
-            avgRating: player.currentSeasonStats.avgRating,
+            appearances:
+              typeof player.currentSeasonStats?.appearances === 'number' &&
+              Number.isFinite(player.currentSeasonStats.appearances)
+                ? player.currentSeasonStats.appearances
+                : 0,
+            starts:
+              typeof player.currentSeasonStats?.starts === 'number' &&
+              Number.isFinite(player.currentSeasonStats.starts)
+                ? player.currentSeasonStats.starts
+                : 0,
+            goals:
+              typeof player.currentSeasonStats?.goals === 'number' &&
+              Number.isFinite(player.currentSeasonStats.goals)
+                ? player.currentSeasonStats.goals
+                : 0,
+            assists:
+              typeof player.currentSeasonStats?.assists === 'number' &&
+              Number.isFinite(player.currentSeasonStats.assists)
+                ? player.currentSeasonStats.assists
+                : 0,
+            avgRating:
+              typeof player.currentSeasonStats?.avgRating === 'number' &&
+              Number.isFinite(player.currentSeasonStats.avgRating)
+                ? player.currentSeasonStats.avgRating
+                : 0,
           }}
           canAdvance={canAdvance}
           activeTab={stealthTab}
@@ -508,6 +534,7 @@ export const AppShell: React.FC = () => {
           onExportBackup={handleExportBackup}
           onExportShareReport={handleExportShareReport}
           onReturnToTitle={returnToTitle}
+          onStartRun2Challenge={startRun2FromChallenge}
           onExitStealth={toggleStealthMode}
           onSave={() => setSaveModalOpen(true)}
         >

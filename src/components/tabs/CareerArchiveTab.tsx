@@ -1,9 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   Award,
   BookOpen,
   Calendar,
+  CheckCircle2,
   CloudRain,
+  Compass,
   Crown,
   Flag,
   GitBranch,
@@ -13,11 +17,24 @@ import {
   Sparkles,
   Star,
   Trophy,
+  Users,
 } from 'lucide-react';
 import type { CareerMatchMemory, CareerMemoryTag, SeasonStats, TrophyRecord } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
 import { formatSeasonLabel, POSITION_META } from '../../engine/constants';
 import { summarizeCareerMemories } from '../../engine/careerMemories';
+import {
+  buildCareerMuseum,
+  sanitizeDisplayCareerMemories,
+  sanitizeDisplayCausalEchoes,
+  sanitizeDisplayInt,
+  sanitizeDisplayMilestones,
+  sanitizeDisplayTrophies,
+  sanitizeOptionalDisplayText,
+  type CareerMuseumMoment,
+  type Run2ChallengeHook,
+} from '../../engine/careerMuseum';
+import { safeGet } from '../../engine/safeLookup';
 import { getStoryArcSummaries } from '../../engine/narrativeEngine';
 import { useGameStore } from '../../store/useGameStore';
 
@@ -50,33 +67,110 @@ const RETIRE_REASONS = [
   '功成名就，追寻教练与管理层理想',
 ];
 
+const MUSEUM_TONE_COLOR: Record<CareerMuseumMoment['tone'], string> = {
+  gold: 'var(--accent-gold)',
+  emerald: 'var(--accent-emerald)',
+  sky: 'var(--accent-sky)',
+  amber: 'var(--accent-amber)',
+  crimson: 'var(--accent-crimson)',
+};
+
 export const CareerArchiveTab: React.FC = () => {
   const game = useGameStore((s) => s.game);
   const lastHallOfFameEntry = useGameStore((s) => s.lastHallOfFameEntry);
   const retireCareer = useGameStore((s) => s.retireCareer);
   const returnToTitle = useGameStore((s) => s.returnToTitle);
+  const startRun2FromChallenge = useGameStore((s) => s.startRun2FromChallenge);
 
   const [confirmRetire, setConfirmRetire] = useState(false);
   const [retireReason, setRetireReason] = useState(RETIRE_REASONS[0]);
   const [retiring, setRetiring] = useState(false);
+  const [launchingHookId, setLaunchingHookId] = useState<string | null>(null);
+
+  const careerMuseum = useMemo(
+    () => (game && game.player.retired ? buildCareerMuseum(game) : null),
+    [game],
+  );
 
   const storyArcs = useMemo(() => (game ? getStoryArcSummaries(game) : []), [game]);
-  const memorySummary = useMemo(
-    () => summarizeCareerMemories(game?.player.careerMemories),
+  const safeMemories = useMemo(
+    () => sanitizeDisplayCareerMemories(game?.player.careerMemories),
     [game?.player.careerMemories],
   );
+  const memorySummary = useMemo(
+    () => summarizeCareerMemories(safeMemories),
+    [safeMemories],
+  );
   const causalEchoes = useMemo(
-    () => [...(game?.causalEchoes ?? [])].reverse(),
+    () => [...sanitizeDisplayCausalEchoes(game?.causalEchoes)].reverse(),
     [game?.causalEchoes],
+  );
+  const safeTrophies = useMemo(
+    () => sanitizeDisplayTrophies(game?.trophies),
+    [game?.trophies],
+  );
+  const safeMilestones = useMemo(
+    () => sanitizeDisplayMilestones(game?.milestones),
+    [game?.milestones],
+  );
+  const safeRetirementReason = useMemo(
+    () => sanitizeOptionalDisplayText(game?.player.retirementReason),
+    [game?.player.retirementReason],
+  );
+  const safeRetirementBiography = useMemo(
+    () => sanitizeOptionalDisplayText(game?.player.retirementBiography),
+    [game?.player.retirementBiography],
   );
 
   const combinedRows: (SeasonStats & { isCurrent?: boolean })[] = useMemo(() => {
     if (!game) return [];
-    const hist = game.seasonHistory.map((s) => ({ ...s, isCurrent: false }));
+    const safeNum = (v: unknown, fallback = 0): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    const fallbackAge = sanitizeDisplayInt(game.player.age, 18, 14, 99);
+    const fallbackOvr = sanitizeDisplayInt(game.player.ovr, 60, 1, 99);
+    const sanitizeRow = (
+      raw: SeasonStats,
+      isCurrent: boolean,
+    ): SeasonStats & { isCurrent?: boolean } => ({
+      season: sanitizeDisplayInt(raw.season, game.season, 1950, 9999),
+      age: sanitizeDisplayInt(raw.age, fallbackAge, 14, 99),
+      clubId: typeof raw.clubId === 'string' ? raw.clubId : '',
+      clubName: sanitizeOptionalDisplayText(raw.clubName) ?? '未知球队',
+      leagueId: typeof raw.leagueId === 'string' ? raw.leagueId : '',
+      leagueName: sanitizeOptionalDisplayText(raw.leagueName) ?? '—',
+      isLoan: Boolean(raw.isLoan),
+      appearances: Math.max(0, Math.round(safeNum(raw.appearances, 0))),
+      starts: Math.max(0, Math.round(safeNum(raw.starts, 0))),
+      minutes: Math.max(0, Math.round(safeNum(raw.minutes, 0))),
+      goals: Math.max(0, Math.round(safeNum(raw.goals, 0))),
+      assists: Math.max(0, Math.round(safeNum(raw.assists, 0))),
+      xg: Math.max(0, safeNum(raw.xg, 0)),
+      xa: Math.max(0, safeNum(raw.xa, 0)),
+      avgRating: Math.max(0, safeNum(raw.avgRating, 0)),
+      manOfTheMatch: Math.max(0, Math.round(safeNum(raw.manOfTheMatch, 0))),
+      yellowCards: Math.max(0, Math.round(safeNum(raw.yellowCards, 0))),
+      redCards: Math.max(0, Math.round(safeNum(raw.redCards, 0))),
+      cleanSheets: Math.max(0, Math.round(safeNum(raw.cleanSheets, 0))),
+      trophies: Array.isArray(raw.trophies)
+        ? raw.trophies.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [],
+      leaguePosition: sanitizeDisplayInt(raw.leaguePosition, 1, 1, 30),
+      endOvr: sanitizeDisplayInt(raw.endOvr, fallbackOvr, 1, 99),
+      nationalCaps: Math.max(0, Math.round(safeNum(raw.nationalCaps, 0))),
+      nationalGoals: Math.max(0, Math.round(safeNum(raw.nationalGoals, 0))),
+      isCurrent,
+    });
+
+    const hist = (Array.isArray(game.seasonHistory) ? game.seasonHistory : [])
+      .filter((s): s is SeasonStats => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+      .map((s) => sanitizeRow(s, false));
     const cur = game.player.currentSeasonStats;
-    const alreadyIn = hist.some((s) => s.season === cur.season && s.clubId === cur.clubId);
-    if (!game.player.retired && !alreadyIn) {
-      hist.push({ ...cur, isCurrent: true });
+    if (cur && typeof cur === 'object' && !Array.isArray(cur)) {
+      const safeCur = sanitizeRow(cur, true);
+      const alreadyIn = hist.some((s) => s.season === safeCur.season && s.clubId === safeCur.clubId);
+      if (!game.player.retired && !alreadyIn) {
+        hist.push(safeCur);
+      }
     }
     return hist;
   }, [game]);
@@ -116,14 +210,25 @@ export const CareerArchiveTab: React.FC = () => {
 
   if (!game) return null;
 
-  const { player, trophies, milestones } = game;
+  const { player } = game;
+  const trophies = safeTrophies;
+  const milestones = safeMilestones;
   const legendaryTrophies = trophies.filter((t) => t.tier === 'legendary');
   const majorTrophies = trophies.filter((t) => t.tier === 'major' || t.tier === 'minor');
   const individualTrophies = trophies.filter((t) => t.tier === 'individual');
 
   const hofCard = lastHallOfFameEntry;
-  const countryName = COUNTRIES_MAP[player.nationality]?.name ?? player.nationality;
-  const posName = POSITION_META[player.position]?.name ?? player.position;
+  const safePlayerName = sanitizeOptionalDisplayText(player.name) ?? '无名球员';
+  const safePlayerAge = sanitizeDisplayInt(player.age, 18, 14, 99);
+  const safeNatCaps = sanitizeDisplayInt(player.nationalTeamCaps, 0, 0, 500);
+  const safeNatGoals = sanitizeDisplayInt(player.nationalTeamGoals, 0, 0, 500);
+  const safeNatAssists = sanitizeDisplayInt(player.nationalTeamAssists, 0, 0, 500);
+  const countryName =
+    safeGet(COUNTRIES_MAP, player.nationality)?.name ??
+    (sanitizeOptionalDisplayText(player.nationality) ?? '未知');
+  const posName =
+    safeGet(POSITION_META, player.position)?.name ??
+    (sanitizeOptionalDisplayText(player.position) ?? '未知');
 
   const handleRetire = async () => {
     if (retiring) return;
@@ -133,6 +238,16 @@ export const CareerArchiveTab: React.FC = () => {
       setConfirmRetire(false);
     } finally {
       setRetiring(false);
+    }
+  };
+
+  const handleStartRun2 = async (hook: Run2ChallengeHook) => {
+    if (launchingHookId !== null) return;
+    setLaunchingHookId(hook.id);
+    try {
+      await startRun2FromChallenge(hook);
+    } finally {
+      setLaunchingHookId(null);
     }
   };
 
@@ -157,17 +272,21 @@ export const CareerArchiveTab: React.FC = () => {
           {icon}
           {title}
         </span>
-        {memory && (
-          <span
-            className="rounded px-1.5 py-0.5 text-[10px] font-bold"
-            style={{
-              backgroundColor: `color-mix(in srgb, ${MEMORY_TAG_META[memory.tag]?.color ?? accent} 16%, transparent)`,
-              color: MEMORY_TAG_META[memory.tag]?.color ?? accent,
-            }}
-          >
-            {MEMORY_TAG_META[memory.tag]?.label ?? memory.tag}
-          </span>
-        )}
+        {memory && (() => {
+          const meta = safeGet(MEMORY_TAG_META, memory.tag);
+          const tagColor = meta?.color ?? accent;
+          return (
+            <span
+              className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+              style={{
+                backgroundColor: `color-mix(in srgb, ${tagColor} 16%, transparent)`,
+                color: tagColor,
+              }}
+            >
+              {meta?.label ?? memory.tag}
+            </span>
+          );
+        })()}
       </div>
       {memory ? (
         <div className="space-y-1.5">
@@ -254,10 +373,10 @@ export const CareerArchiveTab: React.FC = () => {
                 <span>退役人物志 · LEGENDARY FAREWELL</span>
               </div>
               <h2 className="text-2xl sm:text-3xl font-black tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {player.name} 绿茵谢幕专刊
+                {safePlayerName} 绿茵谢幕专刊
               </h2>
               <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                {countryName} · {posName} · {player.age} 岁挂靴 · {player.retirementReason ?? '在掌声中告别赛场'}
+                {countryName} · {posName} · {safePlayerAge} 岁挂靴 · {safeRetirementReason ?? '在掌声中告别赛场'}
               </p>
             </div>
             {hofCard && (
@@ -282,7 +401,7 @@ export const CareerArchiveTab: React.FC = () => {
           </div>
 
           <div className="p-6 space-y-5">
-            {player.retirementBiography && (
+            {safeRetirementBiography && (
               <div
                 className="rounded-xl border-l-4 p-5 text-sm sm:text-[15px] leading-8 whitespace-pre-line"
                 style={{
@@ -291,7 +410,7 @@ export const CareerArchiveTab: React.FC = () => {
                   color: 'var(--text-primary)',
                 }}
               >
-                {player.retirementBiography}
+                {safeRetirementBiography}
               </div>
             )}
 
@@ -300,7 +419,7 @@ export const CareerArchiveTab: React.FC = () => {
                 { label: '总出场', value: String(totals.appearances) },
                 { label: '总进球', value: String(totals.goals), color: 'var(--accent-emerald)' },
                 { label: '总助攻', value: String(totals.assists), color: 'var(--accent-sky)' },
-                { label: '国家队出场', value: String(player.nationalTeamCaps) },
+                { label: '国家队出场', value: String(safeNatCaps) },
                 { label: '奖杯总数', value: String(trophies.length), color: 'var(--accent-gold)' },
               ].map((stat) => (
                 <div
@@ -369,9 +488,9 @@ export const CareerArchiveTab: React.FC = () => {
                       >
                         {echo.echoSummary}
                       </p>
-                      {echo.choiceLabel && (
+                      {sanitizeOptionalDisplayText(echo.choiceLabel) && (
                         <div className="text-[10.5px] break-words" style={{ color: 'var(--accent-emerald)' }}>
-                          抉择：{echo.choiceLabel}
+                          抉择：{sanitizeOptionalDisplayText(echo.choiceLabel)}
                         </div>
                       )}
                     </div>
@@ -395,6 +514,402 @@ export const CareerArchiveTab: React.FC = () => {
         </div>
       )}
 
+      {/* Read-Only Retired Career Museum */}
+      {player.retired && careerMuseum && (
+        <section
+          aria-label="退役生涯博物馆"
+          className="rounded-2xl border p-4 sm:p-6 space-y-5 min-w-0 overflow-hidden"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'color-mix(in srgb, var(--accent-gold) 38%, var(--border-subtle))',
+          }}
+        >
+          {/* Epitaph Header Card */}
+          <div
+            className="rounded-xl border p-4 sm:p-5 space-y-4 min-w-0"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+            }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+              <div className="space-y-1 min-w-0 flex-1">
+                <div
+                  className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.2em]"
+                  style={{ color: 'var(--accent-gold)' }}
+                >
+                  <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span className="break-words">退役生涯博物馆 · CAREER MUSEUM</span>
+                </div>
+                <h3
+                  className="text-xl sm:text-2xl font-black tracking-tight break-words"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {careerMuseum.ordinaryHeroTitle}
+                </h3>
+                <p
+                  className="text-xs tabular-nums break-words"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {careerMuseum.playerName} · {careerMuseum.careerSpanLabel}
+                </p>
+              </div>
+              <div
+                className="rounded-xl border px-3.5 py-2 text-center shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'color-mix(in srgb, var(--accent-gold) 35%, transparent)',
+                }}
+              >
+                <div className="text-[10px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  场均评分
+                </div>
+                <div
+                  className="text-lg font-black tabular-nums leading-tight mt-0.5"
+                  style={{ color: 'var(--accent-gold)' }}
+                >
+                  {careerMuseum.careerAvgRatingLabel}
+                </div>
+              </div>
+            </div>
+
+            <blockquote
+              className="rounded-lg border-l-4 px-4 py-3 text-xs sm:text-sm leading-7 break-words"
+              style={{
+                borderLeftColor: 'var(--accent-gold)',
+                backgroundColor: 'var(--bg-surface)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {careerMuseum.epitaph}
+            </blockquote>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+              <div
+                className="rounded-lg border p-3.5 space-y-1.5 min-w-0"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="text-xs font-extrabold" style={{ color: 'var(--accent-sky)' }}>
+                  谁还记得我
+                </div>
+                <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                  {careerMuseum.whoRemembersMe}
+                </p>
+              </div>
+              <div
+                className="rounded-lg border p-3.5 space-y-1.5 min-w-0"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="text-xs font-extrabold" style={{ color: 'var(--accent-emerald)' }}>
+                  我留下了什么
+                </div>
+                <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                  {careerMuseum.whatILeftBehind}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Human Footnotes */}
+          <div className="space-y-2.5 min-w-0">
+            <h4 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+              人生注脚
+            </h4>
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 min-w-0">
+              {careerMuseum.humanFootnotes.map((fn, idx) => (
+                <div
+                  key={`${fn.label}-${idx}`}
+                  className="rounded-xl border p-3 space-y-1 min-w-0"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="text-[11px] font-semibold break-words" style={{ color: 'var(--text-muted)' }}>
+                    {fn.label}
+                  </div>
+                  <div
+                    className="text-sm sm:text-base font-black tabular-nums break-words"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {fn.value}
+                  </div>
+                  <p className="text-[11px] leading-snug break-words" style={{ color: 'var(--text-secondary)' }}>
+                    {fn.note}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Key People */}
+          <div className="space-y-2.5 min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Users className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-sky)' }} />
+              <h4 className="text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                生涯最重要的人物
+              </h4>
+            </div>
+            {careerMuseum.keyPeople.length === 0 ? (
+              <div
+                className="rounded-xl border border-dashed px-4 py-5 text-center text-xs break-words"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+              >
+                这段档案暂未记录到长期并肩或交锋的关键人物，我们保持诚实留白。
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 min-w-0">
+                {careerMuseum.keyPeople.map((person) => (
+                  <div
+                    key={person.id}
+                    className="rounded-xl border p-3.5 space-y-2 min-w-0"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-1.5 min-w-0">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold break-words" style={{ color: 'var(--text-primary)' }}>
+                          {person.name}
+                        </div>
+                        <div className="text-[11px] break-words" style={{ color: 'var(--accent-sky)' }}>
+                          {person.roleLabel}
+                        </div>
+                      </div>
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold shrink-0 tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {person.seasonsTogetherLabel}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-medium break-words" style={{ color: 'var(--text-secondary)' }}>
+                      {person.clubOrContext}
+                    </div>
+                    <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
+                      {person.relationNote}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Career Top 10 Timeline */}
+          <div className="space-y-2.5 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Milestone className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-emerald)' }} />
+                <h4 className="text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                  生涯十大时刻时间轴
+                </h4>
+              </div>
+              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {careerMuseum.timeline.length} 个真实节点
+              </span>
+            </div>
+            {careerMuseum.timeline.length === 0 ? (
+              <div
+                className="rounded-xl border border-dashed px-4 py-5 text-center text-xs break-words"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+              >
+                这段生涯暂未留下可编年的正式赛事时刻。
+              </div>
+            ) : (
+              <div className="relative space-y-2.5 pl-4 min-w-0">
+                <div
+                  className="absolute left-1.5 top-2 bottom-2 w-0.5"
+                  style={{ backgroundColor: 'var(--border-strong)' }}
+                />
+                {careerMuseum.timeline.map((m) => {
+                  const accent = MUSEUM_TONE_COLOR[m.tone] ?? 'var(--text-secondary)';
+                  return (
+                    <div key={m.id} className="relative min-w-0">
+                      <span
+                        className="absolute -left-[13px] top-2.5 h-2.5 w-2.5 rounded-full border-2"
+                        style={{ backgroundColor: accent, borderColor: 'var(--bg-surface)' }}
+                      />
+                      <div
+                        className="rounded-xl border p-3 space-y-1 min-w-0"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0"
+                              style={{
+                                backgroundColor: `color-mix(in srgb, ${accent} 16%, transparent)`,
+                                color: accent,
+                              }}
+                            >
+                              {m.tag}
+                            </span>
+                            <span className="text-xs font-bold break-words" style={{ color: 'var(--text-primary)' }}>
+                              {m.title}
+                            </span>
+                          </div>
+                          <span className="text-[11px] tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            {m.hasExactWeek === true
+                              ? `${formatSeasonLabel(m.season)} W${m.week}`
+                              : formatSeasonLabel(m.season)}
+                          </span>
+                        </div>
+                        <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                          {m.detail}
+                        </p>
+                        {m.clubOrTeam && (
+                          <div className="text-[10.5px] break-words" style={{ color: 'var(--text-muted)' }}>
+                            {m.clubOrTeam}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Turning Points & Honest Regrets */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+            <div
+              className="rounded-xl border p-4 space-y-2.5 min-w-0"
+              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center gap-1.5 text-xs font-extrabold" style={{ color: 'var(--accent-emerald)' }}>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>决定性转折</span>
+              </div>
+              {careerMuseum.turningPoints.length === 0 ? (
+                <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-muted)' }}>
+                  这段生涯以平稳节奏走完，未形成剧烈的戏剧性拐点。
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {careerMuseum.turningPoints.map((tp, idx) => (
+                    <li
+                      key={idx}
+                      className="text-xs leading-relaxed break-words flex items-start gap-2"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <span className="shrink-0 mt-0.5 font-bold" style={{ color: 'var(--accent-emerald)' }}>
+                        ·
+                      </span>
+                      <span className="min-w-0 break-words">{tp}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div
+              className="rounded-xl border p-4 space-y-2.5 min-w-0"
+              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center gap-1.5 text-xs font-extrabold" style={{ color: 'var(--accent-amber)' }}>
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>诚实遗憾与释怀</span>
+              </div>
+              {careerMuseum.honestRegrets.length > 0 && (
+                <ul className="space-y-2">
+                  {careerMuseum.honestRegrets.map((rg, idx) => (
+                    <li
+                      key={idx}
+                      className="text-xs leading-relaxed break-words flex items-start gap-2"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      <span className="shrink-0 mt-0.5 font-bold" style={{ color: 'var(--accent-amber)' }}>
+                        ·
+                      </span>
+                      <span className="min-w-0 break-words">{rg}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p
+                className="text-[11.5px] leading-relaxed rounded-lg border px-3 py-2 break-words"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {careerMuseum.regretResolutionNote}
+              </p>
+            </div>
+          </div>
+
+          {/* Run 2 Challenge Hooks */}
+          <div className="space-y-2.5 min-w-0 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Compass className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
+                <h4 className="text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                  下一世启程 · 二周目挑战推荐
+                </h4>
+              </div>
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                保留当前退役档案，开启全新独立世界线
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+              {careerMuseum.run2Hooks.map((hook) => {
+                const posLabel =
+                  safeGet(POSITION_META, hook.suggestedPosition)?.name ?? hook.suggestedPosition;
+                const natLabel =
+                  safeGet(COUNTRIES_MAP, hook.suggestedNationality)?.name ?? hook.suggestedNationality;
+                const isLaunching = launchingHookId === hook.id;
+                return (
+                  <div
+                    key={hook.id}
+                    className="rounded-xl border p-4 flex flex-col justify-between gap-3 min-w-0"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, var(--border-subtle))',
+                    }}
+                  >
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
+                        <h5 className="text-sm font-black break-words min-w-0" style={{ color: 'var(--text-primary)' }}>
+                          {hook.title}
+                        </h5>
+                        <span
+                          className="rounded px-2 py-0.5 text-[10px] font-semibold shrink-0"
+                          style={{
+                            backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
+                            color: 'var(--accent-emerald)',
+                          }}
+                        >
+                          {natLabel} · {posLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold break-words" style={{ color: 'var(--accent-gold)' }}>
+                        {hook.tagline}
+                      </p>
+                      <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                        {hook.inspirationNote}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="run2-hook-btn"
+                      disabled={launchingHookId !== null}
+                      onClick={() => void handleStartRun2(hook)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-opacity hover:opacity-90"
+                      style={{ backgroundColor: 'var(--accent-emerald)', color: '#062016' }}
+                    >
+                      <span>{isLaunching ? '正在准备新档...' : '以此挑战开启下一世'}</span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Active Career Header */}
       <div
         className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-5"
@@ -406,10 +921,10 @@ export const CareerArchiveTab: React.FC = () => {
             <span>生涯档案室 · CAREER ARCHIVE</span>
           </div>
           <h2 className="text-xl font-extrabold" style={{ color: 'var(--text-primary)' }}>
-            {player.name} 的职业履历
+            {safePlayerName} 的职业履历
           </h2>
           <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-            {countryName} · {posName} · 国家队 {player.nationalTeamCaps} 场 / {player.nationalTeamGoals} 球 / {player.nationalTeamAssists} 助
+            {countryName} · {posName} · 国家队 {safeNatCaps} 场 / {safeNatGoals} 球 / {safeNatAssists} 助
           </p>
         </div>
 
@@ -656,7 +1171,7 @@ export const CareerArchiveTab: React.FC = () => {
             </h3>
           </div>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            已铭记 {player.careerMemories?.length ?? 0} 段关键夜晚
+            已铭记 {safeMemories.length} 段关键夜晚
           </span>
         </div>
 
@@ -691,7 +1206,7 @@ export const CareerArchiveTab: React.FC = () => {
           ) : (
             <div className="space-y-2">
               {memorySummary.topFiveMatches.map((mem, idx) => {
-                const tagMeta = MEMORY_TAG_META[mem.tag] ?? {
+                const tagMeta = safeGet(MEMORY_TAG_META, mem.tag) ?? {
                   label: mem.tag,
                   color: 'var(--text-secondary)',
                 };
@@ -825,7 +1340,7 @@ export const CareerArchiveTab: React.FC = () => {
                     {echo.echoSummary}
                   </p>
                 </div>
-                {echo.choiceLabel && (
+                {sanitizeOptionalDisplayText(echo.choiceLabel) && (
                   <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span
                       className="rounded px-2 py-0.5 font-semibold break-words"
@@ -834,7 +1349,7 @@ export const CareerArchiveTab: React.FC = () => {
                         backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
                       }}
                     >
-                      玩家抉择：{echo.choiceLabel}
+                      玩家抉择：{sanitizeOptionalDisplayText(echo.choiceLabel)}
                     </span>
                   </div>
                 )}
@@ -868,7 +1383,10 @@ export const CareerArchiveTab: React.FC = () => {
                 style={{ backgroundColor: 'var(--border-strong)' }}
               />
               {[...milestones].reverse().map((m, idx) => {
-                const badge = MILESTONE_LABELS[m.category] ?? { label: '纪事', color: 'var(--text-secondary)' };
+                const badge = safeGet(MILESTONE_LABELS, m.category) ?? {
+                  label: '纪事',
+                  color: 'var(--text-secondary)',
+                };
                 return (
                   <div key={`${m.season}-${m.week}-${idx}`} className="relative">
                     <span

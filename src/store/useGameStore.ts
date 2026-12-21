@@ -16,13 +16,26 @@ import type {
   HallOfFameEntry,
   LifestyleTier,
   PacingPreset,
+  PlayerCompetitionStats,
   SaveSlotSummary,
+  SeasonStats,
   ThemeMode,
   TrainingFocus,
   TrainingIntensity,
   WinterExitPath,
 } from '../engine/types';
-import { SeededRNG } from '../engine/prng';
+import { SeededRNG, generateReadableSeed } from '../engine/prng';
+import { getRolesByPosition } from '../data/rolesAndTraits';
+import {
+  buildCareerMuseum,
+  isValidRun2ChallengeHook,
+  matchesRun2ChallengeHook,
+  sanitizeDisplayCareerMemories,
+  sanitizeDisplayCausalEchoes,
+  sanitizeDisplayMilestones,
+  sanitizeDisplayTrophies,
+  type Run2ChallengeHook,
+} from '../engine/careerMuseum';
 import type { PrivateStaffType } from '../engine/contractAndTransfer';
 import {
   createGameStateFromDraft,
@@ -123,6 +136,7 @@ export interface GameStoreState {
   // Core state
   game: GameState | null;
   creationDraft: CreationDraft | null;
+  activeRun2Challenge: Run2ChallengeHook | null;
   activeTab: ActiveTab;
   theme: ThemeMode;
   saveSlots: SaveSlotSummary[];
@@ -169,6 +183,7 @@ export interface GameStoreState {
   rerollCreationScout: (dimension?: 'all' | 'talent' | 'origin' | 'offers') => void;
   getQuickThreeCandidates: (mode?: GameMode, startYear?: number, seed?: string) => CreationDraft[];
   selectQuickCandidate: (draft: CreationDraft) => void;
+  startRun2FromChallenge: (hook: Run2ChallengeHook) => Promise<boolean>;
   confirmCreateCareer: (chosenClubId: string, customPack?: CustomWorldPack) => Promise<void>;
   cancelCreation: () => void;
 
@@ -222,6 +237,8 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let scheduledSaveId: string | null = null;
 let toastCounter = 0;
 let saveSyncSubscribed = false;
+let careerTransitionInFlight = false;
+let careerTransitionToken = 0;
 
 export interface PersistResult {
   ok: boolean;
@@ -405,6 +422,7 @@ export const useGameStore = create<GameStoreState>()(
     return {
       game: null,
       creationDraft: null,
+      activeRun2Challenge: null,
       activeTab: 'hub',
       theme: readInitialTheme(),
       saveSlots: [],
@@ -718,62 +736,75 @@ export const useGameStore = create<GameStoreState>()(
       },
 
       loadSave: async (saveId) => {
-        if (get().game) {
-          const canExit = await get().guardCareerExit();
-          if (!canExit) return false;
-        }
-        const expectedGameRef = get().game;
-        const expectedSaveId = expectedGameRef?.saveId ?? null;
-        const expectedRev = get().pendingSaveRevision;
-        const expectedTargetRev = getPersistenceSnapshot(saveId).pendingRevision;
+        if (careerTransitionInFlight) return false;
+        careerTransitionInFlight = true;
+        const myToken = ++careerTransitionToken;
+        try {
+          if (get().game) {
+            const canExit = await get().guardCareerExit();
+            if (!canExit || careerTransitionToken !== myToken) return false;
+          }
+          const expectedGameRef = get().game;
+          const expectedSaveId = expectedGameRef?.saveId ?? null;
+          const expectedRev = get().pendingSaveRevision;
+          const expectedTargetRev = getPersistenceSnapshot(saveId).pendingRevision;
 
-        const loaded = await loadGameSlot(saveId);
-        if (!loaded) {
-          get().pushToast('未找到指定存档。', 'danger');
-          return false;
-        }
+          const loaded = await loadGameSlot(saveId);
+          if (!loaded) {
+            if (careerTransitionToken === myToken) {
+              get().pushToast('未找到指定存档。', 'danger');
+            }
+            return false;
+          }
 
-        // Final async concurrency check before replacing active game (#68)
-        const nowGame = get().game;
-        const nowRev = get().pendingSaveRevision;
-        const snap = getPersistenceSnapshot(loaded.saveId);
-        if (
-          nowGame !== expectedGameRef ||
-          (nowGame?.saveId ?? null) !== expectedSaveId ||
-          nowRev !== expectedRev ||
-          snap.pendingRevision !== expectedTargetRev
-        ) {
+          // Final async concurrency check before replacing active game (#68)
+          const nowGame = get().game;
+          const nowRev = get().pendingSaveRevision;
+          const snap = getPersistenceSnapshot(loaded.saveId);
+          if (
+            careerTransitionToken !== myToken ||
+            nowGame !== expectedGameRef ||
+            (nowGame?.saveId ?? null) !== expectedSaveId ||
+            nowRev !== expectedRev ||
+            snap.pendingRevision !== expectedTargetRev
+          ) {
+            set((s) => {
+              s.toasts = [
+                ...s.toasts.slice(-4),
+                makeToast('读档期间检测到并发状态修改，已取消切换以防覆盖最新进度。', 'warning'),
+              ];
+            });
+            return false;
+          }
+
+          if (loaded.player.retired) {
+            markPersistenceSlotRetired(loaded.saveId);
+          }
+
           set((s) => {
+            s.game = loaded;
+            s.creationDraft = null;
+            s.activeRun2Challenge = null;
+            s.activeTab = loaded.activeLiveMatch ? 'match' : 'hub';
+            s.lastAdvanceNotice = null;
+            s.lastHallOfFameEntry = null;
+            s.pendingSaveRevision = snap.pendingRevision;
+            s.persistedSaveRevision = snap.persistedRevision;
+            s.lastSuccessfulSaveAt =
+              snap.lastPersistentSaveAt ??
+              (isPersistentStorageAvailable() ? (loaded.lastUpdatedAt ?? null) : null);
+            s.lastSaveError = snap.lastError;
             s.toasts = [
               ...s.toasts.slice(-4),
-              makeToast('读档期间检测到并发状态修改，已取消切换以防覆盖最新进度。', 'warning'),
+              makeToast(`已读取 ${loaded.player.name} 的生涯存档。`, 'success'),
             ];
           });
-          return false;
+          return true;
+        } finally {
+          if (careerTransitionToken === myToken) {
+            careerTransitionInFlight = false;
+          }
         }
-
-        if (loaded.player.retired) {
-          markPersistenceSlotRetired(loaded.saveId);
-        }
-
-        set((s) => {
-          s.game = loaded;
-          s.creationDraft = null;
-          s.activeTab = loaded.activeLiveMatch ? 'match' : 'hub';
-          s.lastAdvanceNotice = null;
-          s.lastHallOfFameEntry = null;
-          s.pendingSaveRevision = snap.pendingRevision;
-          s.persistedSaveRevision = snap.persistedRevision;
-          s.lastSuccessfulSaveAt =
-            snap.lastPersistentSaveAt ??
-            (isPersistentStorageAvailable() ? (loaded.lastUpdatedAt ?? null) : null);
-          s.lastSaveError = snap.lastError;
-          s.toasts = [
-            ...s.toasts.slice(-4),
-            makeToast(`已读取 ${loaded.player.name} 的生涯存档。`, 'success'),
-          ];
-        });
-        return true;
       },
 
       deleteSave: async (saveId) => {
@@ -808,11 +839,16 @@ export const useGameStore = create<GameStoreState>()(
       },
 
       importSaveJson: async (json, options?: ImportSaveOptions) => {
+        if (careerTransitionInFlight) {
+          return { ok: false, message: '正在切换存档，请稍候...' };
+        }
+        careerTransitionInFlight = true;
+        const myToken = ++careerTransitionToken;
         try {
           const parsed = importSaveFromJson(json, options);
           if (get().game) {
             const canExit = await get().guardCareerExit();
-            if (!canExit) {
+            if (!canExit || careerTransitionToken !== myToken) {
               return { ok: false, message: '当前生涯尚未安全保存，已取消导入切换。' };
             }
           }
@@ -839,6 +875,7 @@ export const useGameStore = create<GameStoreState>()(
           const nowRev = get().pendingSaveRevision;
           // Final async concurrency check before replacing active game (#68)
           if (
+            careerTransitionToken !== myToken ||
             nowGame !== expectedGameRef ||
             (nowGame?.saveId ?? null) !== expectedSaveId ||
             nowRev !== expectedRev ||
@@ -858,6 +895,7 @@ export const useGameStore = create<GameStoreState>()(
             s.game = parsed;
             s.saveSlots = slots;
             s.creationDraft = null;
+            s.activeRun2Challenge = null;
             s.activeTab = parsed.activeLiveMatch ? 'match' : 'hub';
             s.pendingSaveRevision = latestTargetSnap.pendingRevision;
             s.persistedSaveRevision = latestTargetSnap.persistedRevision;
@@ -884,6 +922,10 @@ export const useGameStore = create<GameStoreState>()(
           const msg = err instanceof Error ? err.message : '导入失败。';
           get().pushToast(msg, 'danger');
           return { ok: false, message: msg };
+        } finally {
+          if (careerTransitionToken === myToken) {
+            careerTransitionInFlight = false;
+          }
         }
       },
 
@@ -920,10 +962,33 @@ export const useGameStore = create<GameStoreState>()(
       },
 
       returnToTitle: async () => {
-        const current = get().game;
-        if (!current) {
+        if (careerTransitionInFlight) return false;
+        careerTransitionInFlight = true;
+        const myToken = ++careerTransitionToken;
+        try {
+          const current = get().game;
+          if (!current) {
+            set((s) => {
+              s.creationDraft = null;
+              s.activeRun2Challenge = null;
+              s.activeTab = 'hub';
+              s.lastAdvanceNotice = null;
+              s.lastHallOfFameEntry = null;
+              s.pendingSaveRevision = 0;
+              s.persistedSaveRevision = 0;
+              s.lastSuccessfulSaveAt = null;
+              s.lastSaveError = null;
+            });
+            return true;
+          }
+
+          const canExit = await get().guardCareerExit();
+          if (!canExit || careerTransitionToken !== myToken) return false;
+
           set((s) => {
+            s.game = null;
             s.creationDraft = null;
+            s.activeRun2Challenge = null;
             s.activeTab = 'hub';
             s.lastAdvanceNotice = null;
             s.lastHallOfFameEntry = null;
@@ -933,23 +998,11 @@ export const useGameStore = create<GameStoreState>()(
             s.lastSaveError = null;
           });
           return true;
+        } finally {
+          if (careerTransitionToken === myToken) {
+            careerTransitionInFlight = false;
+          }
         }
-
-        const canExit = await get().guardCareerExit();
-        if (!canExit) return false;
-
-        set((s) => {
-          s.game = null;
-          s.creationDraft = null;
-          s.activeTab = 'hub';
-          s.lastAdvanceNotice = null;
-          s.lastHallOfFameEntry = null;
-          s.pendingSaveRevision = 0;
-          s.persistedSaveRevision = 0;
-          s.lastSuccessfulSaveAt = null;
-          s.lastSaveError = null;
-        });
-        return true;
       },
 
       // ---- Theme, Tabs & Feedback ----
@@ -997,6 +1050,7 @@ export const useGameStore = create<GameStoreState>()(
         const draft = createInitialCreationDraft(mode, startYear, seed);
         set((s) => {
           s.creationDraft = draft;
+          s.activeRun2Challenge = null;
           // Preserve active game until guardCareerExit() succeeds in confirmCreateCareer / returnToTitle (#68)
           if (!s.game) {
             s.lastHallOfFameEntry = null;
@@ -1052,7 +1106,77 @@ export const useGameStore = create<GameStoreState>()(
       selectQuickCandidate: (draft) => {
         set((s) => {
           s.creationDraft = draft;
+          s.activeRun2Challenge = null;
         });
+      },
+
+      startRun2FromChallenge: async (hook) => {
+        if (careerTransitionInFlight) return false;
+        const initialGame = get().game;
+        if (!initialGame || !initialGame.player.retired || !isValidRun2ChallengeHook(hook)) {
+          return false;
+        }
+        const museum = buildCareerMuseum(initialGame);
+        const authoritativeHook = museum.run2Hooks.find((h) => h.id === hook.id);
+        if (!authoritativeHook || !matchesRun2ChallengeHook(hook, authoritativeHook)) {
+          return false;
+        }
+        const frozenHook: Run2ChallengeHook = { ...authoritativeHook };
+        const startingSaveId = initialGame.saveId;
+        const startingRevision = get().pendingSaveRevision;
+
+        careerTransitionInFlight = true;
+        const myToken = ++careerTransitionToken;
+        try {
+          const ok = await get().guardCareerExit();
+          if (!ok || careerTransitionToken !== myToken) return false;
+
+          const latest = get().game;
+          if (
+            !latest ||
+            latest !== initialGame ||
+            latest.saveId !== startingSaveId ||
+            !latest.player.retired ||
+            get().pendingSaveRevision !== startingRevision
+          ) {
+            return false;
+          }
+
+          const freshSeed = generateReadableSeed();
+          const baseDraft = createInitialCreationDraft(
+            frozenHook.suggestedMode,
+            frozenHook.suggestedStartYear,
+            freshSeed,
+          );
+          const roleId = getRolesByPosition(frozenHook.suggestedPosition)[0]?.id ?? baseDraft.roleId;
+          const nameRng = new SeededRNG(`${freshSeed}|run2-name|${frozenHook.suggestedNationality}`);
+          const prefilledDraft: CreationDraft = {
+            ...baseDraft,
+            name: generateRandomPlayerName(frozenHook.suggestedNationality, nameRng),
+            position: frozenHook.suggestedPosition,
+            roleId,
+            nationality: frozenHook.suggestedNationality,
+          };
+          const readyDraft = rollScoutProfile(prefilledDraft, 'all', { consumeReroll: false });
+
+          set((s) => {
+            s.game = null;
+            s.creationDraft = readyDraft;
+            s.activeRun2Challenge = { ...frozenHook };
+            s.activeTab = 'hub';
+            s.lastAdvanceNotice = null;
+            s.lastHallOfFameEntry = null;
+            s.pendingSaveRevision = 0;
+            s.persistedSaveRevision = 0;
+            s.lastSuccessfulSaveAt = null;
+            s.lastSaveError = null;
+          });
+          return true;
+        } finally {
+          if (careerTransitionToken === myToken) {
+            careerTransitionInFlight = false;
+          }
+        }
       },
 
       confirmCreateCareer: async (chosenClubId, customPack) => {
@@ -1071,6 +1195,7 @@ export const useGameStore = create<GameStoreState>()(
         set((s) => {
           s.game = newState;
           s.creationDraft = null;
+          s.activeRun2Challenge = null;
           s.activeTab = 'hub';
           s.saveSlots = slots;
           s.lastAdvanceNotice = null;
@@ -1100,6 +1225,7 @@ export const useGameStore = create<GameStoreState>()(
       cancelCreation: () => {
         set((s) => {
           s.creationDraft = null;
+          s.activeRun2Challenge = null;
         });
       },
 
@@ -1444,15 +1570,180 @@ export const useGameStore = create<GameStoreState>()(
       retireCareer: async (reason) => {
         const cur = get().game;
         if (!cur) return null;
+
+        // R5-P1-01/02, R6-P1-01 & R7-P1-01/02: Normalize malformed imported scalar & collection fields
+        // (e.g. object age/nationality, imprints: [null]/{}/null, currentSeasonStats: null / trophies: {},
+        // competitionStats: { bad: null }) cleanly before retirement biography & Hall of Fame generation
+        // so frozen retirePlayerCareer / buildHallOfFameEntry never throw or produce NaN / [object Object].
+        const isPlainRec = (v: unknown): v is Record<string, unknown> =>
+          Boolean(v && typeof v === 'object' && !Array.isArray(v));
+        const safeFiniteInt = (v: unknown, fallback: number, min = 0, max = 100000): number =>
+          typeof v === 'number' && Number.isFinite(v)
+            ? Math.max(min, Math.min(max, Math.round(v)))
+            : fallback;
+        const safeFiniteNum = (v: unknown, fallback: number, min = 0): number =>
+          typeof v === 'number' && Number.isFinite(v) ? Math.max(min, v) : fallback;
+        const safeAgeNum = safeFiniteInt(cur.player.age, 18, 14, 99);
+        const safeOvr = safeFiniteInt(cur.player.ovr, 60, 1, 99);
+        const safeSeasonNum = safeFiniteInt(cur.season, 2025, 1950, 9999);
+        const safeClubId = typeof cur.player.clubId === 'string' ? cur.player.clubId : '';
+
+        const normalizeSeasonStatsRow = (raw: unknown): SeasonStats => {
+          const rec = isPlainRec(raw) ? raw : {};
+          return {
+            season: safeFiniteInt(rec.season, safeSeasonNum, 1950, 9999),
+            age: safeFiniteInt(rec.age, safeAgeNum, 14, 99),
+            clubId: typeof rec.clubId === 'string' ? rec.clubId : safeClubId,
+            clubName: typeof rec.clubName === 'string' ? rec.clubName : '',
+            leagueId: typeof rec.leagueId === 'string' ? rec.leagueId : '',
+            leagueName: typeof rec.leagueName === 'string' ? rec.leagueName : '',
+            isLoan: Boolean(rec.isLoan),
+            appearances: safeFiniteInt(rec.appearances, 0),
+            starts: safeFiniteInt(rec.starts, 0),
+            minutes: safeFiniteInt(rec.minutes, 0),
+            goals: safeFiniteInt(rec.goals, 0),
+            assists: safeFiniteInt(rec.assists, 0),
+            xg: safeFiniteNum(rec.xg, 0),
+            xa: safeFiniteNum(rec.xa, 0),
+            avgRating: safeFiniteNum(rec.avgRating, 0),
+            manOfTheMatch: safeFiniteInt(rec.manOfTheMatch, 0),
+            yellowCards: safeFiniteInt(rec.yellowCards, 0),
+            redCards: safeFiniteInt(rec.redCards, 0),
+            cleanSheets: safeFiniteInt(rec.cleanSheets, 0),
+            trophies: Array.isArray(rec.trophies)
+              ? rec.trophies.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              : [],
+            leaguePosition: safeFiniteInt(rec.leaguePosition, 1, 1, 30),
+            endOvr: safeFiniteInt(rec.endOvr, safeOvr, 1, 99),
+            nationalCaps: safeFiniteInt(rec.nationalCaps, 0),
+            nationalGoals: safeFiniteInt(rec.nationalGoals, 0),
+          };
+        };
+
+        const safeCompetitionStats: Record<string, PlayerCompetitionStats> = {};
+        if (isPlainRec(cur.player.competitionStats)) {
+          for (const [key, rawEntry] of Object.entries(cur.player.competitionStats)) {
+            if (
+              key === '__proto__' ||
+              key === 'constructor' ||
+              key === 'prototype' ||
+              !isPlainRec(rawEntry)
+            ) {
+              continue;
+            }
+            const compType = rawEntry.competitionType;
+            if (typeof compType !== 'string' || compType.trim().length === 0) continue;
+            safeCompetitionStats[key] = {
+              season: safeFiniteInt(rawEntry.season, safeSeasonNum, 1950, 9999),
+              clubId: typeof rawEntry.clubId === 'string' ? rawEntry.clubId : safeClubId,
+              clubName: typeof rawEntry.clubName === 'string' ? rawEntry.clubName : '',
+              competitionId:
+                typeof rawEntry.competitionId === 'string' ? rawEntry.competitionId : key,
+              competitionType: compType as PlayerCompetitionStats['competitionType'],
+              appearances: safeFiniteInt(rawEntry.appearances, 0),
+              starts: safeFiniteInt(rawEntry.starts, 0),
+              minutes: safeFiniteInt(rawEntry.minutes, 0),
+              goals: safeFiniteInt(rawEntry.goals, 0),
+              assists: safeFiniteInt(rawEntry.assists, 0),
+              cleanSheets: safeFiniteInt(rawEntry.cleanSheets, 0),
+              ratingSum: safeFiniteNum(rawEntry.ratingSum, 0),
+            };
+          }
+        }
+
+        const rawImprints = Array.isArray(cur.player.imprints) ? cur.player.imprints : [];
+        const safeImprints = rawImprints.filter(
+          (im): im is GameState['player']['imprints'][number] =>
+            Boolean(
+              isPlainRec(im) &&
+                typeof im.id === 'string' &&
+                im.id.trim().length > 0 &&
+                typeof im.name === 'string' &&
+                im.name.trim().length > 0,
+            ),
+        );
+        const safeSeasonHistory = (Array.isArray(cur.seasonHistory) ? cur.seasonHistory : [])
+          .filter((s) => isPlainRec(s))
+          .map((s) => normalizeSeasonStatsRow(s));
+        const safeRelationships = (Array.isArray(cur.relationships) ? cur.relationships : []).filter(
+          (r): r is GameState['relationships'][number] =>
+            Boolean(
+              isPlainRec(r) &&
+                typeof r.type === 'string' &&
+                typeof r.name === 'string' &&
+                r.name.trim().length > 0,
+            ),
+        );
+        const rawMedical: Record<string, unknown> = isPlainRec(cur.player.medical)
+          ? cur.player.medical
+          : {};
+        const rawFinance: Record<string, unknown> = isPlainRec(cur.player.finance)
+          ? cur.player.finance
+          : {};
+        const retirementInput: GameState = {
+          ...cur,
+          seasonHistory: safeSeasonHistory,
+          trophies: sanitizeDisplayTrophies(cur.trophies),
+          milestones: sanitizeDisplayMilestones(cur.milestones),
+          causalEchoes: sanitizeDisplayCausalEchoes(cur.causalEchoes),
+          relationships: safeRelationships,
+          player: {
+            ...cur.player,
+            name:
+              typeof cur.player.name === 'string' && cur.player.name.trim()
+                ? cur.player.name
+                : '无名球员',
+            age: safeAgeNum,
+            ovr: safeOvr,
+            birthSeason: safeFiniteInt(cur.player.birthSeason, safeSeasonNum - 18, 1900, 9999),
+            nationality:
+              typeof cur.player.nationality === 'string' &&
+              cur.player.nationality.trim().length > 0 &&
+              cur.player.nationality !== '__proto__' &&
+              cur.player.nationality !== 'constructor' &&
+              cur.player.nationality !== 'prototype'
+                ? cur.player.nationality
+                : 'ENG',
+            nationalTeamCaps: safeFiniteInt(cur.player.nationalTeamCaps, 0, 0, 500),
+            nationalTeamGoals: safeFiniteInt(cur.player.nationalTeamGoals, 0, 0, 500),
+            nationalTeamAssists: safeFiniteInt(cur.player.nationalTeamAssists, 0, 0, 500),
+            retirementReason:
+              typeof cur.player.retirementReason === 'string' && cur.player.retirementReason.trim()
+                ? cur.player.retirementReason
+                : undefined,
+            retirementBiography:
+              typeof cur.player.retirementBiography === 'string' &&
+              cur.player.retirementBiography.trim()
+                ? cur.player.retirementBiography
+                : undefined,
+            imprints: safeImprints,
+            careerMemories: sanitizeDisplayCareerMemories(cur.player.careerMemories),
+            currentSeasonStats: normalizeSeasonStatsRow(cur.player.currentSeasonStats),
+            competitionStats: safeCompetitionStats,
+            medical: {
+              ...(cur.player.medical ?? {}),
+              totalInjuries: safeFiniteInt(rawMedical.totalInjuries, 0, 0, 999),
+              totalWeeksInjured: safeFiniteInt(rawMedical.totalWeeksInjured, 0, 0, 9999),
+            } as GameState['player']['medical'],
+            finance: {
+              ...(cur.player.finance ?? {}),
+              careerEarningsNet: safeFiniteNum(rawFinance.careerEarningsNet, 0),
+              socialFollowers: safeFiniteNum(rawFinance.socialFollowers, 0),
+            } as GameState['player']['finance'],
+          },
+        };
+        const safeReason =
+          typeof reason === 'string' && reason.trim().length > 0 ? reason : undefined;
+
         if (cur.player.retired) {
-          return get().lastHallOfFameEntry ?? retirePlayerCareer(cur, reason).hallOfFameEntry;
+          return get().lastHallOfFameEntry ?? retirePlayerCareer(retirementInput, safeReason).hallOfFameEntry;
         }
 
         // 0ms synchronous lock: cancel any pending autosave timer and commit retired state BEFORE any await (#62)
         if (saveTimer && (!scheduledSaveId || scheduledSaveId === cur.saveId)) {
           clearAutoSaveTimer();
         }
-        const res = retirePlayerCareer(cur, reason);
+        const res = retirePlayerCareer(retirementInput, safeReason);
         const targetSaveId = res.state.saveId;
         const retirementTask = enqueueRetirement(res.state, res.hallOfFameEntry);
         const queuedSnap = getPersistenceSnapshot(targetSaveId);

@@ -30,6 +30,8 @@ import {
 } from '../../engine/constants';
 import { ERA_SNAPSHOTS, getEraSnapshot } from '../../data/eraSnapshots';
 import { COUNTRIES_MAP } from '../../data/countries';
+import { safeGet } from '../../engine/safeLookup';
+import { sanitizeDisplayInt, sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
 import { generateReadableSeed } from '../../engine/prng';
 import { validateCustomWorldPack, type WorldPackValidationResult } from '../../data/schema/worldSchema';
 import { useGameStore } from '../../store/useGameStore';
@@ -61,7 +63,11 @@ function getTierAccent(tier: HallOfFameEntry['legacyTier']): string {
   return 'var(--text-secondary)';
 }
 
-export const StartScreen: React.FC = () => {
+export interface StartScreenProps {
+  initialDrawerTab?: 'saves' | 'hof' | 'packs';
+}
+
+export const StartScreen: React.FC<StartScreenProps> = ({ initialDrawerTab = 'saves' }) => {
   const {
     theme,
     setTheme,
@@ -81,7 +87,7 @@ export const StartScreen: React.FC = () => {
   const [selectedEraYear, setSelectedEraYear] = useState<number>(2015);
   const [seedInput, setSeedInput] = useState<string>(() => generateReadableSeed());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<'saves' | 'hof' | 'packs'>('saves');
+  const [drawerTab, setDrawerTab] = useState<'saves' | 'hof' | 'packs'>(initialDrawerTab);
 
   // Save import modal
   const [showSaveImport, setShowSaveImport] = useState(false);
@@ -246,8 +252,20 @@ export const StartScreen: React.FC = () => {
   };
 
   const renderSlotCard = (slot: SaveSlotSummary) => {
-    const modeMeta = MODE_LABELS[slot.mode];
-    const countryName = COUNTRIES_MAP[slot.nationality]?.name ?? slot.nationality;
+    const modeMeta = safeGet(MODE_LABELS, slot.mode) ?? MODE_LABELS.modern;
+    const countryName =
+      safeGet(COUNTRIES_MAP, slot.nationality)?.name ??
+      sanitizeOptionalDisplayText(slot.nationality) ??
+      '未知';
+    const safePlayerName = sanitizeOptionalDisplayText(slot.playerName) ?? '无名球员';
+    const safeClubName = sanitizeOptionalDisplayText(slot.clubName) ?? '自由球员';
+    const safePosition = sanitizeOptionalDisplayText(slot.position) ?? 'ST';
+    const safePosName = safeGet(POSITION_META, safePosition)?.name ?? safePosition;
+    const safeAge = sanitizeDisplayInt(slot.age, 18, 14, 99);
+    const safeOvr = sanitizeDisplayInt(slot.ovr, 60, 1, 99);
+    const safeSeason = sanitizeDisplayInt(slot.season, 2025, 1950, 9999);
+    const safeWeek = sanitizeDisplayInt(slot.week, 1, 1, 52);
+    const safeSeed = sanitizeOptionalDisplayText(slot.seed) ?? '—';
     const isDeleting = confirmDeleteId === slot.saveId;
 
     return (
@@ -267,7 +285,7 @@ export const StartScreen: React.FC = () => {
           >
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-[15px] text-[var(--text-primary)] truncate">
-                {slot.playerName}
+                {safePlayerName}
               </span>
               <span
                 className="px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums"
@@ -276,7 +294,7 @@ export const StartScreen: React.FC = () => {
                   backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)',
                 }}
               >
-                {slot.position} · {POSITION_META[slot.position]?.name ?? slot.position}
+                {safePosition} · {safePosName}
               </span>
               <span
                 className="px-1.5 py-0.5 rounded text-[10px] font-medium"
@@ -300,14 +318,14 @@ export const StartScreen: React.FC = () => {
               )}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums">
-              <span>{slot.clubName}</span>
+              <span>{safeClubName}</span>
               <span>·</span>
               <span>{countryName}</span>
               <span>·</span>
-              <span>{slot.age} 岁</span>
+              <span>{safeAge} 岁</span>
               <span>·</span>
               <span>
-                {formatSeasonLabel(slot.season)} · {weekToCalendarLabel(slot.season, slot.week)}
+                {formatSeasonLabel(safeSeason)} · {weekToCalendarLabel(safeSeason, safeWeek)}
               </span>
             </div>
           </button>
@@ -319,14 +337,14 @@ export const StartScreen: React.FC = () => {
                 className="text-xl font-bold leading-none tabular-nums"
                 style={{
                   color:
-                    slot.ovr >= 88
+                    safeOvr >= 88
                       ? 'var(--accent-emerald)'
-                      : slot.ovr >= 80
+                      : safeOvr >= 80
                         ? 'var(--accent-gold)'
                         : 'var(--text-primary)',
                 }}
               >
-                {slot.ovr}
+                {safeOvr}
               </div>
             </div>
             <button
@@ -347,7 +365,7 @@ export const StartScreen: React.FC = () => {
 
         <div className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
           <div className="flex items-center gap-2 min-w-0 truncate tabular-nums">
-            <span>种子：{slot.seed}</span>
+            <span>种子：{safeSeed}</span>
             <span>·</span>
             <span>更新于 {formatRelativeTime(slot.lastUpdatedAt)}</span>
           </div>
@@ -865,7 +883,7 @@ export const StartScreen: React.FC = () => {
                             <div>
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-bold text-base text-[var(--text-primary)]">
-                                  {entry.playerName}
+                                  {sanitizeOptionalDisplayText(entry.playerName) ?? '无名球员'}
                                 </span>
                                 <span
                                   className="px-2 py-0.5 rounded text-[11px] font-semibold"
@@ -874,20 +892,23 @@ export const StartScreen: React.FC = () => {
                                     backgroundColor: `color-mix(in srgb, ${tierColor} 14%, transparent)`,
                                   }}
                                 >
-                                  {entry.legacyTier}
+                                  {sanitizeOptionalDisplayText(entry.legacyTier) ?? '职业旅人'}
                                 </span>
                                 <span className="text-xs text-[var(--text-muted)]">
-                                  {entry.position} · {COUNTRIES_MAP[entry.nationality]?.name ?? entry.nationality}
+                                  {sanitizeOptionalDisplayText(entry.position) ?? '—'} ·{' '}
+                                  {safeGet(COUNTRIES_MAP, entry.nationality)?.name ??
+                                    sanitizeOptionalDisplayText(entry.nationality) ??
+                                    '未知'}
                                 </span>
                               </div>
                               <div className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
-                                {formatSeasonLabel(entry.startSeason)} — {formatSeasonLabel(entry.retireSeason)} · {entry.retireAge}岁挂靴 · 巅峰 OVR {entry.peakOvr}
+                                {formatSeasonLabel(sanitizeDisplayInt(entry.startSeason, 2025, 1950, 9999))} — {formatSeasonLabel(sanitizeDisplayInt(entry.retireSeason, 2025, 1950, 9999))} · {sanitizeDisplayInt(entry.retireAge, 18, 14, 99)}岁挂靴 · 巅峰 OVR {sanitizeDisplayInt(entry.peakOvr, 60, 1, 99)}
                               </div>
                             </div>
                             <div className="text-right shrink-0">
                               <div className="text-[10px] text-[var(--text-muted)]">传奇评分</div>
                               <div className="text-2xl font-extrabold leading-none tabular-nums" style={{ color: tierColor }}>
-                                {entry.legacyScore}
+                                {sanitizeDisplayInt(entry.legacyScore, 0, 0, 10000)}
                               </div>
                             </div>
                           </div>
@@ -895,46 +916,55 @@ export const StartScreen: React.FC = () => {
                           <div className="grid grid-cols-4 gap-2 text-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 tabular-nums">
                             <div>
                               <div className="text-[10px] text-[var(--text-muted)]">出场</div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">{entry.totalAppearances}</div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">{sanitizeDisplayInt(entry.totalAppearances, 0, 0, 9999)}</div>
                             </div>
                             <div>
                               <div className="text-[10px] text-[var(--text-muted)]">进球</div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">{entry.totalGoals}</div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">{sanitizeDisplayInt(entry.totalGoals, 0, 0, 9999)}</div>
                             </div>
                             <div>
                               <div className="text-[10px] text-[var(--text-muted)]">助攻</div>
-                              <div className="text-sm font-bold text-[var(--text-primary)]">{entry.totalAssists}</div>
+                              <div className="text-sm font-bold text-[var(--text-primary)]">{sanitizeDisplayInt(entry.totalAssists, 0, 0, 9999)}</div>
                             </div>
                             <div>
                               <div className="text-[10px] text-[var(--text-muted)]">奖杯/金球</div>
                               <div className="text-sm font-bold text-[var(--accent-gold)]">
-                                {entry.trophiesCount} / {entry.ballonDors}
+                                {sanitizeDisplayInt(entry.trophiesCount, 0, 0, 999)} / {sanitizeDisplayInt(entry.ballonDors, 0, 0, 99)}
                               </div>
                             </div>
                           </div>
 
                           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                            {entry.biography}
+                            {sanitizeOptionalDisplayText(entry.biography) ?? '一段完整的职业绿茵旅程已归档。'}
                           </p>
 
-                          {(entry.imprints.length > 0 || entry.clubsPlayed.length > 0) && (
+                          {((Array.isArray(entry.imprints) && entry.imprints.length > 0) ||
+                            (Array.isArray(entry.clubsPlayed) && entry.clubsPlayed.length > 0)) && (
                             <div className="flex flex-wrap gap-1.5 text-[11px]">
-                              {entry.imprints.slice(0, 4).map((imp) => (
-                                <span
-                                  key={imp}
-                                  className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                                >
-                                  {imp}
-                                </span>
-                              ))}
-                              {entry.clubsPlayed.slice(0, 4).map((club) => (
-                                <span
-                                  key={club}
-                                  className="px-2 py-0.5 rounded-md text-[var(--text-muted)] bg-[var(--bg-canvas)]"
-                                >
-                                  {club}
-                                </span>
-                              ))}
+                              {(Array.isArray(entry.imprints) ? entry.imprints : [])
+                                .map((imp) => sanitizeOptionalDisplayText(imp))
+                                .filter((imp): imp is string => Boolean(imp))
+                                .slice(0, 4)
+                                .map((imp) => (
+                                  <span
+                                    key={imp}
+                                    className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                  >
+                                    {imp}
+                                  </span>
+                                ))}
+                              {(Array.isArray(entry.clubsPlayed) ? entry.clubsPlayed : [])
+                                .map((club) => sanitizeOptionalDisplayText(club))
+                                .filter((club): club is string => Boolean(club))
+                                .slice(0, 4)
+                                .map((club) => (
+                                  <span
+                                    key={club}
+                                    className="px-2 py-0.5 rounded-md text-[var(--text-muted)] bg-[var(--bg-canvas)]"
+                                  >
+                                    {club}
+                                  </span>
+                                ))}
                             </div>
                           )}
                         </div>

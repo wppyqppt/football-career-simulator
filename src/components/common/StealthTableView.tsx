@@ -6,6 +6,7 @@ import type {
   CausalEchoRecord,
   ContractTerms,
   DisciplineBucket,
+  GameState,
   HallOfFameEntry,
   InternationalTournamentState,
   LiveMatchState,
@@ -42,6 +43,16 @@ import {
 } from '../../engine/constants';
 import { YELLOW_CARD_BAN_THRESHOLD, getDisciplineBucketLabel } from '../../engine/discipline';
 import { summarizeCareerMemories } from '../../engine/careerMemories';
+import {
+  buildCareerMuseum,
+  sanitizeDisplayCareerMemories,
+  sanitizeDisplayCausalEchoes,
+  sanitizeDisplayInt,
+  sanitizeDisplayTrophies,
+  sanitizeOptionalDisplayText,
+  type Run2ChallengeHook,
+} from '../../engine/careerMuseum';
+import { safeGet } from '../../engine/safeLookup';
 import { computeNetWage } from '../../engine/contractAndTransfer';
 
 export interface StealthPendingAction {
@@ -61,6 +72,7 @@ export type StealthTab =
   | 'archive';
 
 export interface StealthTableViewProps {
+  game?: GameState | null;
   season: number;
   week: number;
   playerName: string;
@@ -137,6 +149,7 @@ export interface StealthTableViewProps {
   onLockerRoomAction?: (action: LockerRoomInteractionAction) => void;
   onConfirmSeasonSummary?: () => void;
   onRetireCareer?: (reason?: string) => Promise<HallOfFameEntry | null> | void;
+  onStartRun2Challenge?: (hook: Run2ChallengeHook) => Promise<boolean> | void;
   onExportBackup?: () => void;
   onExportShareReport?: (includeSeed?: boolean) => void;
   onReturnToTitle?: () => void;
@@ -199,6 +212,7 @@ const INTL_STAGE_LABELS: Record<string, string> = {
 };
 
 export const StealthTableView: React.FC<StealthTableViewProps> = ({
+  game = null,
   season,
   week,
   playerName,
@@ -269,6 +283,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   onLockerRoomAction,
   onConfirmSeasonSummary,
   onRetireCareer,
+  onStartRun2Challenge,
   onExportBackup,
   onExportShareReport,
   onReturnToTitle,
@@ -295,6 +310,12 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   const [retireReasonChoice, setRetireReasonChoice] = useState(RETIRE_REASONS[0]);
   const [retiring, setRetiring] = useState(false);
   const [includeSeedInShare, setIncludeSeedInShare] = useState(false);
+  const [launchingHookId, setLaunchingHookId] = useState<string | null>(null);
+
+  const careerMuseum = useMemo(
+    () => (retired && game ? buildCareerMuseum(game) : null),
+    [retired, game],
+  );
 
   const curNegKey = activeNegotiation ? `${activeNegotiation.id}#${activeNegotiation.round}` : '';
   if (activeNegotiation && curNegKey !== lastNegKey) {
@@ -304,14 +325,67 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
     setCounterStatus(activeNegotiation.playerDemand.squadStatus);
   }
 
-  const memorySummary = useMemo(
-    () => summarizeCareerMemories(careerMemories),
+  const safeCareerMemories = useMemo(
+    () => sanitizeDisplayCareerMemories(careerMemories),
     [careerMemories],
   );
+  const memorySummary = useMemo(
+    () => summarizeCareerMemories(safeCareerMemories),
+    [safeCareerMemories],
+  );
   const reversedCausalEchoes = useMemo(
-    () => [...causalEchoes].reverse(),
+    () => [...sanitizeDisplayCausalEchoes(causalEchoes)].reverse(),
     [causalEchoes],
   );
+  const safeTrophies = useMemo(
+    () => sanitizeDisplayTrophies(trophies),
+    [trophies],
+  );
+  const safeRetirementReason = useMemo(
+    () => sanitizeOptionalDisplayText(retirementReason),
+    [retirementReason],
+  );
+  const safeRetirementBiography = useMemo(
+    () => sanitizeOptionalDisplayText(retirementBiography),
+    [retirementBiography],
+  );
+
+  const safeSeasonHistory = useMemo(() => {
+    const safeNum = (v: unknown, fallback = 0): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    const fallbackAge = sanitizeDisplayInt(age, 18, 14, 99);
+    const fallbackOvr = sanitizeDisplayInt(ovr, 60, 1, 99);
+    return (Array.isArray(seasonHistory) ? seasonHistory : [])
+      .filter((s): s is SeasonStats => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+      .map((raw): SeasonStats => ({
+        season: sanitizeDisplayInt(raw.season, season, 1950, 9999),
+        age: sanitizeDisplayInt(raw.age, fallbackAge, 14, 99),
+        clubId: typeof raw.clubId === 'string' ? raw.clubId : '',
+        clubName: sanitizeOptionalDisplayText(raw.clubName) ?? '未知球队',
+        leagueId: typeof raw.leagueId === 'string' ? raw.leagueId : '',
+        leagueName: sanitizeOptionalDisplayText(raw.leagueName) ?? '—',
+        isLoan: Boolean(raw.isLoan),
+        appearances: Math.max(0, Math.round(safeNum(raw.appearances, 0))),
+        starts: Math.max(0, Math.round(safeNum(raw.starts, 0))),
+        minutes: Math.max(0, Math.round(safeNum(raw.minutes, 0))),
+        goals: Math.max(0, Math.round(safeNum(raw.goals, 0))),
+        assists: Math.max(0, Math.round(safeNum(raw.assists, 0))),
+        xg: Math.max(0, safeNum(raw.xg, 0)),
+        xa: Math.max(0, safeNum(raw.xa, 0)),
+        avgRating: Math.max(0, safeNum(raw.avgRating, 0)),
+        manOfTheMatch: Math.max(0, Math.round(safeNum(raw.manOfTheMatch, 0))),
+        yellowCards: Math.max(0, Math.round(safeNum(raw.yellowCards, 0))),
+        redCards: Math.max(0, Math.round(safeNum(raw.redCards, 0))),
+        cleanSheets: Math.max(0, Math.round(safeNum(raw.cleanSheets, 0))),
+        trophies: Array.isArray(raw.trophies)
+          ? raw.trophies.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          : [],
+        leaguePosition: sanitizeDisplayInt(raw.leaguePosition, 1, 1, 30),
+        endOvr: sanitizeDisplayInt(raw.endOvr, fallbackOvr, 1, 99),
+        nationalCaps: Math.max(0, Math.round(safeNum(raw.nationalCaps, 0))),
+        nationalGoals: Math.max(0, Math.round(safeNum(raw.nationalGoals, 0))),
+      }));
+  }, [seasonHistory, season, age, ovr]);
 
   const historyTotals = useMemo(() => {
     let apps = 0;
@@ -321,7 +395,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
     let ratingWeighted = 0;
     let caps = 0;
     let natGoals = 0;
-    for (const s of seasonHistory) {
+    for (const s of safeSeasonHistory) {
       apps += s.appearances;
       starts += s.starts;
       goals += s.goals;
@@ -336,10 +410,10 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
       goals,
       assists,
       avgRating: apps > 0 ? ratingWeighted / apps : 0,
-      caps: Math.max(caps, nationalTeamCaps),
-      natGoals: Math.max(natGoals, nationalTeamGoals),
+      caps: Math.max(caps, sanitizeDisplayInt(nationalTeamCaps, 0, 0, 500)),
+      natGoals: Math.max(natGoals, sanitizeDisplayInt(nationalTeamGoals, 0, 0, 500)),
     };
-  }, [seasonHistory, nationalTeamCaps, nationalTeamGoals]);
+  }, [safeSeasonHistory, nationalTeamCaps, nationalTeamGoals]);
 
   const disciplineRows = useMemo(() => {
     if (!discipline) return [];
@@ -378,6 +452,16 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
       setConfirmRetire(false);
     } finally {
       setRetiring(false);
+    }
+  };
+
+  const handleStartRun2 = async (hook: Run2ChallengeHook) => {
+    if (!onStartRun2Challenge || launchingHookId !== null) return;
+    setLaunchingHookId(hook.id);
+    try {
+      await onStartRun2Challenge(hook);
+    } finally {
+      setLaunchingHookId(null);
     }
   };
 
@@ -832,23 +916,23 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
             <tbody>
               <tr>
                 <td className={`${tdCls} font-semibold`}>
-                  {playerName}{' '}
+                  {sanitizeOptionalDisplayText(playerName) ?? '无名球员'}{' '}
                   <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                    ({nationalityLabel})
+                    ({sanitizeOptionalDisplayText(nationalityLabel) ?? '未知'})
                   </span>
                 </td>
                 <td className={tdCls}>
-                  {clubName} / {leagueName}
+                  {sanitizeOptionalDisplayText(clubName) ?? '自由身'} / {sanitizeOptionalDisplayText(leagueName) ?? '—'}
                 </td>
                 <td className={tdCls}>
-                  {position} ({posName})
+                  {sanitizeOptionalDisplayText(position) ?? '—'} ({sanitizeOptionalDisplayText(posName) ?? '—'})
                 </td>
-                <td className={tdCls}>{age}</td>
-                <td className={`${tdCls} font-bold`}>{Math.round(ovr)}</td>
-                <td className={tdCls}>{potentialLabel}</td>
-                <td className={tdCls}>{Math.round(morale)}</td>
-                <td className={tdCls}>{Math.round(reputation)}</td>
-                <td className={tdCls}>{formatMoney(marketValue)}</td>
+                <td className={tdCls}>{sanitizeDisplayInt(age, 18, 14, 99)}</td>
+                <td className={`${tdCls} font-bold`}>{sanitizeDisplayInt(ovr, 60, 1, 99)}</td>
+                <td className={tdCls}>{sanitizeOptionalDisplayText(potentialLabel) ?? '—'}</td>
+                <td className={tdCls}>{sanitizeDisplayInt(morale, 50, 0, 100)}</td>
+                <td className={tdCls}>{sanitizeDisplayInt(reputation, 50, 0, 100)}</td>
+                <td className={tdCls}>{formatMoney(sanitizeDisplayInt(marketValue, 0, 0, 1_000_000_000))}</td>
               </tr>
             </tbody>
           </table>
@@ -1444,14 +1528,14 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {seasonHistory.length === 0 ? (
+                  {safeSeasonHistory.length === 0 ? (
                     <tr>
                       <td className={`${tdCls} text-[var(--text-muted)]`} colSpan={10}>
                         暂无已结算历史赛季记录（完成首季后自动归档）
                       </td>
                     </tr>
                   ) : (
-                    seasonHistory.map((row, idx) => (
+                    safeSeasonHistory.map((row, idx) => (
                       <tr
                         key={`${row.season}-${row.clubId}-${idx}`}
                         className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}
@@ -1475,13 +1559,13 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                     ))
                   )}
                   <tr className="bg-[var(--bg-elevated)] font-semibold">
-                    <td className={tdCls} colSpan={4}>历史累计（{seasonHistory.length} 季）</td>
+                    <td className={tdCls} colSpan={4}>历史累计（{safeSeasonHistory.length} 季）</td>
                     <td className={tdCls}>{historyTotals.apps}/{historyTotals.starts}</td>
                     <td className={tdCls}>{historyTotals.goals}</td>
                     <td className={tdCls}>{historyTotals.assists}</td>
                     <td className={tdCls}>{historyTotals.apps > 0 ? historyTotals.avgRating.toFixed(2) : '—'}</td>
                     <td className={tdCls}>{historyTotals.caps}/{historyTotals.natGoals}</td>
-                    <td className={tdCls}>{trophies.length} 项</td>
+                    <td className={tdCls}>{safeTrophies.length} 项</td>
                   </tr>
                 </tbody>
               </table>
@@ -1494,7 +1578,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
           <>
             <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
               <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                个人奖杯与团队荣誉（{trophies.length}）
+                个人奖杯与团队荣誉（{safeTrophies.length}）
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse min-w-[520px]">
@@ -1507,14 +1591,14 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {trophies.length === 0 ? (
+                    {safeTrophies.length === 0 ? (
                       <tr>
                         <td className={`${tdCls} text-[var(--text-muted)]`} colSpan={4}>
                           暂未斩获荣誉
                         </td>
                       </tr>
                     ) : (
-                      trophies.map((t, idx) => (
+                      safeTrophies.map((t, idx) => (
                         <tr key={t.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
                           <td className={tdCls}>{formatSeasonLabel(t.season)}</td>
                           <td className={`${tdCls} font-semibold`}>{t.name}</td>
@@ -1538,7 +1622,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
 
             <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
               <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[var(--text-secondary)]">
-                <span>重大生涯记忆清单（{careerMemories.length}）</span>
+                <span>重大生涯记忆清单（{safeCareerMemories.length}）</span>
                 <span className="font-normal text-[var(--text-muted)]">
                   高光：{memorySummary.greatestNight?.headline ?? '暂无'} | 遗憾：{memorySummary.biggestRegret?.headline ?? '暂无'}
                 </span>
@@ -1555,19 +1639,19 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {careerMemories.length === 0 ? (
+                    {safeCareerMemories.length === 0 ? (
                       <tr>
                         <td className={`${tdCls} text-[var(--text-muted)]`} colSpan={5}>
                           尚无记录的关键记忆
                         </td>
                       </tr>
                     ) : (
-                      careerMemories.map((m, idx) => (
+                      safeCareerMemories.map((m, idx) => (
                         <tr key={m.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
                           <td className={`${tdCls} whitespace-nowrap`}>
                             {formatSeasonLabel(m.season)} W{String(m.week).padStart(2, '0')}
                           </td>
-                          <td className={tdCls}>{MEMORY_TAG_LABELS[m.tag] ?? m.tag}</td>
+                          <td className={tdCls}>{safeGet(MEMORY_TAG_LABELS, m.tag) ?? m.tag}</td>
                           <td className={tdCls}>
                             {m.competitionName} vs {m.opponentName}
                           </td>
@@ -1602,10 +1686,10 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                   <>
                     <div className="flex flex-wrap items-center gap-3 tabular-nums">
                       <span className="font-bold">
-                        {playerName}（{age} 岁挂靴）
+                        {sanitizeOptionalDisplayText(playerName) ?? '无名球员'}（{sanitizeDisplayInt(age, 18, 14, 99)} 岁挂靴）
                       </span>
                       <span className="text-[var(--text-secondary)]">
-                        原因：{retirementReason ?? '在掌声与体面中告别绿茵赛场'}
+                        原因：{safeRetirementReason ?? '在掌声与体面中告别绿茵赛场'}
                       </span>
                       {lastHallOfFameEntry && (
                         <span className="px-2 py-0.5 border border-[var(--border-strong)] font-bold text-[var(--accent-gold)]">
@@ -1613,9 +1697,9 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                         </span>
                       )}
                     </div>
-                    {retirementBiography && (
+                    {safeRetirementBiography && (
                       <pre className="whitespace-pre-wrap font-sans text-[12px] leading-relaxed border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-[var(--text-primary)]">
-                        {retirementBiography}
+                        {safeRetirementBiography}
                       </pre>
                     )}
                   </>
@@ -1703,6 +1787,234 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
               </div>
             </section>
 
+            {/* Retired Career Museum (Compact Spreadsheet Tables) */}
+            {retired && careerMuseum && (
+              <section
+                aria-label="退役生涯博物馆"
+                className="border border-[var(--border-strong)] bg-[var(--bg-surface)] min-w-0 w-full space-y-0"
+              >
+                <div className="px-2.5 py-1.5 text-[11px] font-bold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                  <span className="break-words">
+                    退役生涯博物馆 · {careerMuseum.ordinaryHeroTitle}
+                  </span>
+                  <span className="font-normal tabular-nums text-[var(--text-muted)]">
+                    {careerMuseum.careerSpanLabel} · 均分 {careerMuseum.careerAvgRatingLabel}
+                  </span>
+                </div>
+
+                {/* Epitaph & Legacy Summary */}
+                <div className="overflow-x-auto border-b border-[var(--border-subtle)]">
+                  <table className="w-full border-collapse">
+                    <tbody>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <th className={`${thCls} w-28`}>墓志铭</th>
+                        <td className={`${tdCls} break-words`}>{careerMuseum.epitaph}</td>
+                      </tr>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <th className={`${thCls} w-28`}>谁还记得我</th>
+                        <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
+                          {careerMuseum.whoRemembersMe}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th className={`${thCls} w-28`}>留下了什么</th>
+                        <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
+                          {careerMuseum.whatILeftBehind}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Human Footnotes */}
+                <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  人生注脚（{careerMuseum.humanFootnotes.length}）
+                </div>
+                <div className="overflow-x-auto border-b border-[var(--border-subtle)]">
+                  <table className="w-full border-collapse min-w-[420px]">
+                    <thead>
+                      <tr>
+                        <th className={thCls}>项目</th>
+                        <th className={thCls}>数值</th>
+                        <th className={thCls}>说明</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {careerMuseum.humanFootnotes.map((fn, idx) => (
+                        <tr key={`${fn.label}-${idx}`} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
+                          <td className={`${tdCls} font-semibold whitespace-nowrap`}>{fn.label}</td>
+                          <td className={`${tdCls} whitespace-nowrap`}>{fn.value}</td>
+                          <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>{fn.note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Key People */}
+                <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  关键人物（{careerMuseum.keyPeople.length}）
+                </div>
+                <div className="overflow-x-auto border-b border-[var(--border-subtle)]">
+                  <table className="w-full border-collapse min-w-[480px]">
+                    <thead>
+                      <tr>
+                        <th className={thCls}>姓名</th>
+                        <th className={thCls}>关系</th>
+                        <th className={thCls}>背景</th>
+                        <th className={thCls}>注记</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {careerMuseum.keyPeople.length === 0 ? (
+                        <tr>
+                          <td className={`${tdCls} text-[var(--text-muted)]`} colSpan={4}>
+                            暂无足够交集记录的关键人物，保持诚实留白。
+                          </td>
+                        </tr>
+                      ) : (
+                        careerMuseum.keyPeople.map((p, idx) => (
+                          <tr key={p.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
+                            <td className={`${tdCls} font-semibold whitespace-nowrap`}>{p.name}</td>
+                            <td className={`${tdCls} whitespace-nowrap`}>{p.roleLabel}</td>
+                            <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
+                              {p.clubOrContext}（{p.seasonsTogetherLabel}）
+                            </td>
+                            <td className={`${tdCls} break-words`}>{p.relationNote}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Timeline */}
+                <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  生涯十大时刻（{careerMuseum.timeline.length}）
+                </div>
+                <div className="overflow-x-auto border-b border-[var(--border-subtle)]">
+                  <table className="w-full border-collapse min-w-[480px]">
+                    <thead>
+                      <tr>
+                        <th className={thCls}>时间</th>
+                        <th className={thCls}>标签</th>
+                        <th className={thCls}>时刻</th>
+                        <th className={thCls}>详情</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {careerMuseum.timeline.length === 0 ? (
+                        <tr>
+                          <td className={`${tdCls} text-[var(--text-muted)]`} colSpan={4}>
+                            暂无可编年的正式赛事时刻。
+                          </td>
+                        </tr>
+                      ) : (
+                        careerMuseum.timeline.map((m, idx) => (
+                          <tr key={m.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
+                            <td className={`${tdCls} whitespace-nowrap`}>
+                              {m.hasExactWeek === true
+                                ? `${formatSeasonLabel(m.season)} W${String(m.week).padStart(2, '0')}`
+                                : formatSeasonLabel(m.season)}
+                            </td>
+                            <td className={`${tdCls} whitespace-nowrap`}>{m.tag}</td>
+                            <td className={`${tdCls} font-semibold break-words`}>{m.title}</td>
+                            <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
+                              {m.detail}
+                              {m.clubOrTeam ? `（${m.clubOrTeam}）` : ''}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Turning Points & Honest Regrets */}
+                <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  决定性转折与诚实遗憾
+                </div>
+                <div className="overflow-x-auto border-b border-[var(--border-subtle)]">
+                  <table className="w-full border-collapse">
+                    <tbody>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <th className={`${thCls} w-28`}>决定性转折</th>
+                        <td className={`${tdCls} break-words`}>
+                          {careerMuseum.turningPoints.length === 0
+                            ? '平稳走完职业生涯，无剧烈拐点。'
+                            : careerMuseum.turningPoints.join('；')}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th className={`${thCls} w-28`}>遗憾与释怀</th>
+                        <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
+                          {careerMuseum.honestRegrets.length > 0 && (
+                            <div className="mb-1 text-[var(--text-primary)]">
+                              {careerMuseum.honestRegrets.join('；')}
+                            </div>
+                          )}
+                          <div>{careerMuseum.regretResolutionNote}</div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Run 2 Challenge Hooks */}
+                <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  二周目挑战推荐（{careerMuseum.run2Hooks.length}）
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse min-w-[480px]">
+                    <thead>
+                      <tr>
+                        <th className={thCls}>挑战主题</th>
+                        <th className={thCls}>预填起点</th>
+                        <th className={thCls}>灵感说明</th>
+                        <th className={thCls}>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {careerMuseum.run2Hooks.map((hook, idx) => {
+                        const posLabel =
+                          safeGet(POSITION_META, hook.suggestedPosition)?.name ?? hook.suggestedPosition;
+                        const natLabel =
+                          safeGet(COUNTRIES_MAP, hook.suggestedNationality)?.name ?? hook.suggestedNationality;
+                        const isLaunching = launchingHookId === hook.id;
+                        return (
+                          <tr key={hook.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
+                            <td className={`${tdCls} font-semibold break-words`}>
+                              <div>{hook.title}</div>
+                              <div className="text-[10.5px] font-normal text-[var(--text-muted)]">
+                                {hook.tagline}
+                              </div>
+                            </td>
+                            <td className={`${tdCls} whitespace-nowrap`}>
+                              {natLabel} · {posLabel}
+                            </td>
+                            <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
+                              {hook.inspirationNote}
+                            </td>
+                            <td className={`${tdCls} whitespace-nowrap`}>
+                              <button
+                                type="button"
+                                data-testid="run2-hook-btn"
+                                disabled={launchingHookId !== null || !onStartRun2Challenge}
+                                className={`${btnCls} font-semibold`}
+                                onClick={() => void handleStartRun2(hook)}
+                              >
+                                {isLaunching ? '准备中...' : '以此挑战启程'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {/* Cross-Season Causal Echoes Ledger */}
             <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
               <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
@@ -1736,7 +2048,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                           <td className={`${tdCls} text-[var(--text-secondary)]`}>{echo.originSummary}</td>
                           <td className={tdCls}>{echo.echoSummary}</td>
                           <td className={`${tdCls} text-[var(--text-secondary)]`}>
-                            {echo.choiceLabel ?? '—'}
+                            {sanitizeOptionalDisplayText(echo.choiceLabel) ?? '—'}
                           </td>
                         </tr>
                       ))
@@ -1777,14 +2089,20 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                       hallOfFame.map((entry, idx) => (
                         <tr key={entry.id} className={idx % 2 === 1 ? 'bg-[var(--bg-elevated)]/40' : ''}>
                           <td className={tdCls}>{idx + 1}</td>
-                          <td className={`${tdCls} font-semibold`}>{entry.playerName}</td>
-                          <td className={tdCls}>{entry.position}</td>
-                          <td className={tdCls}>{entry.startSeason}–{entry.retireSeason}</td>
-                          <td className={tdCls}>{entry.peakOvr}</td>
-                          <td className={tdCls}>{entry.totalAppearances}/{entry.totalGoals}/{entry.totalAssists}</td>
-                          <td className={tdCls}>{entry.trophiesCount}</td>
-                          <td className={tdCls}>{entry.legacyTier}</td>
-                          <td className={`${tdCls} font-bold`}>{entry.legacyScore}</td>
+                          <td className={`${tdCls} font-semibold`}>{sanitizeOptionalDisplayText(entry.playerName) ?? '无名球员'}</td>
+                          <td className={tdCls}>{sanitizeOptionalDisplayText(entry.position) ?? '—'}</td>
+                          <td className={tdCls}>
+                            {sanitizeDisplayInt(entry.startSeason, 2025, 1950, 9999)}–{sanitizeDisplayInt(entry.retireSeason, 2025, 1950, 9999)}
+                          </td>
+                          <td className={tdCls}>{sanitizeDisplayInt(entry.peakOvr, 60, 1, 99)}</td>
+                          <td className={tdCls}>
+                            {sanitizeDisplayInt(entry.totalAppearances, 0, 0, 9999)}/
+                            {sanitizeDisplayInt(entry.totalGoals, 0, 0, 9999)}/
+                            {sanitizeDisplayInt(entry.totalAssists, 0, 0, 9999)}
+                          </td>
+                          <td className={tdCls}>{sanitizeDisplayInt(entry.trophiesCount, 0, 0, 999)}</td>
+                          <td className={tdCls}>{sanitizeOptionalDisplayText(entry.legacyTier) ?? '职业旅人'}</td>
+                          <td className={`${tdCls} font-bold`}>{sanitizeDisplayInt(entry.legacyScore, 0, 0, 10000)}</td>
                         </tr>
                       ))
                     )}

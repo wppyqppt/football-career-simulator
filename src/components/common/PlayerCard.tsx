@@ -8,6 +8,7 @@ import type {
   WeakFootLevel,
 } from '../../engine/types';
 import { POSITION_META } from '../../engine/constants';
+import { sanitizeDisplayInt, sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
 
 export interface PlayerCardProps {
   name: string;
@@ -205,20 +206,22 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
                   compact ? 'text-base' : 'text-lg'
                 }`}
                 style={{ color: 'var(--text-primary)' }}
-                title={name}
+                title={sanitizeOptionalDisplayText(name) ?? '无名球员'}
               >
-                {name}
+                {sanitizeOptionalDisplayText(name) ?? '无名球员'}
               </h2>
 
               <div
                 className="mt-0.5 flex items-center gap-1.5 text-xs flex-wrap"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <span className="font-medium">{nationalityLabel ?? nationality}</span>
+                <span className="font-medium">
+                  {sanitizeOptionalDisplayText(nationalityLabel ?? nationality) ?? '未知'}
+                </span>
                 <span style={{ color: 'var(--text-muted)' }}>·</span>
-                <span className="tabular-nums font-medium">{age} 岁</span>
+                <span className="tabular-nums font-medium">{sanitizeDisplayInt(age, 18, 14, 99)} 岁</span>
                 <span style={{ color: 'var(--text-muted)' }}>·</span>
-                <span>{roleName ?? posMeta.name}</span>
+                <span>{sanitizeOptionalDisplayText(roleName) ?? posMeta.name}</span>
               </div>
             </div>
           </div>

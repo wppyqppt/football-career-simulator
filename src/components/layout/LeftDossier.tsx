@@ -22,8 +22,10 @@ import {
   getRegisteredClubId,
 } from '../../engine/constants';
 import { COUNTRIES_MAP } from '../../data/countries';
+import { safeGet } from '../../engine/safeLookup';
 import { getPendingSuspensionSummary } from '../../engine/discipline';
 import { CAREER_IMPRINT_CATALOG, TRAITS_MAP, getRoleById } from '../../data/rolesAndTraits';
+import { sanitizeDisplayInt, sanitizeOptionalDisplayText } from '../../engine/careerMuseum';
 import { useGameStore } from '../../store/useGameStore';
 import { PlayerCard } from '../common/PlayerCard';
 import { RadarChart } from '../common/RadarChart';
@@ -71,9 +73,9 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
   const { player, world, season } = game;
   const registeredClubId = getRegisteredClubId(player);
   const isFreeAgent = registeredClubId === null;
-  const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
-  const league = club ? world.leagues[club.leagueId] : undefined;
-  const country = COUNTRIES_MAP[player.nationality];
+  const club = registeredClubId ? safeGet(world.clubs, registeredClubId) : undefined;
+  const league = club ? safeGet(world.leagues, club.leagueId) : undefined;
+  const country = safeGet(COUNTRIES_MAP, player.nationality);
   const role = getRoleById(player.roleId);
 
   const manager = registeredClubId
@@ -113,13 +115,13 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
     <aside className={`space-y-3.5 ${className}`}>
       {/* Dynamic Metallic Player Card */}
       <PlayerCard
-        name={player.name}
-        nationality={player.nationality}
-        nationalityLabel={country?.name ?? player.nationality}
+        name={sanitizeOptionalDisplayText(player.name) ?? '无名球员'}
+        nationality={sanitizeOptionalDisplayText(player.nationality) ?? 'ENG'}
+        nationalityLabel={country?.name ?? sanitizeOptionalDisplayText(player.nationality) ?? '未知'}
         position={player.position}
-        shirtNumber={player.shirtNumber}
-        age={player.age}
-        ovr={player.ovr}
+        shirtNumber={sanitizeDisplayInt(player.shirtNumber, 9, 1, 99)}
+        age={sanitizeDisplayInt(player.age, 18, 14, 99)}
+        ovr={sanitizeDisplayInt(player.ovr, 60, 1, 99)}
         preferredFoot={player.preferredFoot}
         weakFoot={player.weakFoot}
         roleName={role?.name}
@@ -132,7 +134,7 @@ export const LeftDossier: React.FC<LeftDossierProps> = ({ compact = false, class
         scoutAccuracy={player.scoutReport.accuracyLevel}
         imprints={player.imprints}
         isBallonDorWinner={isBallonDorWinner}
-        marketValueLabel={formatMoney(player.marketValue)}
+        marketValueLabel={formatMoney(sanitizeDisplayInt(player.marketValue, 0, 0, 1_000_000_000))}
         compact={compact}
       />
 

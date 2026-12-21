@@ -108,6 +108,47 @@ async function countHofInIndexedDb(page: Page, seed: string): Promise<number> {
   }, seed);
 }
 
+async function listSavesInIndexedDb(
+  page: Page,
+): Promise<Array<{ saveId: string; retired: number; playerName?: string }>> {
+  return page.evaluate(async () => {
+    return new Promise((resolve, reject) => {
+      const req = window.indexedDB.open('pitchside_football_career_db');
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('saves')) {
+          db.close();
+          resolve([]);
+          return;
+        }
+        const tx = db.transaction('saves', 'readonly');
+        const getAll = tx.objectStore('saves').getAll();
+        getAll.onerror = () => {
+          db.close();
+          reject(getAll.error);
+        };
+        getAll.onsuccess = () => {
+          const rows =
+            (getAll.result as Array<{
+              saveId: string;
+              retired: number;
+              state?: { player?: { name?: string } };
+            }>) ?? [];
+          db.close();
+          resolve(
+            rows.map((r) => ({
+              saveId: r.saveId,
+              retired: r.retired,
+              playerName: r.state?.player?.name,
+            })),
+          );
+        };
+      };
+    });
+  });
+}
+
 test.describe('P0-B Real-Browser IndexedDB Faults & Multi-Tab Concurrency (#62b, #69–#72)', () => {
   test('1a. IndexedDB === null degrades honestly to memory mode without faking persistence', async ({
     browser,
@@ -399,5 +440,101 @@ test.describe('P0-B Real-Browser IndexedDB Faults & Multi-Tab Concurrency (#62b,
     await page.getByRole('button', { name: '推进 1 周' }).first().click();
     await page.waitForTimeout(450);
     expect(errors).toEqual([]);
+  });
+
+  test('7a. Run 2 challenge on persistent IndexedDB creates zero slots before confirm and keeps retired save immutable', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    const { state, json: activeBackupJson } = buildFreshCareerJson('E2E-RUN2-IDB-01');
+    await page.goto('/');
+    await importJsonFromTitle(page, activeBackupJson, { asCopy: false });
+
+    // Retire save in Career Archive
+    await page.getByRole('button', { name: /生涯档案|档案/ }).first().click();
+    await page.getByRole('button', { name: '主动宣布退役' }).click();
+    await page.getByRole('button', { name: '确认正式挂靴' }).click();
+    await expect(page.locator('section[aria-label="退役生涯博物馆"]')).toBeVisible();
+    await expect
+      .poll(async () => (await readStoredSaveFromIndexedDb(page, state.saveId))?.retired)
+      .toBe(1);
+
+    const savesBeforeRun2 = await listSavesInIndexedDb(page);
+    expect(savesBeforeRun2.some((s) => s.saveId === state.saveId && s.retired === 1)).toBe(true);
+
+    // Click Run 2 hook -> enters CreationWizard WITHOUT creating any new IndexedDB slot
+    await page.locator('[data-testid="run2-hook-btn"]').first().click();
+    await expect(page.locator('section[aria-label="二周目挑战指引"]')).toBeVisible();
+    const savesDuringWizard = await listSavesInIndexedDb(page);
+    expect(savesDuringWizard).toHaveLength(savesBeforeRun2.length);
+
+    // Complete 4-step CreationWizard to confirm the new Run 2 career
+    await page.getByRole('button', { name: '下一步' }).click();
+    await page.getByRole('button', { name: '下一步' }).click();
+    await page.getByRole('button', { name: '前往球探报告' }).click();
+    await page.getByRole('button', { name: '拆封球探档案', exact: true }).click();
+    await page.getByRole('button', { name: /签约启程/i }).first().click();
+
+    await expect(page.getByRole('button', { name: /智能推进/ }).first()).toBeVisible();
+    await expect
+      .poll(async () => (await listSavesInIndexedDb(page)).length)
+      .toBe(savesBeforeRun2.length + 1);
+
+    const savesAfterConfirm = await listSavesInIndexedDb(page);
+    const origRecord = savesAfterConfirm.find((s) => s.saveId === state.saveId);
+    const newRecord = savesAfterConfirm.find((s) => s.saveId !== state.saveId);
+    expect(origRecord?.retired).toBe(1);
+    expect(newRecord).toBeTruthy();
+    expect(newRecord?.retired).toBe(0);
+
+    // Return to title and verify both saves appear independently & retired save stays immutable
+    await page.getByRole('button', { name: '返回标题页' }).click();
+    await expect(page.getByRole('heading', { name: /绿茵生涯/ })).toBeVisible();
+    await expect(page.getByText('已退役').first()).toBeVisible();
+    expect(await page.getByRole('button', { name: '读取', exact: true }).count()).toBeGreaterThanOrEqual(2);
+
+    // Attempt overwriting original retired saveId (asCopy: false) -> rejected
+    await importJsonFromTitle(page, activeBackupJson, { asCopy: false });
+    await expect(page.getByRole('dialog', { name: /导入 JSON 存档/i })).toContainText(/已永久退役|退役锁定/);
+    expect((await readStoredSaveFromIndexedDb(page, state.saveId))?.retired).toBe(1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('7b. Run 2 challenge in memory mode (indexedDB === null) is blocked by #29/#30 exit guard', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        get: () => null,
+      });
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await page.goto('/');
+    await expect(page.getByRole('alert')).toContainText('内存暂存模式');
+
+    const { json } = buildFreshCareerJson('E2E-RUN2-NO-IDB');
+    await importJsonFromTitle(page, json, { asCopy: true });
+    await page.getByRole('button', { name: /生涯档案|档案/ }).first().click();
+    await page.getByRole('button', { name: '主动宣布退役' }).click();
+    await page.getByRole('button', { name: '确认正式挂靴' }).click();
+    const museum = page.locator('section[aria-label="退役生涯博物馆"]');
+    await expect(museum).toBeVisible();
+
+    // Clicking Run 2 hook in memory-only mode MUST be intercepted to protect the retired save
+    await museum.locator('[data-testid="run2-hook-btn"]').first().click();
+    await expect(page.locator('section[aria-label="二周目挑战指引"]')).toHaveCount(0);
+    await expect(museum).toBeVisible();
+    await expect(page.locator('body')).toContainText(/已保留当前游戏状态|不支持本地数据库持久化/);
+
+    expect(errors).toEqual([]);
+    await context.close();
   });
 });

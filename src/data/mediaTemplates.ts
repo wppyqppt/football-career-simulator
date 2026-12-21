@@ -5,6 +5,8 @@ import {
   SQUAD_STATUS_META,
 } from '../engine/constants';
 import { SeededRNG } from '../engine/prng';
+import { isSafeEntityKey, safeGet } from '../engine/safeLookup';
+import { COUNTRIES_MAP } from './countries';
 import type {
   CareerMatchMemory,
   GameState,
@@ -133,7 +135,11 @@ function isGoalkeeper(state: GameState): boolean {
 }
 
 function hasImprint(state: GameState, id: string): boolean {
-  return state.player.imprints.some((im) => im.id === id);
+  const imprints = state.player?.imprints;
+  if (!Array.isArray(imprints)) return false;
+  return imprints.some(
+    (im) => Boolean(im && typeof im === 'object' && typeof im.id === 'string' && im.id === id),
+  );
 }
 
 function isValidMemory(mem: CareerMatchMemory | undefined | null): mem is CareerMatchMemory {
@@ -895,10 +901,44 @@ export function composeSeasonEndSpecial(
 
 export function composeRetirementBiography(state: GameState, rng: SeededRNG): string {
   const p = state.player;
-  const history = state.seasonHistory;
+  const history = Array.isArray(state.seasonHistory)
+    ? state.seasonHistory.filter((s) => Boolean(s && typeof s === 'object'))
+    : [];
+  const safeTrophies = Array.isArray(state.trophies)
+    ? state.trophies.filter(
+        (t) =>
+          Boolean(
+            t &&
+              typeof t === 'object' &&
+              typeof t.id === 'string' &&
+              typeof t.name === 'string' &&
+              t.name.trim().length > 0,
+          ),
+      )
+    : [];
+  const safeRelationships = Array.isArray(state.relationships)
+    ? state.relationships.filter(
+        (r) =>
+          Boolean(
+            r &&
+              typeof r === 'object' &&
+              typeof r.type === 'string' &&
+              typeof r.name === 'string' &&
+              r.name.trim().length > 0,
+          ),
+      )
+    : [];
   const posName = getPositionName(state);
-  const startSeason = p.birthSeason + 16;
-  const endSeason = state.season;
+  const safeName = typeof p.name === 'string' && p.name.trim() ? p.name.trim() : '无名球员';
+  const safeAge = Math.max(14, Math.min(99, Math.round(safeNum(p.age, 18))));
+  const safeBirthSeason = Math.round(safeNum(p.birthSeason, safeNum(state.season, 2025) - safeAge));
+  const safeNationalityLabel =
+    safeGet(COUNTRIES_MAP, p.nationality)?.name ??
+    (isSafeEntityKey(p.nationality) ? p.nationality.trim() : '未知国度');
+  const safeNatCaps = Math.max(0, Math.round(safeNum(p.nationalTeamCaps, 0)));
+  const safeNatGoals = Math.max(0, Math.round(safeNum(p.nationalTeamGoals, 0)));
+  const startSeason = safeBirthSeason + 16;
+  const endSeason = Math.round(safeNum(state.season, 2025));
   const careerSpanYears = Math.max(1, endSeason - startSeason + 1);
 
   const totalApps = history.reduce((acc, s) => acc + safeNum(s.appearances, 0), 0);
@@ -910,10 +950,14 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
     (acc, s) => acc + safeNum(s.avgRating, 6.5) * safeNum(s.appearances, 0),
     0,
   );
-  const careerAvgRating = totalApps > 0 ? (weightedRatingSum / totalApps).toFixed(2) : '6.60';
+  const careerAvgRating = totalApps > 0 ? (weightedRatingSum / totalApps).toFixed(2) : null;
 
   const uniqueClubs = Array.from(
-    new Set(history.map((h) => h.clubName).filter((n) => Boolean(n && n.trim()))),
+    new Set(
+      history
+        .map((h) => (typeof h.clubName === 'string' ? h.clubName.trim() : ''))
+        .filter((n) => n.length > 0),
+    ),
   );
   if (uniqueClubs.length === 0) uniqueClubs.push(getClubName(state));
   const firstClub = uniqueClubs[0];
@@ -923,20 +967,22 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
       ? uniqueClubs.join('、')
       : `${uniqueClubs.slice(0, 3).join('、')}等 ${uniqueClubs.length} 家俱乐部`;
 
-  const peakSeason = [...history].sort((a, b) => {
+  const playedHistory = history.filter((h) => safeNum(h.appearances, 0) > 0);
+  const peakSeason = [...playedHistory].sort((a, b) => {
     const scoreA = safeNum(a.endOvr, 60) * 1.2 + safeNum(a.goals, 0) + safeNum(a.assists, 0) * 0.7 + safeNum(a.avgRating, 6.5) * 4;
     const scoreB = safeNum(b.endOvr, 60) * 1.2 + safeNum(b.goals, 0) + safeNum(b.assists, 0) * 0.7 + safeNum(b.avgRating, 6.5) * 4;
     return scoreB - scoreA;
   })[0];
 
-  const peakOvr = Math.max(p.ovr, ...history.map((h) => safeNum(h.endOvr, p.ovr)));
-  const ballonDors = state.trophies.filter(
+  const baseOvr = Math.round(safeNum(p.ovr, 60));
+  const peakOvr = Math.max(baseOvr, ...history.map((h) => Math.round(safeNum(h.endOvr, baseOvr))));
+  const ballonDors = safeTrophies.filter(
     (t) => t.name.includes('金球') || t.id.includes('ballon'),
   ).length;
-  const trophyNames = state.trophies.slice(0, 5).map((t) => t.name);
+  const trophyNames = safeTrophies.slice(0, 5).map((t) => t.name.trim());
   const trophyText =
-    state.trophies.length > 0
-      ? `累计斩获 ${state.trophies.length} 座奖杯与重要个人荣誉${trophyNames.length > 0 ? `（其中包括${trophyNames.join('、')}）` : ''}`
+    safeTrophies.length > 0
+      ? `累计斩获 ${safeTrophies.length} 座奖杯与重要个人荣誉${trophyNames.length > 0 ? `（其中包括${trophyNames.join('、')}）` : ''}`
       : '虽然未能捧起太多耀眼奖杯，但每一场拼尽全力的出战都成为球迷心中最质朴的纪念';
 
   const originDescMap: Record<typeof p.origin, string> = {
@@ -946,47 +992,59 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
     street_prodigy: '在街头水泥地和巷尾灯影中练就灵动球感的野生天才',
     college_late_bloomer: '熬过校园联赛寂寞时光后才敲开职业大门的晚熟追梦人',
   };
-  const originText = originDescMap[p.origin] ?? '怀揣热爱踏上绿茵的少年';
+  const originText = safeGet(originDescMap, p.origin) ?? '怀揣热爱踏上绿茵的少年';
 
-  const retireReason = p.retirementReason?.trim() || '在掌声与体面中顺应岁月规律告别绿茵';
+  const retireReason =
+    typeof p.retirementReason === 'string' && p.retirementReason.trim()
+      ? p.retirementReason.trim()
+      : '在掌声与体面中顺应岁月规律告别绿茵';
 
-  const imprintNames = p.imprints.map((i) => `「${i.name}」`);
+  const imprintNames = (Array.isArray(p.imprints) ? p.imprints : [])
+    .filter((i) => i && typeof i === 'object' && typeof i.name === 'string' && i.name.trim().length > 0)
+    .map((i) => `「${i.name.trim()}」`);
   const hasOathbreaker = hasImprint(state, 'oathbreaker');
   const hasLoyalTotem = hasImprint(state, 'loyal_totem');
 
-  const mentor = state.relationships.find((r) => r.type === 'mentor');
-  const rival = state.relationships.find((r) => r.type === 'rival_league' || r.type === 'rival_internal');
+  const mentor = safeRelationships.find((r) => r.type === 'mentor');
+  const rival = safeRelationships.find((r) => r.type === 'rival_league' || r.type === 'rival_internal');
 
   const openingTone = rng.pick([
-    `当最后一声终场哨音缓缓消散在黄昏的看台上方，${p.name} 低头看了一眼脚下熟悉的草皮，轻轻拍掉了球衣袖口上的草屑。`,
-    `岁月终究不会为任何奔跑的背影按下暂停键。在 ${p.age} 岁这一年，${p.name} 决定亲手合上自己厚重而滚烫的职业球鞋盒。`,
+    `当最后一声终场哨音缓缓消散在黄昏的看台上方，${safeName} 低头看了一眼脚下熟悉的草皮，轻轻拍掉了球衣袖口上的草屑。`,
+    `岁月终究不会为任何奔跑的背影按下暂停键。在 ${safeAge} 岁这一年，${safeName} 决定亲手合上自己厚重而滚烫的职业球鞋盒。`,
     `足球场从不缺乏新的少年与新的神话，但有些名字一旦响彻过灯火通明的夜空，便再也不会真正离开球迷的记忆。`,
   ]);
 
   const part1 =
-    `【退役人物志 · ${p.name}】\n\n` +
+    `【退役人物志 · ${safeName}】\n\n` +
     `${openingTone}` +
     `从 ${formatSeasonLabel(startSeason)} 赛季初出茅庐，到 ${formatSeasonLabel(endSeason)} 赛季正式挂靴，这段跨越 ${careerSpanYears} 个赛季的绿茵长卷，起点是一位${originText}。` +
-    `出身于${p.nationality}的他在球场上司职${posName}，最初在 ${firstClub} 赢得登台机会。那时的他还不懂什么是媒体风暴、解约金条款或更衣室暗流，只知道只要踏上草坪，便要用不知疲倦的奔跑去兑现每一份期待。`;
+    `出身于${safeNationalityLabel}的他在球场上司职${posName}，最初在 ${firstClub} 赢得登台机会。那时的他还不懂什么是媒体风暴、解约金条款或更衣室暗流，只知道只要踏上草坪，便要用不知疲倦的奔跑去兑现每一份期待。`;
 
-  const statSummary = isGoalkeeper(state)
-    ? `职业生涯俱乐部正式出场 ${totalApps} 次，完成 ${totalCleanSheets} 场零封，生涯场均评分稳在 ${careerAvgRating} 分，${totalMotm} 次当选全场最佳`
-    : `职业生涯俱乐部正式出场 ${totalApps} 次，打入 ${totalGoals} 粒进球并送出 ${totalAssists} 次助攻，生涯场均评分达 ${careerAvgRating} 分，${totalMotm} 次摘得全场最佳`;
+  const statSummary =
+    totalApps === 0
+      ? '尚未留下俱乐部正式出场记录，便已提前告别职业赛场'
+      : isGoalkeeper(state)
+        ? `职业生涯俱乐部正式出场 ${totalApps} 次，完成 ${totalCleanSheets} 场零封，生涯场均评分稳在 ${careerAvgRating} 分，${totalMotm} 次当选全场最佳`
+        : `职业生涯俱乐部正式出场 ${totalApps} 次，打入 ${totalGoals} 粒进球并送出 ${totalAssists} 次助攻，生涯场均评分达 ${careerAvgRating} 分，${totalMotm} 次摘得全场最佳`;
 
   const peakParagraph = peakSeason
     ? `若论整个生涯最璀璨的巅峰刻度，无疑要数 ${formatSeasonLabel(peakSeason.season)} 赛季效力 ${peakSeason.clubName} 的岁月。那一年他出场 ${safeNum(peakSeason.appearances, 0)} 次，${isGoalkeeper(state) ? `交出 ${safeNum(peakSeason.cleanSheets, 0)} 场零封` : `狂揽 ${safeNum(peakSeason.goals, 0)} 球 ${safeNum(peakSeason.assists, 0)} 助攻`}，场均评分高达 ${safeNum(peakSeason.avgRating, 6.5).toFixed(2)} 分，生涯峰值综合实力触及 ${peakOvr}。${ballonDors > 0 ? `更令人仰望的是，他曾 ${ballonDors} 次站上世界足坛最高领奖台，将象征至高荣耀的金球奖拥入怀中。` : ''}`
-    : `在起伏跌宕的岁月里，他始终用勤勉维持着属于自己的高光节奏，生涯峰值实力一度抵达 ${peakOvr}。`;
+    : totalApps === 0
+      ? `虽未能在正式比赛中留下出场数据与评分刻度，但他依然在训练场与更衣室里走过了属于自己的职业一程，生涯峰值实力一度抵达 ${peakOvr}。`
+      : `在起伏跌宕的岁月里，他始终用勤勉维持着属于自己的高光节奏，生涯峰值实力一度抵达 ${peakOvr}。`;
 
   const part2 =
     `\n\n【荣光与足迹】\n` +
-    `纵观整段旅途，${p.name} 先后身披 ${clubsText} 战袍征战四方。${statSummary}，${trophyText}。` +
+    `纵观整段旅途，${safeName} 先后身披 ${clubsText} 战袍征战四方。${statSummary}，${trophyText}。` +
     `${peakParagraph}` +
-    `在国家队层面，他累计代表${p.nationality}出战 ${p.nationalTeamCaps} 次${isGoalkeeper(state) ? '' : `并攻入 ${p.nationalTeamGoals} 球`}，每一次国歌奏响时的挺立，都是他献给同胞最炙热的回答。`;
+    `在国家队层面，他累计代表${safeNationalityLabel}出战 ${safeNatCaps} 次${isGoalkeeper(state) ? '' : `并攻入 ${safeNatGoals} 球`}，每一次国歌奏响时的挺立，都是他献给同胞最炙热的回答。`;
 
+  const totalInjuries = Math.max(0, Math.round(safeNum(p.medical?.totalInjuries, 0)));
+  const totalWeeksInjured = Math.max(0, Math.round(safeNum(p.medical?.totalWeeksInjured, 0)));
   const injuryParagraph =
-    p.medical.totalInjuries >= 3 || p.medical.totalWeeksInjured >= 12
-      ? `当然，真实的绿茵从来不止鲜花与香槟。生涯累计 ${p.medical.totalInjuries} 次伤病、长达 ${p.medical.totalWeeksInjured} 周的康复期，曾无数次考验他的神经与意志。在那些听不到欢呼的理疗室午后，他学着与疼痛和解，也更加懂得职业寿命的珍贵。`
-      : `难得的是，他凭借出色的自律与科学管理避开了大部分毁灭性伤病，生涯仅遭遇 ${p.medical.totalInjuries} 次伤病、累计休战 ${p.medical.totalWeeksInjured} 周，这份持久的出勤稳定本身便是顶级职业素养的明证。`;
+    totalInjuries >= 3 || totalWeeksInjured >= 12
+      ? `当然，真实的绿茵从来不止鲜花与香槟。生涯累计 ${totalInjuries} 次伤病、长达 ${totalWeeksInjured} 周的康复期，曾无数次考验他的神经与意志。在那些听不到欢呼的理疗室午后，他学着与疼痛和解，也更加懂得职业寿命的珍贵。`
+      : `难得的是，他凭借出色的自律与科学管理避开了大部分毁灭性伤病，生涯仅遭遇 ${totalInjuries} 次伤病、累计休战 ${totalWeeksInjured} 周，这份持久的出勤稳定本身便是顶级职业素养的明证。`;
 
   const relationNote =
     mentor || rival
@@ -1037,8 +1095,12 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
       Number.isFinite(e.triggeredSeason),
   );
   const prioritizedEchoes = [
-    ...validEchoes.filter((e) => !e.id.startsWith('causal_mentor_becomes_manager:promote:')),
-    ...validEchoes.filter((e) => e.id.startsWith('causal_mentor_becomes_manager:promote:')),
+    ...validEchoes.filter(
+      (e) => !(typeof e.id === 'string' && e.id.startsWith('causal_mentor_becomes_manager:promote:')),
+    ),
+    ...validEchoes.filter(
+      (e) => typeof e.id === 'string' && e.id.startsWith('causal_mentor_becomes_manager:promote:'),
+    ),
   ].slice(0, 2);
   const causalEchoParagraph =
     prioritizedEchoes.length > 0
@@ -1055,18 +1117,20 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
   const legacyTierText =
     ballonDors >= 2 || peakOvr >= 92
       ? '足以与历史群星并肩的足坛传奇'
-      : ballonDors >= 1 || state.trophies.length >= 8 || peakOvr >= 86
+      : ballonDors >= 1 || safeTrophies.length >= 8 || peakOvr >= 86
         ? '光芒耀眼的一代宗师'
-        : state.trophies.length >= 3 || peakOvr >= 80
+        : safeTrophies.length >= 3 || peakOvr >= 80
           ? '备受尊崇的顶级名宿'
           : totalApps >= 180
             ? '书写了坚实篇章的联赛名将'
             : '用汗水兑现过热爱的职业旅人';
 
+  const safeEarningsNet = safeNum(p.finance?.careerEarningsNet, 0);
+  const safeSocialFollowers = safeNum(p.finance?.socialFollowers, 0);
   const part4 =
     `\n\n【终章】\n` +
-    `最终，在 ${lastClub} 的余晖里，${p.name} 因「${retireReason}」缓缓放下了征战多年的战靴。` +
-    `回望他积累的 ${formatMoney(p.finance.careerEarningsNet)} 职业税后总收入与 ${(p.finance.socialFollowers / 10000).toFixed(1)} 万拥趸，那些数字终究会随风淡去，真正会被一代代球迷反复提起的，永远是某个雨夜的绝杀、某次带伤出战的倔强，以及他全速奔跑时仿佛能甩开时间的背影。` +
+    `最终，在 ${lastClub} 的余晖里，${safeName} 因「${retireReason}」缓缓放下了征战多年的战靴。` +
+    `回望他积累的 ${formatMoney(safeEarningsNet)} 职业税后总收入与 ${(safeSocialFollowers / 10000).toFixed(1)} 万拥趸，那些数字终究会随风淡去，真正会被一代代球迷反复提起的，永远是某个雨夜的绝杀、某次带伤出战的倔强，以及他全速奔跑时仿佛能甩开时间的背影。` +
     `历史最终会如何书写他？答案或许很简单——他是一位${legacyTierText}，也是这片绿色舞台上从不敷衍每一分钟的真正战士。`;
 
   let bio = sanitizeText(`${part1}${part2}${part3}${part4}`);

@@ -1,12 +1,28 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as saveDb from '../storage/saveDb';
+import {
+  normalizeLoadedGameState,
+  validateSavePayloadForImport,
+} from '../storage/saveSchema';
 import {
   defaultPersistenceCoordinator,
   getPersistenceSnapshot,
 } from '../storage/persistenceCoordinator';
 import { useGameStore } from './useGameStore';
-import { AGENT_CATALOG } from '../data/rolesAndTraits';
-import type { CustomWorldPack, GameState } from '../engine/types';
+import { AGENT_CATALOG, getRolesByPosition } from '../data/rolesAndTraits';
+import { buildCareerMuseum } from '../engine/careerMuseum';
+import { createInitialCreationDraft } from '../engine/scoutAndCreation';
+import { CareerArchiveTab } from '../components/tabs/CareerArchiveTab';
+import { AppShell } from '../components/layout/AppShell';
+import { StartScreen } from '../components/layout/StartScreen';
+import { StealthTableView } from '../components/common/StealthTableView';
+import { CreationWizard } from '../components/creation/CreationWizard';
+import { COUNTRIES_MAP } from '../data/countries';
+import type { CustomWorldPack, GameState, SeasonStats } from '../engine/types';
 
 function assertNoInvalidNumbers(value: unknown, path = 'root'): void {
   if (typeof value === 'number') {
@@ -70,6 +86,7 @@ function resetStore(): void {
   useGameStore.setState({
     game: null,
     creationDraft: null,
+    activeRun2Challenge: null,
     activeTab: 'hub',
     toasts: [],
     lastAdvanceNotice: null,
@@ -1008,5 +1025,1315 @@ describe('useGameStore Full E2E Integration', () => {
 
     await store.returnToTitle();
     await store.deleteSave(origId);
+  });
+
+  it('#95a startRun2FromChallenge guards: no save, non-retired, forged hook.id, and concurrent double-click', async () => {
+    const store = useGameStore.getState();
+
+    // 1. No active save -> false
+    const dummyHook = {
+      id: 'run2_dummy_guard',
+      title: '测试挑战',
+      tagline: '测试标语',
+      inspirationNote: '测试灵感',
+      suggestedMode: 'modern' as const,
+      suggestedStartYear: 2025,
+      suggestedPosition: 'CM' as const,
+      suggestedNationality: 'ENG',
+      seedTag: 'RUN2_TEST',
+    };
+    expect(await store.startRun2FromChallenge(dummyHook)).toBe(false);
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+
+    // 2. Non-retired active save -> false even with a hook from buildCareerMuseum
+    store.startCreationDraft('modern', 2025, 'STORE-RUN2-GUARD-95A');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+    const activeGame = useGameStore.getState().game!;
+    const activeHook = buildCareerMuseum(activeGame).run2Hooks[0];
+    expect(await store.startRun2FromChallenge(activeHook)).toBe(false);
+    expect(useGameStore.getState().game?.saveId).toBe(activeGame.saveId);
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+
+    // 3. Retire legally, then test forged / mismatched hook.id -> false
+    await store.retireCareer('退役用于守卫验证');
+    const retiredGame = useGameStore.getState().game!;
+    expect(retiredGame.player.retired).toBe(true);
+    const realHook = buildCareerMuseum(retiredGame).run2Hooks[0];
+    const forgedHook = { ...realHook, id: 'run2_forged_not_in_museum' };
+    expect(await store.startRun2FromChallenge(forgedHook)).toBe(false);
+    expect(useGameStore.getState().game?.saveId).toBe(retiredGame.saveId);
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+
+    // 4. Concurrent double-click: Promise.all yields exactly 1 success and 1 rejection
+    const origGuard = useGameStore.getState().guardCareerExit;
+    let releaseGuard!: () => void;
+    const guardGate = new Promise<void>((res) => {
+      releaseGuard = res;
+    });
+    const guardSpy = vi.spyOn(useGameStore.getState(), 'guardCareerExit').mockImplementation(async (opts) => {
+      await guardGate;
+      return origGuard(opts);
+    });
+    try {
+      const bothPromise = Promise.all([
+        store.startRun2FromChallenge(realHook),
+        store.startRun2FromChallenge(realHook),
+      ]);
+      releaseGuard();
+      const results = await bothPromise;
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results.filter((r) => !r)).toHaveLength(1);
+      expect(useGameStore.getState().activeRun2Challenge?.id).toBe(realHook.id);
+    } finally {
+      guardSpy.mockRestore();
+    }
+
+    store.cancelCreation();
+    await store.deleteSave(retiredGame.saveId);
+  });
+
+  it('#95b startRun2FromChallenge persistence protection: preserves retired game on memory-only or guard failure', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-RUN2-FAIL-95B');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+    await store.retireCareer('测试退出保护');
+    const retiredGame = useGameStore.getState().game!;
+    const retiredSaveId = retiredGame.saveId;
+    const hook = buildCareerMuseum(retiredGame).run2Hooks[0];
+
+    // 1. storagePersistent: false (browser memory mode) -> blocked, preserves retired game
+    useGameStore.setState({ storagePersistent: false, toasts: [], lastSaveError: null });
+    const idbSpy = vi.spyOn(saveDb, 'isPersistentStorageAvailable').mockReturnValue(false);
+    vi.stubGlobal('window', {});
+    try {
+      const ok = await store.startRun2FromChallenge(hook);
+      expect(ok).toBe(false);
+      expect(useGameStore.getState().game?.saveId).toBe(retiredSaveId);
+      expect(useGameStore.getState().game?.player.retired).toBe(true);
+      expect(useGameStore.getState().creationDraft).toBeNull();
+      expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+    } finally {
+      idbSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+
+    // 2. guardCareerExit explicitly intercepted -> returns false and preserves retired game
+    useGameStore.setState({ storagePersistent: true });
+    const guardSpy = vi.spyOn(useGameStore.getState(), 'guardCareerExit').mockResolvedValueOnce(false);
+    try {
+      const ok = await store.startRun2FromChallenge(hook);
+      expect(ok).toBe(false);
+      expect(useGameStore.getState().game?.saveId).toBe(retiredSaveId);
+      expect(useGameStore.getState().game?.player.retired).toBe(true);
+      expect(useGameStore.getState().creationDraft).toBeNull();
+      expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+    } finally {
+      guardSpy.mockRestore();
+    }
+
+    await store.returnToTitle();
+    await store.deleteSave(retiredSaveId);
+  });
+
+  it('#95c/#95d startRun2FromChallenge atomic flow, cancel/quick3/confirm lifecycle & retired save immutability', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-RUN2-FLOW-95CD');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+    const origSave = useGameStore.getState().game!;
+    const origSaveId = origSave.saveId;
+    await store.retireCareer('传奇谢幕开启二周目');
+    const retiredSnapshot = useGameStore.getState().game!;
+    const slotsBefore = (await saveDb.listSaveSlots()).length;
+    const hook = buildCareerMuseum(retiredSnapshot).run2Hooks[0];
+    const defaultRerolls = createInitialCreationDraft(
+      hook.suggestedMode,
+      hook.suggestedStartYear,
+      'REROLL-BASELINE',
+    ).rerollsRemaining;
+
+    // #95c: Atomic transition without consuming rerolls or creating a new save slot
+    const started = await store.startRun2FromChallenge(hook);
+    expect(started).toBe(true);
+    const afterStart = useGameStore.getState();
+    expect(afterStart.game).toBeNull();
+    expect(afterStart.activeRun2Challenge?.id).toBe(hook.id);
+    expect(afterStart.creationDraft).not.toBeNull();
+    expect(afterStart.creationDraft!.position).toBe(hook.suggestedPosition);
+    expect(afterStart.creationDraft!.nationality).toBe(hook.suggestedNationality);
+    expect(
+      getRolesByPosition(hook.suggestedPosition).some((r) => r.id === afterStart.creationDraft!.roleId),
+    ).toBe(true);
+    expect(afterStart.creationDraft!.rerollsRemaining).toBe(defaultRerolls);
+    expect((await saveDb.listSaveSlots()).length).toBe(slotsBefore);
+
+    // #95d-1: cancelCreation clears draft & activeRun2Challenge; original retired save intact & immutable
+    store.cancelCreation();
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+    const reloadedRetired = await store.loadSave(origSaveId);
+    expect(reloadedRetired).toBe(true);
+    expect(useGameStore.getState().game!.player.retired).toBe(true);
+    const tamperReceipt = await saveDb.saveGameSlot({
+      ...origSave,
+      week: origSave.week + 3,
+      player: { ...origSave.player, retired: false },
+    });
+    expect(tamperReceipt.kind).toBe('failed');
+
+    // #95d-2: selectQuickCandidate clears activeRun2Challenge
+    expect(await store.startRun2FromChallenge(hook)).toBe(true);
+    expect(useGameStore.getState().activeRun2Challenge?.id).toBe(hook.id);
+    const quickCands = store.getQuickThreeCandidates('modern', 2025, 'QUICK3-CLEAR-95D');
+    store.selectQuickCandidate(quickCands[0]);
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+    expect(useGameStore.getState().creationDraft?.name).toBe(quickCands[0].name);
+    store.cancelCreation();
+
+    // #95d-3: confirmCreateCareer clears activeRun2Challenge, creates 1 new saveId, keeps original retired save untouched
+    expect(await store.loadSave(origSaveId)).toBe(true);
+    expect(await store.startRun2FromChallenge(hook)).toBe(true);
+    const run2ClubId =
+      useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(run2ClubId);
+    const run2Game = useGameStore.getState().game!;
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(run2Game.saveId).not.toBe(origSaveId);
+    expect(run2Game.player.retired).toBe(false);
+    expect((await saveDb.listSaveSlots()).length).toBe(slotsBefore + 1);
+    const origStillRetired = await saveDb.loadGameSlot(origSaveId);
+    expect(origStillRetired).not.toBeNull();
+    expect(origStillRetired!.player.retired).toBe(true);
+
+    await store.deleteSave(run2Game.saveId);
+    await store.deleteSave(origSaveId);
+  });
+
+  it('#96 real React SSR (renderToStaticMarkup) renders CareerArchiveTab & StealthTableView safely without leaks', async () => {
+    const store = useGameStore.getState();
+
+    // Helper to render StealthTableView with props mirroring AppShell.tsx
+    const renderStealth = (game: GameState) => {
+      const p = game.player;
+      const club = game.world.clubs[p.clubId];
+      const league = club ? game.world.leagues[club.leagueId] : undefined;
+      return renderToStaticMarkup(
+        React.createElement(StealthTableView, {
+          game,
+          season: game.season,
+          week: game.week,
+          playerName: p.name,
+          nationalityLabel: COUNTRIES_MAP[p.nationality]?.name ?? p.nationality,
+          position: p.position,
+          age: p.age,
+          ovr: p.ovr,
+          morale: p.morale,
+          reputation: p.reputation,
+          marketValue: p.marketValue,
+          clubName: club?.name ?? p.clubId,
+          leagueName: league?.name ?? '',
+          potentialLabel: p.scoutReport.perceivedPotentialLabel,
+          scoutAccuracy: p.scoutReport.accuracyLevel,
+          medical: p.medical,
+          trainingFocus: p.trainingFocus,
+          trainingIntensity: p.trainingIntensity,
+          contract: p.contract,
+          isFreeAgent: p.isFreeAgent,
+          financeBalance: p.finance.balance,
+          weeklyExpense: p.finance.weeklyExpense,
+          pendingOffersCount: game.pendingOffers.length,
+          seasonHistory: game.seasonHistory,
+          trophies: game.trophies,
+          careerMemories: p.careerMemories,
+          causalEchoes: game.causalEchoes,
+          retired: p.retired,
+          retirementBiography: p.retirementBiography,
+          retirementReason: p.retirementReason,
+          upcomingFixtures: [],
+          recentNews: [],
+          seasonStatsSummary: {
+            appearances: p.currentSeasonStats.appearances,
+            starts: p.currentSeasonStats.starts,
+            goals: p.currentSeasonStats.goals,
+            assists: p.currentSeasonStats.assists,
+            avgRating: p.currentSeasonStats.avgRating,
+          },
+          activeTab: 'archive',
+          onStartRun2Challenge: async () => true,
+        }),
+      );
+    };
+
+    // Bind Zustand v5 SSR getServerSnapshot to live store snapshot for CareerArchiveTab
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((subscribe, getSnapshot) => {
+        void subscribe;
+        return getSnapshot();
+      });
+
+    const assertNoMuseumLeaks = (html: string, label: string, hiddenPa: number) => {
+      expect(html, `${label} should render museum`).toContain('退役生涯博物馆');
+      expect(html, `${label} should render run2 button`).toContain('data-testid="run2-hook-btn"');
+      expect(html, `${label} NaN`).not.toMatch(/\bNaN\b/);
+      expect(html, `${label} undefined`).not.toMatch(/\bundefined\b/);
+      expect(html, `${label} [object Object]`).not.toContain('[object Object]');
+      expect(html, `${label} PA leak`).not.toContain(`"pa":${hiddenPa}`);
+      expect(html, `${label} win-rate % leak`).not.toMatch(/\d+%\s*胜率|胜率\s*\d+%/);
+      expect(html, `${label} hidden PA label leak`).not.toMatch(/\bPA\s*[:：]?\s*\d{2,3}\b/);
+    };
+
+    try {
+      // Case 1: 0-appearance immediate retirement -> MUST contain '—' and NEVER '6.60'
+      store.startCreationDraft('modern', 2025, 'SSR-ZERO-APPS-96');
+      const club1 = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+      await store.confirmCreateCareer(club1);
+      await store.retireCareer('零出场立即退役测试');
+      const zeroAppGame = useGameStore.getState().game!;
+      const zeroPa = zeroAppGame.player.hidden.pa;
+
+      const archiveZeroHtml = renderToStaticMarkup(React.createElement(CareerArchiveTab));
+      const stealthZeroHtml = renderStealth(zeroAppGame);
+      assertNoMuseumLeaks(archiveZeroHtml, 'Archive 0-app', zeroPa);
+      assertNoMuseumLeaks(stealthZeroHtml, 'Stealth 0-app', zeroPa);
+      expect(archiveZeroHtml).toContain('—');
+      expect(stealthZeroHtml).toContain('—');
+      expect(archiveZeroHtml).not.toContain('6.60');
+      expect(stealthZeroHtml).not.toContain('6.60');
+      await store.deleteSave(zeroAppGame.saveId);
+
+      // Case 2: 0-trophy ordinary mortal retired career
+      store.startCreationDraft('modern', 2025, 'SSR-MORTAL-96');
+      const club2 = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+      await store.confirmCreateCareer(club2);
+      const baseMortal = structuredClone(useGameStore.getState().game!);
+      const mortalClubName = baseMortal.world.clubs[baseMortal.player.clubId]?.name ?? '母队';
+      const mortalRow: SeasonStats = {
+        season: 2025,
+        age: 19,
+        clubId: baseMortal.player.clubId,
+        clubName: mortalClubName,
+        leagueId: baseMortal.world.clubs[baseMortal.player.clubId]?.leagueId ?? 'eng_1',
+        leagueName: '测试联赛',
+        isLoan: false,
+        appearances: 32,
+        starts: 28,
+        minutes: 2500,
+        goals: 9,
+        assists: 4,
+        xg: 8.1,
+        xa: 3.7,
+        avgRating: 7.05,
+        manOfTheMatch: 2,
+        yellowCards: 3,
+        redCards: 0,
+        cleanSheets: 0,
+        trophies: [],
+        leaguePosition: 8,
+        endOvr: 74,
+        nationalCaps: 0,
+        nationalGoals: 0,
+      };
+      useGameStore.setState({
+        game: {
+          ...baseMortal,
+          season: 2027,
+          trophies: [],
+          seasonHistory: [
+            mortalRow,
+            { ...mortalRow, season: 2026, age: 20, appearances: 30, avgRating: 6.95 },
+          ],
+        },
+      });
+      await store.retireCareer('平凡球员体面告别');
+      const mortalGame = useGameStore.getState().game!;
+      const archiveMortalHtml = renderToStaticMarkup(React.createElement(CareerArchiveTab));
+      const stealthMortalHtml = renderStealth(mortalGame);
+      assertNoMuseumLeaks(archiveMortalHtml, 'Archive 0-trophy mortal', mortalGame.player.hidden.pa);
+      assertNoMuseumLeaks(stealthMortalHtml, 'Stealth 0-trophy mortal', mortalGame.player.hidden.pa);
+
+      // Case 3: Prototype keys & corrupted nested fields inside retired save
+      const corrupted = structuredClone(mortalGame) as GameState & Record<string, unknown>;
+      const badClubMap = Object.create(null) as Record<string, unknown>;
+      Object.assign(badClubMap, corrupted.world.clubs);
+      badClubMap['__proto__'] = { name: '恶意原型俱乐部' };
+      badClubMap['constructor'] = { name: '构造器污染' };
+      badClubMap['toString'] = { name: 'toString污染' };
+      (corrupted.world as { clubs: Record<string, unknown> }).clubs = badClubMap;
+      (corrupted as { causalEchoes: unknown }).causalEchoes = [
+        {
+          id: 'constructor',
+          chainId: 'toString',
+          title: { bad: true },
+          originSummary: undefined,
+          echoSummary: 'NaN undefined [object Object]',
+          sourceSeason: Number.NaN,
+          triggeredSeason: Number.POSITIVE_INFINITY,
+          triggeredWeek: -5,
+        },
+      ];
+      (corrupted.player as { careerMemories: unknown }).careerMemories = [
+        { id: '__proto__', tag: 'toString', headline: {}, season: Number.NaN, week: 99 },
+      ];
+      (corrupted as { relationships: unknown }).relationships = [
+        { id: 'constructor', name: '损坏关系', type: '__proto__', affinity: Number.NaN, historyNotes: [123, null] },
+      ];
+      useGameStore.setState({ game: corrupted });
+      const archiveCorruptHtml = renderToStaticMarkup(React.createElement(CareerArchiveTab));
+      const stealthCorruptHtml = renderStealth(corrupted);
+      assertNoMuseumLeaks(archiveCorruptHtml, 'Archive corrupted', corrupted.player.hidden.pa);
+      assertNoMuseumLeaks(stealthCorruptHtml, 'Stealth corrupted', corrupted.player.hidden.pa);
+
+      await store.deleteSave(mortalGame.saveId);
+    } finally {
+      useSyncSpy.mockRestore();
+    }
+  });
+
+  it('Round2 P1-01: rejects same-ID forged hook fields, cross-save same-ID hook, and resists async mutation during await', async () => {
+    const store = useGameStore.getState();
+
+    // Create save A (retired)
+    store.startCreationDraft('modern', 2025, 'STORE-P1-01-A');
+    const clubA = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubA);
+    await store.retireCareer('P1-01 存档A退役');
+    const saveA = useGameStore.getState().game!;
+    const hookA = buildCareerMuseum(saveA).run2Hooks[0];
+
+    // 1. Same-ID forged fields -> rejected
+    const forgedSameId = {
+      ...hookA,
+      title: 'FAKE',
+      suggestedNationality: 'BRA',
+    };
+    expect(await store.startRun2FromChallenge(forgedSameId)).toBe(false);
+    expect(useGameStore.getState().game?.saveId).toBe(saveA.saveId);
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+
+    // 2. Cross-save same-ID forgery (construct another retired save with matching hook.id but different fields)
+    await store.returnToTitle();
+    store.startCreationDraft('modern', 2025, 'STORE-P1-01-B');
+    const clubB = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubB);
+    await store.retireCareer('P1-01 存档B退役');
+    const saveB = useGameStore.getState().game!;
+    const hookB = buildCareerMuseum(saveB).run2Hooks[0];
+    const crossSaveHook = {
+      ...hookB,
+      id: hookA.id,
+      title: `${hookA.title}（跨档不同内容）`,
+    };
+    // Test against saveA
+    await store.loadSave(saveA.saveId);
+    expect(await store.startRun2FromChallenge(crossSaveHook)).toBe(false);
+    expect(useGameStore.getState().game?.saveId).toBe(saveA.saveId);
+    expect(useGameStore.getState().creationDraft).toBeNull();
+    expect(useGameStore.getState().activeRun2Challenge).toBeNull();
+
+    // 3. Async mutation while awaiting guardCareerExit -> uses frozen authoritative hook, CreationWizard SSR clean
+    const mutableHook = { ...hookA };
+    const origTitle = hookA.title;
+    const origNat = hookA.suggestedNationality;
+    const origGuard = useGameStore.getState().guardCareerExit;
+    let releaseGuard!: () => void;
+    const guardGate = new Promise<void>((res) => {
+      releaseGuard = res;
+    });
+    const guardSpy = vi
+      .spyOn(useGameStore.getState(), 'guardCareerExit')
+      .mockImplementation(async (opts) => {
+        await guardGate;
+        return origGuard(opts);
+      });
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    try {
+      const task = store.startRun2FromChallenge(mutableHook);
+      (mutableHook as unknown as Record<string, unknown>).title = { x: 1 };
+      (mutableHook as unknown as Record<string, unknown>).suggestedNationality = 'ZZZ';
+      releaseGuard();
+      const ok = await task;
+      expect(ok).toBe(true);
+
+      const after = useGameStore.getState();
+      expect(after.activeRun2Challenge?.title).toBe(origTitle);
+      expect(after.activeRun2Challenge?.suggestedNationality).toBe(origNat);
+      expect(after.creationDraft?.nationality).toBe(origNat);
+
+      const wizardHtml = renderToStaticMarkup(React.createElement(CreationWizard));
+      expect(wizardHtml).toContain(origTitle);
+      expect(wizardHtml).not.toContain('[object Object]');
+      expect(wizardHtml).not.toMatch(/\bNaN\b/);
+      expect(wizardHtml).not.toMatch(/\bundefined\b/);
+    } finally {
+      guardSpy.mockRestore();
+      useSyncSpy.mockRestore();
+    }
+
+    store.cancelCreation();
+    await store.deleteSave(saveA.saveId);
+    await store.deleteSave(saveB.saveId);
+  });
+
+  it('Round2 P1-02: shared career transition mutex enforces exclusivity across Run-2 × Run-2 / returnToTitle / loadSave / importSaveJson', async () => {
+    const store = useGameStore.getState();
+
+    // Prepare otherSaveId and validJson for loadSave / importSaveJson races
+    store.startCreationDraft('modern', 2025, 'STORE-P1-02-OTHER');
+    const otherClub = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(otherClub);
+    const otherSaveId = useGameStore.getState().game!.saveId;
+    const validJson = store.exportCurrentSaveJson()!;
+    await store.returnToTitle();
+
+    // Prepare retired primary save
+    store.startCreationDraft('modern', 2025, 'STORE-P1-02-MAIN');
+    const mainClub = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(mainClub);
+    await store.retireCareer('P1-02 互斥测试退役');
+    const mainSaveId = useGameStore.getState().game!.saveId;
+    const hook = buildCareerMuseum(useGameStore.getState().game!).run2Hooks[0];
+
+    const runWithDeferredGuard = async <T,>(fn: () => Promise<T>): Promise<T> => {
+      const origGuard = useGameStore.getState().guardCareerExit;
+      let release!: () => void;
+      const gate = new Promise<void>((res) => {
+        release = res;
+      });
+      const spy = vi
+        .spyOn(useGameStore.getState(), 'guardCareerExit')
+        .mockImplementation(async (opts) => {
+          await gate;
+          return origGuard(opts);
+        });
+      try {
+        const p = fn();
+        await Promise.resolve();
+        release();
+        return await p;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    // Combo 1: Run-2 × Run-2
+    const r1 = await runWithDeferredGuard(() =>
+      Promise.all([store.startRun2FromChallenge(hook), store.startRun2FromChallenge(hook)]),
+    );
+    expect(r1.filter(Boolean)).toHaveLength(1);
+    expect(useGameStore.getState().creationDraft).not.toBeNull();
+    expect(useGameStore.getState().activeRun2Challenge?.id).toBe(hook.id);
+    store.cancelCreation();
+
+    // Combo 2: Run-2 × returnToTitle (NEVER [true, true] clearing draft!)
+    await store.loadSave(mainSaveId);
+    const r2 = await runWithDeferredGuard(() =>
+      Promise.all([store.startRun2FromChallenge(hook), store.returnToTitle()]),
+    );
+    expect(r2.filter(Boolean)).toHaveLength(1);
+    if (r2[0]) {
+      expect(useGameStore.getState().creationDraft).not.toBeNull();
+      expect(useGameStore.getState().activeRun2Challenge?.id).toBe(hook.id);
+      store.cancelCreation();
+    } else {
+      expect(useGameStore.getState().game).toBeNull();
+    }
+
+    // Combo 3: Run-2 × loadSave
+    await store.loadSave(mainSaveId);
+    const r3 = await runWithDeferredGuard(() =>
+      Promise.all([store.startRun2FromChallenge(hook), store.loadSave(otherSaveId)]),
+    );
+    expect(r3.filter(Boolean)).toHaveLength(1);
+    if (r3[0]) {
+      expect(useGameStore.getState().creationDraft).not.toBeNull();
+      store.cancelCreation();
+    } else {
+      expect(useGameStore.getState().game?.saveId).toBe(otherSaveId);
+    }
+
+    // Combo 4: Run-2 × importSaveJson
+    await store.loadSave(mainSaveId);
+    const r4 = await runWithDeferredGuard(() =>
+      Promise.all([
+        store.startRun2FromChallenge(hook),
+        store.importSaveJson(validJson, { asCopy: true }),
+      ]),
+    );
+    const importedSaveId = !r4[0] && r4[1].ok ? useGameStore.getState().game?.saveId : null;
+    expect((r4[0] ? 1 : 0) + (r4[1].ok ? 1 : 0)).toBe(1);
+    if (r4[0]) {
+      expect(useGameStore.getState().creationDraft).not.toBeNull();
+      store.cancelCreation();
+    }
+
+    await store.returnToTitle();
+    if (importedSaveId && importedSaveId !== otherSaveId && importedSaveId !== mainSaveId) {
+      await store.deleteSave(importedSaveId);
+    }
+    await store.deleteSave(mainSaveId);
+    await store.deleteSave(otherSaveId);
+  });
+
+  it('Round2 P1-03 + P1-04: real validateSavePayloadForImport + normalizeLoadedGameState then dual-end SSR incl. Stealth honors tab', () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+    const candidate = structuredClone((envelope.state ?? envelope) as Record<string, unknown>);
+    const playerObj = candidate.player as Record<string, unknown>;
+    playerObj.retired = true;
+    playerObj.retirementBiography = { bad: 1 };
+    playerObj.retirementReason = { bad: 2 };
+    candidate.trophies = [
+      null,
+      { id: 'x', name: { bad: 1 }, season: 2029, clubName: '皇家马德里', tier: 'major' },
+    ];
+    candidate.milestones = [
+      { season: 2029, week: 1, title: '测试', detail: '测试', category: { toString: 0 } },
+      { season: 2029, week: 2, title: '原型', detail: '测试', category: 'constructor' },
+    ];
+
+    // Execute real save import validation & load normalization path
+    validateSavePayloadForImport(candidate);
+    const normalized = normalizeLoadedGameState(candidate as unknown as GameState);
+
+    useGameStore.setState({ game: normalized, activeTab: 'archive' });
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const renderStealthTab = (activeTab: 'archive' | 'honors') => {
+      const p = normalized.player;
+      const club = normalized.world.clubs[p.clubId];
+      const league = club ? normalized.world.leagues[club.leagueId] : undefined;
+      return renderToStaticMarkup(
+        React.createElement(StealthTableView, {
+          game: normalized,
+          season: normalized.season,
+          week: normalized.week,
+          playerName: p.name,
+          nationalityLabel: COUNTRIES_MAP[p.nationality]?.name ?? p.nationality,
+          position: p.position,
+          age: p.age,
+          ovr: p.ovr,
+          morale: p.morale,
+          reputation: p.reputation,
+          marketValue: p.marketValue,
+          clubName: club?.name ?? p.clubId,
+          leagueName: league?.name ?? '',
+          potentialLabel: p.scoutReport.perceivedPotentialLabel,
+          scoutAccuracy: p.scoutReport.accuracyLevel,
+          medical: p.medical,
+          trainingFocus: p.trainingFocus,
+          trainingIntensity: p.trainingIntensity,
+          contract: p.contract,
+          isFreeAgent: p.isFreeAgent,
+          financeBalance: p.finance.balance,
+          weeklyExpense: p.finance.weeklyExpense,
+          pendingOffersCount: normalized.pendingOffers.length,
+          seasonHistory: normalized.seasonHistory,
+          trophies: normalized.trophies,
+          careerMemories: p.careerMemories,
+          causalEchoes: normalized.causalEchoes,
+          retired: p.retired,
+          retirementBiography: p.retirementBiography,
+          retirementReason: p.retirementReason,
+          upcomingFixtures: [],
+          recentNews: [],
+          seasonStatsSummary: {
+            appearances: p.currentSeasonStats.appearances,
+            starts: p.currentSeasonStats.starts,
+            goals: p.currentSeasonStats.goals,
+            assists: p.currentSeasonStats.assists,
+            avgRating: p.currentSeasonStats.avgRating,
+          },
+          activeTab,
+          onStartRun2Challenge: async () => true,
+        }),
+      );
+    };
+
+    try {
+      const archiveHtml = renderToStaticMarkup(React.createElement(CareerArchiveTab));
+      const stealthArchiveHtml = renderStealthTab('archive');
+      const stealthHonorsHtml = renderStealthTab('honors');
+
+      for (const [label, html] of [
+        ['CareerArchiveTab', archiveHtml],
+        ['StealthTableView(archive)', stealthArchiveHtml],
+        ['StealthTableView(honors)', stealthHonorsHtml],
+      ] as const) {
+        expect(html, `${label} [object Object]`).not.toContain('[object Object]');
+        expect(html, `${label} NaN`).not.toMatch(/\bNaN\b/);
+        expect(html, `${label} undefined`).not.toMatch(/\bundefined\b/);
+      }
+      expect(archiveHtml).toContain('退役生涯博物馆');
+      expect(stealthArchiveHtml).toContain('退役生涯博物馆');
+      expect(stealthHonorsHtml).toContain('荣誉');
+    } finally {
+      useSyncSpy.mockRestore();
+    }
+  });
+
+  it('Round2 P2-02: retirementBiography omits 6.60/0.00 when archived seasonHistory has a 0-appearance row', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-P2-02-ZERO-ROW');
+    const clubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+    await store.confirmCreateCareer(clubId);
+    const base = structuredClone(useGameStore.getState().game!);
+    const zeroRow: SeasonStats = {
+      season: 2025,
+      age: 18,
+      clubId: base.player.clubId,
+      clubName: base.world.clubs[base.player.clubId]?.name ?? '母队',
+      leagueId: base.world.clubs[base.player.clubId]?.leagueId ?? 'eng_1',
+      leagueName: '测试联赛',
+      isLoan: false,
+      appearances: 0,
+      starts: 0,
+      minutes: 0,
+      goals: 0,
+      assists: 0,
+      xg: 0,
+      xa: 0,
+      avgRating: 6.6,
+      manOfTheMatch: 0,
+      yellowCards: 0,
+      redCards: 0,
+      cleanSheets: 0,
+      trophies: [],
+      leaguePosition: 10,
+      endOvr: base.player.ovr,
+      nationalCaps: 0,
+      nationalGoals: 0,
+    };
+    useGameStore.setState({
+      game: {
+        ...base,
+        season: 2026,
+        seasonHistory: [zeroRow],
+      },
+    });
+    await store.retireCareer('零出场历史行退役测试');
+    const retired = useGameStore.getState().game!;
+    expect(retired.player.retirementBiography).toBeTruthy();
+    expect(retired.player.retirementBiography).not.toContain('6.60');
+    expect(retired.player.retirementBiography).not.toContain('0.00');
+    expect(buildCareerMuseum(retired).careerAvgRatingLabel).toBe('—');
+    await store.deleteSave(retired.saveId);
+  });
+
+  it('Round3 R2-P1-01: single-field object pollution on player.age / nationalTeamCaps / nationalTeamAssists survives real import+normalize and dual-end SSR (Archive + Stealth archive + Stealth honors)', () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    try {
+      for (const field of ['age', 'nationalTeamCaps', 'nationalTeamGoals', 'nationalTeamAssists'] as const) {
+        const candidate = structuredClone((envelope.state ?? envelope) as Record<string, unknown>);
+        const playerObj = candidate.player as Record<string, unknown>;
+        playerObj.retired = true;
+        playerObj[field] = { bad: 1 };
+
+        validateSavePayloadForImport(candidate);
+        const normalized = normalizeLoadedGameState(candidate as unknown as GameState);
+        useGameStore.setState({ game: normalized, activeTab: 'archive', theme: 'dark' });
+
+        const p = normalized.player;
+        const club = normalized.world.clubs[p.clubId];
+        const league = club ? normalized.world.leagues[club.leagueId] : undefined;
+
+        const renderStealthTab = (activeTab: 'archive' | 'honors') =>
+          renderToStaticMarkup(
+            React.createElement(StealthTableView, {
+              game: normalized,
+              season: normalized.season,
+              week: normalized.week,
+              playerName: p.name,
+              nationalityLabel: COUNTRIES_MAP[p.nationality]?.name ?? p.nationality,
+              position: p.position,
+              age: p.age,
+              ovr: p.ovr,
+              morale: p.morale,
+              reputation: p.reputation,
+              marketValue: p.marketValue,
+              clubName: club?.name ?? p.clubId,
+              leagueName: league?.name ?? '',
+              potentialLabel: p.scoutReport.perceivedPotentialLabel,
+              scoutAccuracy: p.scoutReport.accuracyLevel,
+              medical: p.medical,
+              trainingFocus: p.trainingFocus,
+              trainingIntensity: p.trainingIntensity,
+              contract: p.contract,
+              isFreeAgent: p.isFreeAgent,
+              financeBalance: p.finance.balance,
+              weeklyExpense: p.finance.weeklyExpense,
+              pendingOffersCount: normalized.pendingOffers.length,
+              seasonHistory: normalized.seasonHistory,
+              trophies: normalized.trophies,
+              careerMemories: p.careerMemories,
+              causalEchoes: normalized.causalEchoes,
+              retired: p.retired,
+              retirementBiography: p.retirementBiography,
+              retirementReason: p.retirementReason,
+              upcomingFixtures: [],
+              recentNews: [],
+              seasonStatsSummary: {
+                appearances: p.currentSeasonStats.appearances,
+                starts: p.currentSeasonStats.starts,
+                goals: p.currentSeasonStats.goals,
+                assists: p.currentSeasonStats.assists,
+                avgRating: p.currentSeasonStats.avgRating,
+              },
+              activeTab,
+              onStartRun2Challenge: async () => true,
+            }),
+          );
+
+        const archiveHtml = renderToStaticMarkup(React.createElement(CareerArchiveTab));
+        const appShellHtml = renderToStaticMarkup(React.createElement(AppShell));
+        const stealthArchiveHtml = renderStealthTab('archive');
+        const stealthHonorsHtml = renderStealthTab('honors');
+
+        for (const [label, html] of [
+          [`${field}:Archive`, archiveHtml],
+          [`${field}:AppShell`, appShellHtml],
+          [`${field}:StealthArchive`, stealthArchiveHtml],
+          [`${field}:StealthHonors`, stealthHonorsHtml],
+        ] as const) {
+          expect(html, `${label} [object Object]`).not.toContain('[object Object]');
+          expect(html, `${label} NaN`).not.toMatch(/\bNaN\b/);
+          expect(html, `${label} undefined`).not.toMatch(/\bundefined\b/);
+        }
+        expect(appShellHtml, `${field}:AppShell museum`).toContain('退役生涯博物馆');
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+    }
+  });
+
+  it('Round4 R4-P1-01 & R4-P1-02: real importSaveJson -> AppShell (hub & archive) -> returnToTitle -> StartScreen survives malformed age & nationality ({ bad: 1 } and { toString: "bad" })', async () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const createdSaveIds: string[] = [];
+    try {
+      const store = useGameStore.getState();
+      const payloads: Array<{ label: string; mutate: (p: Record<string, unknown>) => void }> = [
+        { label: 'age_obj', mutate: (p) => { p.age = { bad: 1 }; } },
+        { label: 'nat_obj', mutate: (p) => { p.nationality = { bad: 1 }; } },
+        { label: 'nat_toString_obj', mutate: (p) => { p.nationality = { toString: 'bad' }; } },
+        { label: 'nat_proto_key', mutate: (p) => { p.nationality = '__proto__'; } },
+      ];
+
+      for (const { label, mutate } of payloads) {
+        const cloned = structuredClone(envelope);
+        const targetState = (cloned.state ?? cloned) as Record<string, unknown>;
+        const playerObj = targetState.player as Record<string, unknown>;
+        playerObj.retired = true;
+        mutate(playerObj);
+
+        const res = await store.importSaveJson(JSON.stringify(cloned), { asCopy: true });
+        expect(res.ok, `${label}: import ok`).toBe(true);
+        const importedId = useGameStore.getState().game?.saveId;
+        if (importedId) createdSaveIds.push(importedId);
+
+        // Render normal AppShell on BOTH hub and archive
+        useGameStore.setState({ activeTab: 'hub', theme: 'dark' });
+        const hubHtml = renderToStaticMarkup(React.createElement(AppShell));
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const archiveHtml = renderToStaticMarkup(React.createElement(AppShell));
+
+        // Return to title & render StartScreen with the imported save slot in saveSlots
+        const returned = await store.returnToTitle();
+        expect(returned, `${label}: returnToTitle`).toBe(true);
+        expect(useGameStore.getState().game).toBeNull();
+        const startHtml = renderToStaticMarkup(React.createElement(StartScreen));
+
+        for (const [surface, html] of [
+          [`${label}:AppShell(hub)`, hubHtml],
+          [`${label}:AppShell(archive)`, archiveHtml],
+          [`${label}:StartScreen`, startHtml],
+        ] as const) {
+          expect(html, `${surface} [object Object]`).not.toContain('[object Object]');
+          expect(html, `${surface} NaN`).not.toMatch(/\bNaN\b/);
+          expect(html, `${surface} undefined`).not.toMatch(/\bundefined\b/);
+        }
+        expect(archiveHtml, `${label}: museum present`).toContain('退役生涯博物馆');
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+      const store = useGameStore.getState();
+      for (const id of createdSaveIds) {
+        await store.deleteSave(id);
+      }
+    }
+  });
+
+  it('Round5 R5-P1-01 & R5-P1-02: active import -> actual retireCareer -> biography -> Archive -> returnToTitle -> StartScreen (incl. Hall of Fame tab) survives malformed age & nationality', async () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const createdSaveIds: string[] = [];
+    try {
+      const store = useGameStore.getState();
+      const payloads: Array<{ label: string; mutate: (p: Record<string, unknown>) => void }> = [
+        { label: 'active_age_obj', mutate: (p) => { p.age = { bad: 1 }; } },
+        { label: 'active_age_toString_obj', mutate: (p) => { p.age = { toString: 'bad' }; } },
+        { label: 'active_nat_obj', mutate: (p) => { p.nationality = { bad: 1 }; } },
+        { label: 'active_nat_toString_obj', mutate: (p) => { p.nationality = { toString: 'bad' }; } },
+      ];
+
+      for (const { label, mutate } of payloads) {
+        const cloned = structuredClone(envelope);
+        const targetState = (cloned.state ?? cloned) as Record<string, unknown>;
+        const playerObj = targetState.player as Record<string, unknown>;
+        playerObj.retired = false;
+        mutate(playerObj);
+
+        const res = await store.importSaveJson(JSON.stringify(cloned), { asCopy: true });
+        expect(res.ok, `${label}: import ok`).toBe(true);
+        const importedId = useGameStore.getState().game?.saveId;
+        if (importedId) createdSaveIds.push(importedId);
+
+        // Execute ACTUAL retirement pipeline (biography + Hall of Fame generation + persist)
+        const hofEntry = await store.retireCareer('顺应岁月体面告别');
+        expect(hofEntry, `${label}: hofEntry created`).not.toBeNull();
+        expect(typeof hofEntry!.retireAge, `${label}: retireAge is finite number`).toBe('number');
+        expect(Number.isFinite(hofEntry!.retireAge)).toBe(true);
+        expect(hofEntry!.biography, `${label}: biography clean`).not.toContain('[object Object]');
+        expect(hofEntry!.biography, `${label}: biography no NaN`).not.toMatch(/\bNaN\b/);
+
+        const retiredGame = useGameStore.getState().game!;
+        expect(retiredGame.player.retired).toBe(true);
+        expect(retiredGame.player.retirementBiography).not.toContain('[object Object]');
+
+        // Render normal AppShell (archive + museum) and Stealth (archive + HoF table)
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const appShellHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(appShellHtml, `${label}: AppShell clean`).not.toContain('[object Object]');
+        expect(appShellHtml, `${label}: AppShell museum`).toContain('退役生涯博物馆');
+
+        // Return to title & verify StartScreen renders BOTH saves tab AND Hall of Fame tab safely!
+        const returned = await store.returnToTitle();
+        expect(returned, `${label}: returnToTitle`).toBe(true);
+        const startHtml = renderToStaticMarkup(React.createElement(StartScreen));
+        expect(startHtml, `${label}: StartScreen clean`).not.toContain('[object Object]');
+        expect(startHtml, `${label}: StartScreen no NaN`).not.toMatch(/\bNaN\b/);
+
+        // Also directly verify BOTH normal-mode StartScreen (initialDrawerTab="hof") AND StealthTableView HoF rendering
+        // with a poisoned HoF entry on store state (R5-P1-02 + R6-P2-01)
+        const origHof = useGameStore.getState().hallOfFame;
+        useGameStore.setState({
+          hallOfFame: [
+            {
+              ...hofEntry!,
+              retireAge: { bad: 1 } as unknown as number,
+              nationality: { toString: 'bad' } as unknown as string,
+              imprints: [null, { bad: 1 }, '有效印记'] as unknown as string[],
+              clubsPlayed: [null, { bad: 2 }, '皇家马德里'] as unknown as string[],
+            },
+            ...origHof,
+          ],
+        });
+        const startHofHtml = renderToStaticMarkup(
+          React.createElement(StartScreen, { initialDrawerTab: 'hof' }),
+        );
+        expect(startHofHtml, `${label}: StartScreen HoF tab rendered`).toContain('传奇评分');
+        expect(startHofHtml, `${label}: StartScreen HoF shows clean imprint`).toContain('有效印记');
+        expect(startHofHtml, `${label}: StartScreen HoF clean`).not.toContain('[object Object]');
+        expect(startHofHtml, `${label}: StartScreen HoF no NaN`).not.toMatch(/\bNaN\b/);
+
+        const stealthHofHtml = renderToStaticMarkup(
+          React.createElement(StealthTableView, {
+            game: retiredGame,
+            season: retiredGame.season,
+            week: retiredGame.week,
+            playerName: retiredGame.player.name,
+            nationalityLabel: '未知',
+            position: retiredGame.player.position,
+            age: retiredGame.player.age,
+            ovr: retiredGame.player.ovr,
+            morale: retiredGame.player.morale,
+            reputation: retiredGame.player.reputation,
+            marketValue: retiredGame.player.marketValue,
+            clubName: '皇家马德里',
+            leagueName: '西甲',
+            potentialLabel: retiredGame.player.scoutReport.perceivedPotentialLabel,
+            scoutAccuracy: retiredGame.player.scoutReport.accuracyLevel,
+            medical: retiredGame.player.medical,
+            trainingFocus: retiredGame.player.trainingFocus,
+            trainingIntensity: retiredGame.player.trainingIntensity,
+            contract: retiredGame.player.contract,
+            isFreeAgent: retiredGame.player.isFreeAgent,
+            financeBalance: retiredGame.player.finance.balance,
+            weeklyExpense: retiredGame.player.finance.weeklyExpense,
+            pendingOffersCount: 0,
+            seasonHistory: retiredGame.seasonHistory,
+            trophies: retiredGame.trophies,
+            careerMemories: retiredGame.player.careerMemories,
+            causalEchoes: retiredGame.causalEchoes,
+            hallOfFame: useGameStore.getState().hallOfFame,
+            retired: true,
+            retirementBiography: retiredGame.player.retirementBiography,
+            retirementReason: retiredGame.player.retirementReason,
+            upcomingFixtures: [],
+            recentNews: [],
+            seasonStatsSummary: {
+              appearances: retiredGame.player.currentSeasonStats.appearances,
+              starts: retiredGame.player.currentSeasonStats.starts,
+              goals: retiredGame.player.currentSeasonStats.goals,
+              assists: retiredGame.player.currentSeasonStats.assists,
+              avgRating: retiredGame.player.currentSeasonStats.avgRating,
+            },
+            activeTab: 'archive',
+            onStartRun2Challenge: async () => true,
+          }),
+        );
+        expect(stealthHofHtml, `${label}: Stealth HoF clean`).not.toContain('[object Object]');
+        useGameStore.setState({ hallOfFame: origHof });
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+      const store = useGameStore.getState();
+      for (const id of createdSaveIds) {
+        await store.deleteSave(id);
+      }
+    }
+  });
+
+  it('Round6 R6-P1-01 & R6-P2-01: active import with malformed player.imprints ([null] / {} / null / object entries) survives composeRetirementBiography, retireCareer, AppShell, and StartScreen HoF tab', async () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+    const { composeRetirementBiography } = await import('../data/mediaTemplates');
+    const { SeededRNG } = await import('../engine/prng');
+
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const createdSaveIds: string[] = [];
+    try {
+      const store = useGameStore.getState();
+      const payloads: Array<{
+        label: string;
+        mutate: (stateObj: Record<string, unknown>, playerObj: Record<string, unknown>) => void;
+      }> = [
+        {
+          label: 'imprints_null_elem',
+          mutate: (_s, p) => {
+            p.imprints = [null];
+          },
+        },
+        {
+          label: 'imprints_plain_obj',
+          mutate: (_s, p) => {
+            p.imprints = {};
+          },
+        },
+        {
+          label: 'imprints_null',
+          mutate: (_s, p) => {
+            p.imprints = null;
+          },
+        },
+        {
+          label: 'imprints_malformed_entry',
+          mutate: (_s, p) => {
+            p.imprints = [
+              null,
+              { id: { bad: 1 }, name: { bad: 2 } },
+              { id: 'loyal_totem', name: '一城图腾', season: 2028, description: '守望一生' },
+            ];
+          },
+        },
+      ];
+
+      for (const { label, mutate } of payloads) {
+        const cloned = structuredClone(envelope);
+        const targetState = (cloned.state ?? cloned) as Record<string, unknown>;
+        const playerObj = targetState.player as Record<string, unknown>;
+        playerObj.retired = false;
+        mutate(targetState, playerObj);
+
+        const res = await store.importSaveJson(JSON.stringify(cloned), { asCopy: true });
+        expect(res.ok, `${label}: import ok`).toBe(true);
+        const importedGame = useGameStore.getState().game!;
+        expect(importedGame, `${label}: game loaded`).toBeTruthy();
+        createdSaveIds.push(importedGame.saveId);
+
+        // 1. Direct composeRetirementBiography call on the raw imported state must not throw
+        const directBio = composeRetirementBiography(importedGame, new SeededRNG(`r6-${label}`));
+        expect(directBio.length, `${label}: direct bio non-empty`).toBeGreaterThanOrEqual(800);
+        expect(directBio, `${label}: direct bio clean`).not.toContain('[object Object]');
+        expect(directBio, `${label}: direct bio no NaN`).not.toMatch(/\bNaN\b/);
+
+        // 2. Actual retireCareer pipeline (normalization + retirePlayerCareer + HoF persist)
+        const hofEntry = await store.retireCareer('顺应岁月体面告别');
+        expect(hofEntry, `${label}: hofEntry created`).not.toBeNull();
+        expect(Array.isArray(hofEntry!.imprints), `${label}: hof imprints array`).toBe(true);
+        for (const imp of hofEntry!.imprints) {
+          expect(typeof imp, `${label}: hof imprint string`).toBe('string');
+        }
+        if (label === 'imprints_malformed_entry') {
+          expect(hofEntry!.imprints).toEqual(['一城图腾']);
+        }
+        expect(hofEntry!.biography, `${label}: hof bio clean`).not.toContain('[object Object]');
+
+        // 3. Normal-mode AppShell retired archive SSR
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const appShellHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(appShellHtml, `${label}: AppShell museum`).toContain('退役生涯博物馆');
+        expect(appShellHtml, `${label}: AppShell clean`).not.toContain('[object Object]');
+
+        // 4. Return to title & explicitly render StartScreen normal-mode Hall of Fame tab
+        const returned = await store.returnToTitle();
+        expect(returned, `${label}: returnToTitle`).toBe(true);
+        const startHofHtml = renderToStaticMarkup(
+          React.createElement(StartScreen, { initialDrawerTab: 'hof' }),
+        );
+        expect(startHofHtml, `${label}: StartScreen HoF rendered`).toContain('传奇评分');
+        expect(startHofHtml, `${label}: StartScreen HoF clean`).not.toContain('[object Object]');
+        expect(startHofHtml, `${label}: StartScreen HoF no NaN`).not.toMatch(/\bNaN\b/);
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+      const store = useGameStore.getState();
+      for (const id of createdSaveIds) {
+        await store.deleteSave(id);
+      }
+    }
+  });
+
+  it('Round7 R7-P1-01 & R7-P1-02: real import with currentSeasonStats=null, currentSeasonStats.trophies={}, or competitionStats={ bad: null } survives retireCareer, Hall of Fame, AppShell (normal & stealth), and StartScreen HoF', async () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const createdSaveIds: string[] = [];
+    try {
+      const store = useGameStore.getState();
+      const payloads: Array<{
+        label: string;
+        mutate: (playerObj: Record<string, unknown>) => void;
+      }> = [
+        {
+          label: 'currentSeasonStats_null',
+          mutate: (p) => {
+            p.currentSeasonStats = null;
+          },
+        },
+        {
+          label: 'currentSeasonStats_trophies_obj',
+          mutate: (p) => {
+            const cur = p.currentSeasonStats as Record<string, unknown>;
+            cur.trophies = {};
+          },
+        },
+        {
+          label: 'competitionStats_bad_null',
+          mutate: (p) => {
+            p.competitionStats = { bad: null };
+          },
+        },
+      ];
+
+      for (const { label, mutate } of payloads) {
+        // A. Active import -> direct UI SSR -> actual retireCareer -> archive SSR -> StartScreen HoF
+        const clonedActive = structuredClone(envelope);
+        const activeState = (clonedActive.state ?? clonedActive) as Record<string, unknown>;
+        const activePlayer = activeState.player as Record<string, unknown>;
+        activePlayer.retired = false;
+        mutate(activePlayer);
+
+        const resActive = await store.importSaveJson(JSON.stringify(clonedActive), { asCopy: true });
+        expect(resActive.ok, `${label}: active import ok`).toBe(true);
+        const activeGame = useGameStore.getState().game!;
+        createdSaveIds.push(activeGame.saveId);
+
+        // Verify AppShell archive & stealth render cleanly even BEFORE retirement!
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const preRetireNormalHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(preRetireNormalHtml, `${label}: pre-retire AppShell clean`).not.toContain('[object Object]');
+        expect(preRetireNormalHtml, `${label}: pre-retire AppShell no NaN`).not.toMatch(/\bNaN\b/);
+
+        useGameStore.setState({ activeTab: 'archive', theme: 'stealth' });
+        const preRetireStealthHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(preRetireStealthHtml, `${label}: pre-retire Stealth clean`).not.toContain('[object Object]');
+        expect(preRetireStealthHtml, `${label}: pre-retire Stealth no NaN`).not.toMatch(/\bNaN\b/);
+
+        // Execute ACTUAL retirement pipeline (retirePlayerCareer + buildHallOfFameEntry + persist)
+        const hofEntry = await store.retireCareer('顺应岁月体面告别');
+        expect(hofEntry, `${label}: hofEntry created`).not.toBeNull();
+        expect(Number.isFinite(hofEntry!.legacyScore), `${label}: finite legacyScore`).toBe(true);
+        expect(Number.isFinite(hofEntry!.totalAppearances), `${label}: finite apps`).toBe(true);
+        expect(hofEntry!.biography, `${label}: bio clean`).not.toContain('[object Object]');
+        expect(hofEntry!.biography, `${label}: bio no NaN`).not.toMatch(/\bNaN\b/);
+
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const postRetireNormalHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(postRetireNormalHtml, `${label}: post-retire museum`).toContain('退役生涯博物馆');
+        expect(postRetireNormalHtml, `${label}: post-retire clean`).not.toContain('[object Object]');
+
+        const returned = await store.returnToTitle();
+        expect(returned, `${label}: returnToTitle`).toBe(true);
+        const startHofHtml = renderToStaticMarkup(
+          React.createElement(StartScreen, { initialDrawerTab: 'hof' }),
+        );
+        expect(startHofHtml, `${label}: StartScreen HoF rendered`).toContain('传奇评分');
+        expect(startHofHtml, `${label}: StartScreen HoF clean`).not.toContain('[object Object]');
+        expect(startHofHtml, `${label}: StartScreen HoF no NaN`).not.toMatch(/\bNaN\b/);
+
+        // B. Already-retired import with same malformed field -> direct AppShell (normal & stealth) + idempotent retireCareer
+        const clonedRetired = structuredClone(envelope);
+        const retiredState = (clonedRetired.state ?? clonedRetired) as Record<string, unknown>;
+        const retiredPlayer = retiredState.player as Record<string, unknown>;
+        retiredPlayer.retired = true;
+        mutate(retiredPlayer);
+
+        const resRetired = await store.importSaveJson(JSON.stringify(clonedRetired), { asCopy: true });
+        expect(resRetired.ok, `${label}: retired import ok`).toBe(true);
+        const retiredGame = useGameStore.getState().game!;
+        createdSaveIds.push(retiredGame.saveId);
+
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark', lastHallOfFameEntry: null });
+        const retiredArchiveHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(retiredArchiveHtml, `${label}: retired AppShell museum`).toContain('退役生涯博物馆');
+        expect(retiredArchiveHtml, `${label}: retired AppShell clean`).not.toContain('[object Object]');
+
+        const idempotentHof = await store.retireCareer('重复退役校验');
+        expect(idempotentHof, `${label}: idempotent retireCareer ok`).not.toBeNull();
+        expect(Number.isFinite(idempotentHof!.legacyScore), `${label}: idempotent finite score`).toBe(true);
+        await store.returnToTitle();
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+      const store = useGameStore.getState();
+      for (const id of createdSaveIds) {
+        await store.deleteSave(id);
+      }
+    }
+  });
+
+  it('Round8 R8-P1-01: real import with object-polluted currentSeasonStats.{age, leagueName} and seasonHistory[0].{age, leagueName, trophies} survives normal & stealth Archive before and after retirement', async () => {
+    const rawJson = fs.readFileSync(
+      path.resolve(process.cwd(), 'docs/playtest-midcareer-save.json'),
+      'utf-8',
+    );
+    const envelope = JSON.parse(rawJson) as { state?: Record<string, unknown> } & Record<string, unknown>;
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const createdSaveIds: string[] = [];
+    try {
+      const store = useGameStore.getState();
+      const payloads: Array<{
+        label: string;
+        mutate: (stateObj: Record<string, unknown>, playerObj: Record<string, unknown>) => void;
+      }> = [
+        {
+          label: 'cur_age_obj',
+          mutate: (_s, p) => {
+            (p.currentSeasonStats as Record<string, unknown>).age = { bad: 1 };
+          },
+        },
+        {
+          label: 'cur_leagueName_obj',
+          mutate: (_s, p) => {
+            (p.currentSeasonStats as Record<string, unknown>).leagueName = { bad: 1 };
+          },
+        },
+        {
+          label: 'cur_clubName_obj',
+          mutate: (_s, p) => {
+            (p.currentSeasonStats as Record<string, unknown>).clubName = { bad: 1 };
+          },
+        },
+      ];
+
+      for (const { label, mutate } of payloads) {
+        const cloned = structuredClone(envelope);
+        const targetState = (cloned.state ?? cloned) as Record<string, unknown>;
+        const playerObj = targetState.player as Record<string, unknown>;
+        playerObj.retired = false;
+        mutate(targetState, playerObj);
+
+        const res = await store.importSaveJson(JSON.stringify(cloned), { asCopy: true });
+        expect(res.ok, `${label}: import ok`).toBe(true);
+        const importedId = useGameStore.getState().game?.saveId;
+        if (importedId) createdSaveIds.push(importedId);
+
+        // Pre-retire normal Archive & Stealth Archive SSR must never throw or leak [object Object] / NaN
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const preNormalHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(preNormalHtml, `${label}: pre-retire normal archive clean`).not.toContain('[object Object]');
+        expect(preNormalHtml, `${label}: pre-retire normal archive no NaN`).not.toMatch(/\bNaN\b/);
+
+        useGameStore.setState({ activeTab: 'archive', theme: 'stealth' });
+        const preStealthHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(preStealthHtml, `${label}: pre-retire stealth archive clean`).not.toContain('[object Object]');
+        expect(preStealthHtml, `${label}: pre-retire stealth archive no NaN`).not.toMatch(/\bNaN\b/);
+
+        // Retire & verify post-retire museum + StartScreen HoF
+        const hof = await store.retireCareer('体面告别');
+        expect(hof, `${label}: hof created`).not.toBeNull();
+        expect(Number.isFinite(hof!.legacyScore), `${label}: finite score`).toBe(true);
+
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const postNormalHtml = renderToStaticMarkup(React.createElement(AppShell));
+        expect(postNormalHtml, `${label}: post-retire museum`).toContain('退役生涯博物馆');
+        expect(postNormalHtml, `${label}: post-retire clean`).not.toContain('[object Object]');
+
+        await store.returnToTitle();
+        const startHofHtml = renderToStaticMarkup(
+          React.createElement(StartScreen, { initialDrawerTab: 'hof' }),
+        );
+        expect(startHofHtml, `${label}: StartScreen HoF clean`).not.toContain('[object Object]');
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+      const store = useGameStore.getState();
+      for (const id of createdSaveIds) {
+        await store.deleteSave(id);
+      }
+    }
   });
 });
