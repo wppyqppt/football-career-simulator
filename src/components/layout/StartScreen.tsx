@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -68,6 +68,8 @@ export const StartScreen: React.FC = () => {
     saveSlots,
     hallOfFame,
     customPacks,
+    storagePersistent,
+    lastSaveError,
     startCreationDraft,
     loadSave,
     deleteSave,
@@ -84,8 +86,37 @@ export const StartScreen: React.FC = () => {
   // Save import modal
   const [showSaveImport, setShowSaveImport] = useState(false);
   const [saveJsonText, setSaveJsonText] = useState('');
+  const [saveImportAsCopy, setSaveImportAsCopy] = useState(false);
   const [saveImportFeedback, setSaveImportFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const saveFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importModalCloseRef = useRef<HTMLButtonElement | null>(null);
+  const prevImportFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!showSaveImport) return;
+    prevImportFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      importModalCloseRef.current?.focus();
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowSaveImport(false);
+        setSaveImportFeedback(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKeyDown);
+      const prev = prevImportFocusRef.current;
+      prevImportFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [showSaveImport]);
 
   // Custom pack import state
   const [packJsonText, setPackJsonText] = useState('');
@@ -118,8 +149,7 @@ export const StartScreen: React.FC = () => {
     if (!file) return;
     try {
       const text = await file.text();
-      setSaveJsonText(text);
-      const res = await importSaveJson(text);
+      const res = await importSaveJson(text, { asCopy: saveImportAsCopy });
       setSaveImportFeedback({ ok: res.ok, text: res.message });
       if (res.ok) {
         setShowSaveImport(false);
@@ -137,7 +167,7 @@ export const StartScreen: React.FC = () => {
       setSaveImportFeedback({ ok: false, text: '请先粘贴 JSON 存档内容或选择文件。' });
       return;
     }
-    const res = await importSaveJson(saveJsonText.trim());
+    const res = await importSaveJson(saveJsonText.trim(), { asCopy: saveImportAsCopy });
     setSaveImportFeedback({ ok: res.ok, text: res.message });
     if (res.ok) {
       setShowSaveImport(false);
@@ -358,7 +388,7 @@ export const StartScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen pitch-bg flex flex-col">
+    <div className="min-h-[100dvh] pitch-bg flex flex-col overflow-x-clip">
       {/* Top Minimal Header */}
       <header className="w-full border-b border-[var(--border-subtle)] backdrop-blur-sm bg-[color-mix(in_srgb,var(--bg-canvas)_80%,transparent)] sticky top-0 z-20">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
@@ -401,7 +431,24 @@ export const StartScreen: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))] space-y-8">
+        {!storagePersistent && (
+          <div
+            role="alert"
+            className="rounded-xl border px-4 py-3 text-xs flex items-start gap-2.5"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--accent-amber) 12%, var(--bg-surface))',
+              borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, transparent)',
+              color: 'var(--accent-amber)',
+            }}
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <strong className="font-bold">当前浏览器未启用本地数据库持久化（内存暂存模式）</strong>：
+              {lastSaveError ?? '刷新或关闭页面将清空内存存档，游玩过程中请随时通过「存档 → 导出完整存档」保留 JSON 备份。'}
+            </div>
+          </div>
+        )}
         {/* Hero Section */}
         <section className="relative overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 sm:p-8 shadow-sm">
           {/* Subtle decorative tactical pitch arcs */}
@@ -1085,11 +1132,13 @@ export const StartScreen: React.FC = () => {
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[var(--text-primary)]">导入 JSON 生涯存档</h3>
               <button
+                ref={importModalCloseRef}
                 type="button"
                 onClick={() => {
                   setShowSaveImport(false);
                   setSaveImportFeedback(null);
                 }}
+                aria-label="关闭导入弹窗"
                 className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1118,6 +1167,15 @@ export const StartScreen: React.FC = () => {
               placeholder="或者在此直接粘贴完整的 JSON 存档文本..."
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
             />
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={saveImportAsCopy}
+                onChange={(e) => setSaveImportAsCopy(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-emerald-500 cursor-pointer"
+              />
+              <span>作为新存档副本导入（不覆盖同 ID 旧档）</span>
+            </label>
             {saveImportFeedback && (
               <div
                 className="text-xs font-medium"

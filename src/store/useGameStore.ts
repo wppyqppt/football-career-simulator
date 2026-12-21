@@ -63,6 +63,7 @@ import {
 } from '../engine/gameController';
 import { validateCustomWorldPack } from '../data/schema/worldSchema';
 import {
+  CROSS_TAB_CONFLICT_ERR,
   deleteCustomPack,
   deleteSaveSlot,
   exportCareerShareReport,
@@ -73,7 +74,9 @@ import {
   listSaveSlots,
   loadCustomPacks,
   loadGameSlot,
+  probePersistentStorage,
   saveCustomPack,
+  subscribeSaveSync,
   type ImportSaveOptions,
   type StoredCustomPack,
 } from '../storage/saveDb';
@@ -218,6 +221,7 @@ let lastNonStealthTheme: 'dark' | 'light' = 'dark';
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let scheduledSaveId: string | null = null;
 let toastCounter = 0;
+let saveSyncSubscribed = false;
 
 export interface PersistResult {
   ok: boolean;
@@ -419,17 +423,63 @@ export const useGameStore = create<GameStoreState>()(
       // ---- Bootstrap & Persistence ----
       hydrateStorage: async () => {
         applyThemeToDom(get().theme);
-        const persistent = isStoragePersistentNow();
-        const [slots, hof, packs] = await Promise.all([
-          listSaveSlots(),
-          listHallOfFame(),
-          loadCustomPacks(),
-        ]);
+        if (!saveSyncSubscribed) {
+          saveSyncSubscribed = true;
+          subscribeSaveSync((ev) => {
+            if (ev.type === 'retired') {
+              markPersistenceSlotRetired(ev.saveId);
+              const active = get().game;
+              if (active && active.saveId === ev.saveId && !active.player.retired) {
+                if (saveTimer && (!scheduledSaveId || scheduledSaveId === ev.saveId)) {
+                  clearAutoSaveTimer();
+                }
+                const msg =
+                  '检测到另一标签页已将该存档永久退役，已拦截本页继续覆写。请刷新页面或导出副本。';
+                set((s) => {
+                  s.lastSaveError = msg;
+                  s.toasts = [...s.toasts.slice(-4), makeToast(msg, 'danger')];
+                });
+              }
+            } else if (ev.type === 'saved') {
+              const active = get().game;
+              if (active && active.saveId === ev.saveId) {
+                set((s) => {
+                  s.lastSaveError = CROSS_TAB_CONFLICT_ERR;
+                });
+              }
+            }
+          });
+        }
+
+        const probe = await probePersistentStorage();
+        const persistent = probe.blocked ? false : isStoragePersistentNow();
+        let slots: SaveSlotSummary[] = [];
+        let hof: HallOfFameEntry[] = [];
+        let packs: StoredCustomPack[] = [];
+        let loadError: string | null = null;
+
+        try {
+          [slots, hof, packs] = await Promise.all([
+            listSaveSlots(),
+            listHallOfFame(),
+            loadCustomPacks(),
+          ]);
+        } catch (err) {
+          loadError = err instanceof Error ? err.message : '读取本地数据库失败';
+        }
+
+        const effectivePersistent = persistent && !loadError;
+        const browserNonPersistent =
+          !effectivePersistent && (typeof window !== 'undefined' || probe.blocked);
+
         set((s) => {
           s.saveSlots = slots;
           s.hallOfFame = hof;
           s.customPacks = packs;
-          s.storagePersistent = persistent;
+          s.storagePersistent = effectivePersistent;
+          s.lastSaveError = browserNonPersistent
+            ? NON_PERSISTENT_STORAGE_MSG
+            : probe.error ?? loadError ?? null;
           s.initialized = true;
         });
       },
@@ -770,7 +820,9 @@ export const useGameStore = create<GameStoreState>()(
           const expectedSaveId = expectedGameRef?.saveId ?? null;
           const expectedRev = get().pendingSaveRevision;
 
-          const receipt = await enqueueSave(parsed);
+          const receipt = await enqueueSave(parsed, {
+            allowCrossTabOverwrite: !options?.asCopy,
+          });
           if (receipt.kind === 'failed') {
             set((s) => {
               s.lastSaveError = receipt.error;

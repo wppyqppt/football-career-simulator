@@ -380,7 +380,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
 
   return (
     <div
-      className={`min-h-screen w-full text-[var(--text-primary)] bg-[var(--bg-canvas)] font-sans overflow-x-hidden ${className}`}
+      className={`min-h-[100dvh] w-full text-[var(--text-primary)] bg-[var(--bg-canvas)] font-sans overflow-x-clip pb-[env(safe-area-inset-bottom,0px)] ${className}`}
     >
       {/* Top Spreadsheet Toolbar */}
       <header className="sticky top-0 z-20 border-b border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2">

@@ -879,4 +879,134 @@ describe('useGameStore Full E2E Integration', () => {
     await store.deleteSave(copySaveId);
     await store.deleteSave(origSaveId);
   });
+
+  it('#69 hydrateStorage recovers cleanly when IndexedDB throws SecurityError instead of hanging boot', async () => {
+    const originalIdb = globalThis.indexedDB;
+    saveDb.resetSaveDbTabTrackingForTests();
+    try {
+      Object.defineProperty(globalThis, 'indexedDB', {
+        configurable: true,
+        writable: true,
+        value: {
+          open: () => {
+            throw new DOMException('Blocked in private mode', 'SecurityError');
+          },
+        },
+      });
+      useGameStore.setState({ initialized: false, storagePersistent: true, lastSaveError: null });
+      await useGameStore.getState().hydrateStorage();
+      const s = useGameStore.getState();
+      expect(s.initialized).toBe(true);
+      expect(s.storagePersistent).toBe(false);
+      expect(s.lastSaveError).toBeTruthy();
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', {
+        configurable: true,
+        writable: true,
+        value: originalIdb,
+      });
+      saveDb.resetSaveDbTabTrackingForTests();
+      await useGameStore.getState().hydrateStorage();
+    }
+  });
+
+  it('#71 cross-tab optimistic concurrency blocks stale tab from overwriting newer tab progress', async () => {
+    const store = useGameStore.getState();
+    const origTabId = saveDb.getSaveDbTabSessionId();
+    try {
+      saveDb.resetSaveDbTabTrackingForTests();
+      saveDb.setSaveDbTabSessionIdForTests('tab_A');
+      store.startCreationDraft('modern', 2025, 'STORE-DUAL-TAB-71');
+      const draft = useGameStore.getState().creationDraft!;
+      await store.confirmCreateCareer(draft.generatedProfile!.academyOffers[0].clubId);
+      const stateAtW1 = structuredClone(useGameStore.getState().game!);
+      const saveId = stateAtW1.saveId;
+
+      // Tab B loads the same save and advances to a later week, then writes
+      saveDb.setSaveDbTabSessionIdForTests('tab_B');
+      const loadedByB = await saveDb.loadGameSlot(saveId);
+      expect(loadedByB).not.toBeNull();
+      const advancedByB = { ...loadedByB!, week: loadedByB!.week + 4 };
+      const receiptB = await saveDb.saveGameSlot(advancedByB);
+      expect(receiptB.kind).not.toBe('failed');
+
+      // Tab A (stale, still thinking version is 1) attempts to overwrite with W1 -> MUST be rejected!
+      saveDb.setSaveDbTabSessionIdForTests('tab_A');
+      // Simulate Tab A's own in-memory version map still holding version 1
+      saveDb.resetSaveDbTabTrackingForTests();
+      const receiptA = await saveDb.saveGameSlot(stateAtW1);
+      expect(receiptA.kind).toBe('failed');
+      if (receiptA.kind === 'failed') {
+        expect(receiptA.error).toContain('另一标签页');
+      }
+
+      // Stored record MUST preserve Tab B's advanced week
+      const stored = await saveDb.loadGameSlot(saveId);
+      expect(stored!.week).toBe(advancedByB.week);
+
+      await store.returnToTitle();
+      await store.deleteSave(saveId);
+    } finally {
+      saveDb.setSaveDbTabSessionIdForTests(origTabId);
+      saveDb.resetSaveDbTabTrackingForTests();
+    }
+  });
+
+  it('#72 schemaVersion 1 legacy save migrates cleanly with Wave 8 defaults and free-agent tolerance', async () => {
+    const store = useGameStore.getState();
+    store.startCreationDraft('modern', 2025, 'STORE-LEGACY-V1-72');
+    const draft = useGameStore.getState().creationDraft!;
+    await store.confirmCreateCareer(draft.generatedProfile!.academyOffers[0].clubId);
+    const live = structuredClone(useGameStore.getState().game!);
+    const origId = live.saveId;
+
+    // Strip Wave 8 fields to simulate a schemaVersion: 1 legacy export
+    const legacyState = live as unknown as Record<string, unknown>;
+    legacyState.schemaVersion = 1;
+    delete legacyState.pendingInternationalTournament;
+    delete legacyState.pendingLoanBuyout;
+    const legacyPlayer = legacyState.player as Record<string, unknown>;
+    delete legacyPlayer.discipline;
+    delete legacyPlayer.careerMemories;
+    delete legacyPlayer.paidTrophyBonusIds;
+    delete legacyPlayer.competitionStats;
+    delete legacyPlayer.formerClubIds;
+    const legacyMedical = legacyPlayer.medical as Record<string, unknown>;
+    delete legacyMedical.seasonWeeksInjured;
+    delete legacyMedical.cumulativeFatigueWeeks;
+    delete legacyMedical.permanentLoss;
+
+    const legacyPayload = JSON.stringify({
+      format: 'pitchside-save',
+      schemaVersion: 1,
+      exportedAt: Date.now(),
+      state: legacyState,
+    });
+
+    const migrated = saveDb.importSaveFromJson(legacyPayload, { asCopy: true });
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.player.discipline?.yellowsByBucket.league).toBe(0);
+    expect(migrated.player.careerMemories).toEqual([]);
+    expect(migrated.player.paidTrophyBonusIds).toEqual([]);
+    expect(migrated.pendingInternationalTournament).toBeNull();
+    expect(migrated.player.medical.seasonWeeksInjured).toBe(0);
+
+    // Free agent with empty clubId also imports cleanly
+    const faState = structuredClone(migrated);
+    faState.player.isFreeAgent = true;
+    faState.player.clubId = '';
+    const faMigrated = saveDb.importSaveFromJson(
+      JSON.stringify({ format: 'pitchside-save', schemaVersion: 1, state: faState }),
+      { asCopy: true },
+    );
+    expect(faMigrated.player.isFreeAgent).toBe(true);
+
+    // Corrupted JSON and career share report are strictly rejected
+    expect(() => saveDb.importSaveFromJson('{bad json')).toThrow('JSON 格式无效');
+    const shareJson = store.exportCareerShareReportJson()!;
+    expect(() => saveDb.importSaveFromJson(shareJson)).toThrow('生涯分享战报');
+
+    await store.returnToTitle();
+    await store.deleteSave(origId);
+  });
 });

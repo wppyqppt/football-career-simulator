@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -30,6 +30,28 @@ export const SeasonSummaryModal: React.FC = () => {
   const position = useGameStore((s) => s.game?.player.position ?? 'CM');
   const playerName = useGameStore((s) => s.game?.player.name ?? '');
   const confirmSeasonSummary = useGameStore((s) => s.confirmSeasonSummary);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const dialogPanelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!summary) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      dialogPanelRef.current?.focus({ preventScroll: true });
+      if (dialogPanelRef.current) {
+        dialogPanelRef.current.scrollTop = 0;
+      }
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [summary]);
 
   if (!summary) return null;
 
@@ -52,7 +74,9 @@ export const SeasonSummaryModal: React.FC = () => {
       aria-labelledby="season-summary-headline"
     >
       <div
-        className="relative my-auto w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl border shadow-2xl"
+        ref={dialogPanelRef}
+        tabIndex={-1}
+        className="relative my-auto w-full max-w-3xl max-h-[92dvh] overflow-y-auto rounded-2xl border shadow-2xl outline-none"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'color-mix(in srgb, var(--accent-gold) 45%, var(--border-strong))',
@@ -360,7 +384,7 @@ export const SeasonSummaryModal: React.FC = () => {
           )}
 
           {/* Action CTA */}
-          <div className="pt-1">
+          <div className="pt-1 pb-[env(safe-area-inset-bottom,0px)]">
             <button
               type="button"
               onClick={confirmSeasonSummary}

@@ -8,7 +8,7 @@ import type { GameState, HallOfFameEntry, SaveReceipt } from '../engine/types';
 import * as saveDb from './saveDb';
 
 export interface PersistenceDeps {
-  saveGameSlot: (state: GameState) => Promise<SaveReceipt>;
+  saveGameSlot: (state: GameState, options?: saveDb.SaveSlotOptions) => Promise<SaveReceipt>;
   saveRetirementAtomically: (state: GameState, hofEntry: HallOfFameEntry) => Promise<SaveReceipt>;
 }
 
@@ -60,7 +60,7 @@ interface SlotPersistenceState {
 export interface PersistenceCoordinator {
   stagePendingSave: (state: GameState) => PersistenceSnapshot;
   commitStagedSave: (saveId: string) => Promise<SaveReceipt> | null;
-  enqueueSave: (state: GameState) => Promise<SaveReceipt>;
+  enqueueSave: (state: GameState, options?: saveDb.SaveSlotOptions) => Promise<SaveReceipt>;
   enqueueRetirement: (state: GameState, hofEntry: HallOfFameEntry) => Promise<SaveReceipt>;
   flushAndVerifyDurability: (
     saveId: string,
@@ -160,7 +160,8 @@ export function createPersistenceCoordinator(
   const retiredSlots = new Set<string>();
 
   const getDeps = (): PersistenceDeps => ({
-    saveGameSlot: customDeps?.saveGameSlot ?? ((state) => saveDb.saveGameSlot(state)),
+    saveGameSlot:
+      customDeps?.saveGameSlot ?? ((state, options) => saveDb.saveGameSlot(state, options)),
     saveRetirementAtomically:
       customDeps?.saveRetirementAtomically ??
       ((state, hofEntry) => saveDb.saveRetirementAtomically(state, hofEntry)),
@@ -211,6 +212,7 @@ export function createPersistenceCoordinator(
     revision: number,
     stateSnapshot: GameState,
     explicitHof?: HallOfFameEntry,
+    saveOptions?: saveDb.SaveSlotOptions,
   ): Promise<SaveReceipt> => {
     slot.inFlightCount += 1;
     const task = slot.chain.then(async (): Promise<SaveReceipt> => {
@@ -243,7 +245,9 @@ export function createPersistenceCoordinator(
               deepClone(retirementHof),
             );
           } else {
-            raw = await deps.saveGameSlot(deepClone(stateSnapshot));
+            raw = saveOptions
+              ? await deps.saveGameSlot(deepClone(stateSnapshot), saveOptions)
+              : await deps.saveGameSlot(deepClone(stateSnapshot));
           }
         } catch (err) {
           raw = {
@@ -311,7 +315,10 @@ export function createPersistenceCoordinator(
     return scheduleOnChain(slot, revision, state);
   };
 
-  const enqueueSave = (state: GameState): Promise<SaveReceipt> => {
+  const enqueueSave = (
+    state: GameState,
+    options?: saveDb.SaveSlotOptions,
+  ): Promise<SaveReceipt> => {
     const slot = getOrCreateSlot(state.saveId);
     // Strictly refuse overwriting a retired slot with a non-retired snapshot (#62)
     if (retiredSlots.has(state.saveId) && !state.player.retired) {
@@ -328,7 +335,7 @@ export function createPersistenceCoordinator(
     slot.staged = null;
     slot.pendingRevision += 1;
     slot.latestState = cloned;
-    return scheduleOnChain(slot, slot.pendingRevision, cloned);
+    return scheduleOnChain(slot, slot.pendingRevision, cloned, undefined, options);
   };
 
   const enqueueRetirement = (
@@ -559,8 +566,10 @@ export const stagePendingSave = (state: GameState): PersistenceSnapshot =>
 export const commitStagedSave = (saveId: string): Promise<SaveReceipt> | null =>
   defaultPersistenceCoordinator.commitStagedSave(saveId);
 
-export const enqueueSave = (state: GameState): Promise<SaveReceipt> =>
-  defaultPersistenceCoordinator.enqueueSave(state);
+export const enqueueSave = (
+  state: GameState,
+  options?: saveDb.SaveSlotOptions,
+): Promise<SaveReceipt> => defaultPersistenceCoordinator.enqueueSave(state, options);
 
 export const enqueueRetirement = (
   state: GameState,

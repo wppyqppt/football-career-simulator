@@ -1,10 +1,10 @@
 # 绿茵生涯（Pitchside Football Career）· 阶段交接与演进手册（Handoff）
 
-> **交接日期**：2026-12-20  
+> **交接日期**：2026-12-21  
 > **合著方**：Neon（总控架构师 / 主策划） × Codex（`gpt-6.3-astra`，独立架构与玩法评审官）  
-> **当前基线**：`main` 分支（`8f6a3e9` 封版 + `04c3706` Cloudflare Pages SPA 路由）  
+> **当前基线**：`main` 分支（Wave 9A 真实浏览器与多标签页持久化闭环）  
 > **GitHub 仓库**：`https://github.com/wppyqppt/football-career-simulator`  
-> **建议定性**：**Wave 8E 功能冻结基线（Release Candidate / 玩家视角 9.00，综合 ~8.9–9.1/10）**
+> **建议定性**：**Wave 9A 真实浏览器验收通过基线（L1–L3 全绿：155 Vitest + 15 Playwright 真实 Chromium）**
 
 ---
 
@@ -15,9 +15,13 @@
 - **构建与校验**：
   - `npx tsc --noEmit`：**0 错误**
   - `npm run build`：**~1.06s，零错误零警告**（Rollup 手动分包，最大 chunk 470.5 kB，`dist/_redirects` 已自动拷贝适配 Cloudflare Pages SPA）
-  - `npx vitest run`：**12 套测试文件 / 152 项用例 100% 通过**：
+  - `npx vitest run`：**12 套测试文件 / 155 项用例 100% 通过**：
     - [src/engine/codexInvariants.test.ts](src/engine/codexInvariants.test.ts)（44 项）：覆盖 Codex #1–#68 跨系统核心不变量
-    - [src/store/useGameStore.test.ts](src/store/useGameStore.test.ts)（12 项）：覆盖全模式 E2E、DB 故障注入、退出保护、并发切档与跨会话退役不可逆（`#62b`）
+    - [src/store/useGameStore.test.ts](src/store/useGameStore.test.ts)（15 项）：覆盖全模式 E2E、DB 故障注入、退出保护、并发切档、跨会话退役不可逆（`#62b`）、IndexedDB 禁用容错（`#69`）、跨标签页乐观版本锁（`#71`）与 `schemaVersion: 1` 旧档无损迁移（`#72`）
+  - `npm run test:e2e`（Playwright 真实 Chromium）：**2 套测试文件 / 15 项真实浏览器用例 100% 通过（~17s）**：
+    - [e2e/persistence-chaos.spec.ts](e2e/persistence-chaos.spec.ts)（8 项）：实测 `indexedDB === null`、`SecurityError`、`QuotaExceededError`、写入中强制刷新、双标签页并发退役与进度防回退、退役重开不可逆 + `asCopy: true`、损坏 JSON / 分享战报拒绝与 `schemaVersion: 1` 无损迁移
+    - [e2e/mobile-lifecycle.spec.ts](e2e/mobile-lifecycle.spec.ts)（7 项）：实测 `360×800` / `390×844` / `430×932` / `1366×768` 四视口建档与全页签零溢出/零遮挡、390px 中后期全链路（打封闭/加时指令/谈判桌/自由身/世界杯/季末/退役重载）、7 页签摸鱼全生命周期、真实 DOM 快捷键与弹窗焦点恢复（`#73`、`#74`）
+  - **持久化评审事实源**：已建立 [docs/invariants.md](docs/invariants.md)（`#1–#74`）与 [docs/review-ledger.md](docs/review-ledger.md)（含 Wave 9A 发现并关闭的 `W9A-01`–`W9A-09` 完整缺陷账本）。
     - [src/storage/persistenceCoordinator.test.ts](src/storage/persistenceCoordinator.test.ts)（5 项）：覆盖 `SaveReceipt` 三态与并发修改竞态屏障
     - [src/engine/internationalTournament.test.ts](src/engine/internationalTournament.test.ts)（8 项）：覆盖五大洲地理资格、8 队淘汰赛与 **50,000 次世界杯概率校准**
     - [src/engine/discipline.test.ts](src/engine/discipline.test.ts)（14 项）：覆盖红黄牌跨场停赛、**5,000 组配对战术克制**、主帅临场指令与加时/点球
@@ -35,9 +39,10 @@
 | Round 4 | `a617c29` | 8.40 | 8.30 / 8.50 | 8.70 | RC 收尾，定位国家队大赛、停赛、夺冠奖与存档三态 |
 | Round 5 | `dcde868` | 8.54 | 8.73 / 8.35 | 8.85 | Wave 8 重磅功能落地，对抗复核揪出 4 项封版阻断 |
 | Round 6 | `f7b535e` | 8.80 | **9.00** / 8.60 | 9.00 | **玩家体验达 9.0**；规则层阻断全清，仅余跨会话退役防覆写 |
-| Wave 8E | `8f6a3e9` | *(待实机终验)* | — | **9.10** | 跨会话退役不可逆防线（`#62b`）下沉至 IndexedDB 与内存存储层 |
+| Wave 8E | `8f6a3e9` | *(已归档)* | — | **9.10** | 跨会话退役不可逆防线（`#62b`）下沉至 IndexedDB 与内存存储层 |
+| **Wave 9A** | *(本轮)* | **~9.20** | **9.20 / 9.20** | **9.20** | **完成 P0-A + P0-B 真实 Chromium 闭环（155 Vitest + 15 Playwright）；捕获并修复 9 项真实浏览器/移动端/多标签页缺陷（`W9A-01`–`W9A-09`）** |
 
-> **关键说明**：目前 152/152 均运行在 Vitest Node 环境，真实移动端浏览器触屏走查、真实浏览器 IndexedDB 配额/多标签页故障演练、以及真人 30–45 分钟盲测**尚未完成**（见下文 Wave 9A/9B）。
+> **关键说明**：P0-A（多视口移动端与摸鱼真实浏览器走查）与 P0-B（真实浏览器 IndexedDB 故障与双标签页并发演练）**已在 Wave 9A 全部完成并建立自动化回归**；下一步为 **Wave 9B（真人 30–45 分钟盲测）** 与 **Wave 9C–9D（Top 1–4 深度玩法与跨赛季因果链升级）**。
 
 ---
 
@@ -47,21 +52,13 @@
 
 ### 2.1 必须最先完成的 3 个 P0 体验与可靠性闭环（Wave 9A–9B）
 
-1. **P0-A · 真实浏览器与移动端全生命周期走查（Wave 9A）**
-   - 覆盖视口：`360px` Android Chrome、`390px` iPhone Safari（含安全区/动态地址栏/软键盘）、`430px` 大屏手机、`1366×768` 桌面、桌面 Chrome/Safari。
-   - 使用预制中后期存档覆盖全链路：建档 → 训练推进 → 关键战（含加时/点球/指令）→ 伤病打封闭 → 谈判桌与双卡对比 → 转会/自由身 → 国家队大赛 → 季末结算 → 退役 → 名人堂 → 刷新恢复，并单独走通 **7 页签摸鱼模式全生命周期** 与真实 DOM 快捷键/焦点恢复。
-   - **门槛**：零阻断、零按钮遮挡、零误触不可逆结算、3 秒内看清「当前最该做什么」。
+1. **✅ [已完成 · Wave 9A] P0-A · 真实浏览器与移动端全生命周期走查**
+   - 已在 `e2e/mobile-lifecycle.spec.ts` 覆盖 `360px` / `390px` / `430px` / `1366×768` 四视口建档全页签、390px 中后期全链路（打封闭/加时指令/谈判桌/自由身/世界杯/季末/退役重载）、7 页签摸鱼全生命周期与真实 DOM 快捷键/焦点恢复，并通过真机截图目视复核关闭了 Toast 遮挡（`W9A-07`）、切页未归顶（`W9A-08`）与季末弹窗自动滚底误触（`W9A-09`）。
 
-2. **P0-B · 真实浏览器 IndexedDB 故障与多标签页演练（Wave 9A）**
-   - 建立独立 Playwright 浏览器测试套件（弥补 Node `memorySaves` 与 `resetAll()` 的验证盲区），实测：
-     1. IndexedDB 不可用（无痕/禁用）绝不伪造永久保存；
-     2. 模拟存储配额耗尽（`QuotaExceededError`）保留最后有效存档并支持 JSON 导出重试；
-     3. 写入中强制刷新不产生半写入坏档；
-     4. **双标签页同时打开同一存档**（验证旧标签页无法覆写已退役存档，并评估普通进度回退防护）；
-     5. 退役后关闭浏览器重开，原 `saveId` 不可复活、`asCopy: true` 独立副本可用；
-     6. 导入损坏 JSON / 旧版本（`schemaVersion: 1`）存档安全拒绝或无损迁移。
+2. **✅ [已完成 · Wave 9A] P0-B · 真实浏览器 IndexedDB 故障与多标签页演练**
+   - 已在 `e2e/persistence-chaos.spec.ts` 实测全部 6 类真实浏览器故障（`indexedDB === null`、`SecurityError`、`QuotaExceededError`、写入中强制刷新、双标签页并发退役与进度防回退、退役重开不可逆 + `asCopy: true`、损坏 JSON / 分享战报拒绝与 `schemaVersion: 1` 无损迁移），并固化为 `#69–#72` 回归防线。
 
-3. **P0-C · 真人 30–45 分钟无指导盲测（Wave 9B）**
+3. **⏭️ [下一顺位 · Wave 9B] P0-C · 真人 30–45 分钟无指导盲测**
    - 邀请 6–10 名不同类型玩家（FM 重度 / 普通球迷 / 轻度模拟），不给攻略，只观察计时与卡顿点：
      - 建档到首次有意义抉择 ≤ 2 分钟；首次感到选择产生后果 ≤ 5 分钟；Balanced 模式单季体感顺畅、连续无意义确认 ≤ 2 次；
      - 结束后重点追问 5 个问题：最爽一刻、最后悔决定、最想跳过的阶段、记住的人物、以及二周目想换什么人生。**用真实卡点而非拍脑袋调参**。
@@ -146,7 +143,8 @@ npm install
 npm run dev        # 本地开发服务（http://localhost:5173）
 npm run typecheck  # TypeScript 严格模式校验
 npm run build      # 生产构建（产物位于 dist/，含 _redirects）
-npm test           # 运行全部 12 套测试 / 152 项用例（约 90s，含 100+300 局 Monte Carlo）
+npm test           # 运行全部 12 套 Vitest 测试 / 155 项用例（约 90s，含 100+300 局 Monte Carlo）
+npm run test:e2e   # 运行全部 2 套 Playwright 真实 Chromium 测试 / 15 项用例（约 17s）
 npx vitest run src/engine/codexInvariants.test.ts src/store/useGameStore.test.ts src/storage/persistenceCoordinator.test.ts  # 7s 快速核心不变量回归
 ```
 

@@ -121,6 +121,15 @@ export const AppShell: React.FC = () => {
   const [stealthTab, setStealthTab] = useState<StealthTab>('schedule');
 
   const currentTab = mapStoreTabToWorkbench(activeTab);
+  const liveFixtureId = game?.activeLiveMatch?.fixtureId ?? null;
+  const currentSaveId = game?.saveId ?? null;
+
+  // Scroll to top when entering a career, switching workbench tabs, or starting a live match
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [currentSaveId, currentTab, liveFixtureId]);
 
   // Safe global keyboard shortcuts (works in standard & stealth mode)
   useEffect(() => {
@@ -158,6 +167,10 @@ export const AppShell: React.FC = () => {
       const curGame = store.game;
       if (!curGame) return;
 
+      const hasOpenModalDialog =
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+
       // Space: smart advance only when zero blocking modals / live match / retired / interactive focus
       if (e.code === 'Space' || e.key === ' ') {
         if (e.repeat) return;
@@ -174,6 +187,7 @@ export const AppShell: React.FC = () => {
         if (onInteractive) return;
 
         const blocked =
+          hasOpenModalDialog ||
           curGame.activeLiveMatch !== null ||
           Boolean(curGame.pendingLoanBuyout) ||
           curGame.pendingEvent !== null ||
@@ -208,6 +222,8 @@ export const AppShell: React.FC = () => {
         }
         return;
       }
+
+      if (hasOpenModalDialog) return;
 
       // s / t / c / h quick tab switching in both standard and stealth modes
       const lower = e.key.toLowerCase();
@@ -322,12 +338,34 @@ export const AppShell: React.FC = () => {
     );
   };
 
-  const renderToastStack = () => {
+  // Auto-dismiss transient info/success/warning toasts so they never linger over mobile controls;
+  // danger toasts (e.g. save failure) stay visible until explicitly dismissed.
+  useEffect(() => {
+    const timers: number[] = [];
+    for (const t of toasts) {
+      if (t.tone === 'danger') continue;
+      const ttl = t.tone === 'warning' ? 5500 : 3500;
+      const elapsed = Date.now() - t.createdAt;
+      const remaining = Math.max(200, ttl - elapsed);
+      timers.push(window.setTimeout(() => dismissToast(t.id), remaining));
+    }
+    return () => {
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, [toasts, dismissToast]);
+
+  const renderToastStack = (placement: 'standard' | 'stealth' = 'standard') => {
     const visibleToasts = toasts.slice(-3);
     if (visibleToasts.length === 0) return null;
+    const hasDangerToast = visibleToasts.some((t) => t.tone === 'danger');
+    const zClass = hasDangerToast ? 'z-[60]' : 'z-[45]';
+    const posClass =
+      placement === 'stealth'
+        ? `fixed bottom-3 right-3 ${zClass} flex flex-col gap-1.5 w-[min(320px,calc(100vw-1.5rem))] pointer-events-none`
+        : `fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] right-3 lg:bottom-4 lg:right-4 ${zClass} flex flex-col gap-1.5 w-[min(320px,calc(100vw-1.5rem))] pointer-events-none`;
     return (
       <div
-        className="fixed top-16 right-4 z-[60] flex flex-col gap-1.5 w-[min(320px,calc(100vw-2rem))] pointer-events-none"
+        className={posClass}
         aria-live="polite"
       >
         {visibleToasts.map((t) => {
@@ -487,7 +525,7 @@ export const AppShell: React.FC = () => {
           )}
         </StealthTableView>
         <SaveLoadModal open={saveModalOpen} onClose={() => setSaveModalOpen(false)} />
-        {renderToastStack()}
+        {renderToastStack('stealth')}
       </>
     );
   }
@@ -497,10 +535,10 @@ export const AppShell: React.FC = () => {
   const tutorialTip = TUTORIAL_TIPS[Math.min(TUTORIAL_TIPS.length - 1, Math.max(0, game.tutorialStep % TUTORIAL_TIPS.length))];
 
   return (
-    <div className="min-h-screen pitch-bg flex flex-col">
+    <div className="min-h-[100dvh] pitch-bg flex flex-col overflow-x-clip">
       {/* Top Global Toolbar */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-canvas)_88%,transparent)] backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+        <div className="max-w-[1440px] mx-auto px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2">
           {/* Left: Title home + Date + Club + Transfer Window */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
@@ -595,7 +633,7 @@ export const AppShell: React.FC = () => {
                 onClick={() => setSaveModalOpen(true)}
                 title={lastSaveError}
                 aria-label="存档异常，打开存档管理"
-                className="h-8 px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                className="h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                 style={{
                   borderColor: 'color-mix(in srgb, var(--accent-crimson) 55%, transparent)',
                   backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
@@ -603,7 +641,7 @@ export const AppShell: React.FC = () => {
                 }}
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>存档异常</span>
+                <span className="hidden xs:inline sm:inline">存档异常</span>
               </button>
             )}
 
@@ -712,7 +750,7 @@ export const AppShell: React.FC = () => {
       </div>
 
       {/* Main Two-Column Desktop Layout */}
-      <div className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 py-4 pb-24 lg:pb-8 flex items-start gap-5">
+      <div className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 py-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-8 flex items-start gap-5">
         {/* Desktop Sticky Left Dossier */}
         <div className="hidden lg:block w-[320px] shrink-0 sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1">
           <LeftDossier />
@@ -788,7 +826,7 @@ export const AppShell: React.FC = () => {
       {/* Mobile Fixed Bottom 6-Tab Bar */}
       <nav
         aria-label="移动端底部导航"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-md grid grid-cols-6 h-16 px-1"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-md grid grid-cols-6 min-h-16 px-1 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))]"
       >
         {TAB_ITEMS.map((tab) => {
           const Icon = tab.icon;

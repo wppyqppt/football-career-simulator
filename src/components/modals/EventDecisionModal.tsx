@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Award,
@@ -48,6 +48,9 @@ export const EventDecisionModal: React.FC = () => {
   const chooseStoryOption = useGameStore((s) => s.chooseStoryOption);
   const [resolution, setResolution] = useState<ResolutionFeedback | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const dialogContainerRef = useRef<HTMLDivElement | null>(null);
+  const isOpen = Boolean(pendingEvent || resolution);
 
   useEffect(() => {
     if (pendingEvent) {
@@ -55,6 +58,36 @@ export const EventDecisionModal: React.FC = () => {
       setHoveredId(null);
     }
   }, [pendingEvent?.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      const firstBtn = dialogContainerRef.current?.querySelector<HTMLElement>('button');
+      firstBtn?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (pendingEvent || !resolution) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setResolution(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingEvent, resolution]);
 
   if (!pendingEvent && !resolution) {
     return null;
@@ -73,6 +106,7 @@ export const EventDecisionModal: React.FC = () => {
         aria-label="事件结果反馈"
       >
         <div
+          ref={dialogContainerRef}
           className="relative w-full max-w-lg overflow-hidden rounded-2xl border shadow-2xl"
           style={{
             backgroundColor: 'var(--bg-surface)',
@@ -182,7 +216,8 @@ export const EventDecisionModal: React.FC = () => {
       aria-labelledby="event-decision-title"
     >
       <div
-        className="relative my-auto w-full max-w-2xl overflow-hidden rounded-2xl border shadow-2xl"
+        ref={dialogContainerRef}
+        className="relative my-auto w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl border shadow-2xl"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: `color-mix(in srgb, ${meta.accent} 40%, var(--border-strong))`,

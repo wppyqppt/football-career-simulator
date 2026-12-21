@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -88,6 +88,12 @@ export const CreationWizard: React.FC = () => {
   } = useGameStore();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [step]);
   const [countryQuery, setCountryQuery] = useState('');
   const [subMode, setSubMode] = useState<CreationSubMode>(() =>
     creationDraft?.mode === 'seed' ? 'seed' : 'deep',
