@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { COUNTRIES_MAP } from '../data/countries';
+import { composeRetirementBiography } from '../data/mediaTemplates';
 import { getRolesByPosition } from '../data/rolesAndTraits';
+import { SeededRNG } from './prng';
 import {
   buildCareerMuseum,
   isValidRun2ChallengeHook,
@@ -1050,5 +1052,82 @@ describe('careerMuseum (#93 / #94 / #96)', () => {
     }
     expect(report.honestRegrets.some((r) => r.includes('team80'))).toBe(true);
     expect(report.honestRegrets.some((r) => r.includes('team60'))).toBe(false);
+  });
+
+  it('Wave 9D-2 (#100): embeds emergentPath, contrasting Run-2 hooks, and biography reflection within 800..1200 chars', () => {
+    // 1. One-club icon legend -> contrasting elite nomad hook
+    const oci = makeFreshState('MUSEUM-PATH-OCI', 'CM', 'ENG');
+    const clubId = oci.player.clubId;
+    const clubName = oci.world.clubs[clubId]?.name ?? '母队';
+    oci.season = 2033;
+    oci.player.age = 30;
+    oci.player.formerClubIds = [];
+    oci.seasonHistory = Array.from({ length: 8 }, (_, idx) =>
+      makeSeasonRow({
+        season: 2025 + idx,
+        age: 19 + idx,
+        clubId,
+        clubName,
+        leagueId: oci.world.clubs[clubId]?.leagueId ?? 'eng_1',
+        appearances: 30,
+        goals: 6,
+        assists: 8,
+        avgRating: 7.25,
+      }),
+    );
+    oci.trophies = [
+      { id: 't_oci_1', season: 2030, name: '英超冠军', competitionType: 'league', clubName, tier: 'major' },
+    ];
+    oci.player.retired = true;
+
+    const ociReport = buildCareerMuseum(oci);
+    assertCleanOutput(ociReport);
+    expect(ociReport.emergentPath.pathId).toBe('one_club_icon');
+    expect(ociReport.emergentPath.stage).toBe('legend');
+    const ociHook = ociReport.run2Hooks.find((h) => h.id === 'hook_path_elite_nomad');
+    expect(ociHook).toBeDefined();
+    expect(isValidRun2ChallengeHook(ociHook)).toBe(true);
+    expect(matchesRun2ChallengeHook({ ...ociHook! }, ociHook!)).toBe(true);
+
+    const ociBio = composeRetirementBiography(oci, new SeededRNG(42));
+    expect(ociBio.length).toBeGreaterThanOrEqual(800);
+    expect(ociBio.length).toBeLessThanOrEqual(1200);
+    expect(ociBio).toContain('一人一城 · 永恒图腾');
+    expect(ociBio).not.toMatch(/\[object Object\]|\bNaN\b|\bundefined\b/);
+
+    // 2. Elite nomad legend -> contrasting one-club icon hook
+    const nomad = makeFreshState('MUSEUM-PATH-NOMAD', 'ST', 'ESP');
+    nomad.world.clubs['c_e1'] = { ...nomad.world.clubs[nomad.player.clubId], id: 'c_e1', name: '马德里白军', leagueId: 'esp_1', reputation: 92 };
+    nomad.world.clubs['c_e2'] = { ...nomad.world.clubs[nomad.player.clubId], id: 'c_e2', name: '伦敦蓝军', leagueId: 'eng_1', reputation: 88 };
+    nomad.world.clubs['c_e3'] = { ...nomad.world.clubs[nomad.player.clubId], id: 'c_e3', name: '米兰红黑', leagueId: 'ita_1', reputation: 86 };
+    nomad.player.clubId = 'c_e3';
+    nomad.player.formerClubIds = ['c_e1', 'c_e2'];
+    nomad.season = 2033;
+    nomad.player.age = 31;
+    nomad.seasonHistory = [
+      makeSeasonRow({ season: 2025, clubId: 'c_e1', clubName: '马德里白军', leagueId: 'esp_1', appearances: 45, goals: 28 }),
+      makeSeasonRow({ season: 2028, clubId: 'c_e2', clubName: '伦敦蓝军', leagueId: 'eng_1', appearances: 45, goals: 26 }),
+      makeSeasonRow({ season: 2031, clubId: 'c_e3', clubName: '米兰红黑', leagueId: 'ita_1', appearances: 45, goals: 24 }),
+    ];
+    nomad.trophies = [
+      { id: 't_n1', season: 2026, name: '西甲冠军', competitionType: 'league', clubName: '马德里白军', tier: 'major' },
+      { id: 't_n2', season: 2029, name: '英超冠军', competitionType: 'league', clubName: '伦敦蓝军', tier: 'major' },
+    ];
+    nomad.player.retired = true;
+
+    const nomadReport = buildCareerMuseum(nomad);
+    assertCleanOutput(nomadReport);
+    expect(nomadReport.emergentPath.pathId).toBe('elite_nomad');
+    expect(nomadReport.emergentPath.stage).toBe('legend');
+    const nomadHook = nomadReport.run2Hooks.find((h) => h.id === 'hook_path_one_club_icon');
+    expect(nomadHook).toBeDefined();
+    expect(isValidRun2ChallengeHook(nomadHook)).toBe(true);
+    expect(matchesRun2ChallengeHook({ ...nomadHook! }, nomadHook!)).toBe(true);
+
+    const nomadBio = composeRetirementBiography(nomad, new SeededRNG(42));
+    expect(nomadBio.length).toBeGreaterThanOrEqual(800);
+    expect(nomadBio.length).toBeLessThanOrEqual(1200);
+    expect(nomadBio).toContain('豪门漂泊者 · 跨国征服者');
+    expect(nomadBio).not.toMatch(/\[object Object\]|\bNaN\b|\bundefined\b/);
   });
 });

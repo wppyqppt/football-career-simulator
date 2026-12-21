@@ -8,6 +8,7 @@
 import { COUNTRIES_MAP } from '../data/countries';
 import { getRolesByPosition } from '../data/rolesAndTraits';
 import { summarizeCareerMemories } from './careerMemories';
+import { evaluateEmergentCareerPath, type EmergentCareerPathReport } from './careerPaths';
 import { formatSeasonLabel, POSITION_META } from './constants';
 import {
   BODY_PART_SET,
@@ -94,6 +95,7 @@ export interface CareerMuseumReport {
   turningPoints: string[];
   honestRegrets: string[];
   regretResolutionNote: string;
+  emergentPath: EmergentCareerPathReport;
   run2Hooks: Run2ChallengeHook[];
 }
 
@@ -1438,6 +1440,7 @@ interface Run2Context {
   retireAge: number;
   longestClubName: string;
   isOneClub: boolean;
+  emergentPath: EmergentCareerPathReport;
 }
 
 function rotatePositionForNewHorizon(pos: Position): Position {
@@ -1500,6 +1503,35 @@ function buildRun2Hooks(ctx: Run2Context): Run2ChallengeHook[] {
       suggestedNationality: nat,
       seedTag: 'RUN2-DISCIPLINE-VOW',
     });
+  }
+
+  // Contrasting Emergent Path Run-2 Challenge Hook (#100)
+  if (ctx.emergentPath.stage === 'established' || ctx.emergentPath.stage === 'legend') {
+    if (ctx.emergentPath.pathId === 'one_club_icon') {
+      pushHook({
+        id: 'hook_path_elite_nomad',
+        title: '二周目反转：豪门漂泊者',
+        tagline: '告别熟悉的母队看台，尝试横跨多国豪门书写漂泊传奇。',
+        inspirationNote: `上一世在 ${ctx.emergentPath.anchorClubName || ctx.longestClubName || '母队'} 走完了一人一城的坚守，二周目不妨体验跨联赛逐鹿豪门的锋芒。`,
+        suggestedMode: 'modern',
+        suggestedStartYear: MODERN_START_YEAR,
+        suggestedPosition: pos,
+        suggestedNationality: nat,
+        seedTag: 'RUN2-PATH-ELITE-NOMAD',
+      });
+    } else if (ctx.emergentPath.pathId === 'elite_nomad') {
+      pushHook({
+        id: 'hook_path_one_club_icon',
+        title: '二周目反转：一人一城',
+        tagline: '收起跨越联赛的行囊，只把整个职业生涯献给同一片看台。',
+        inspirationNote: `上一世足迹横跨 ${ctx.emergentPath.distinctLeagueCount || 2} 个联赛与多支豪门，二周目不妨守住一座城池直到挂靴。`,
+        suggestedMode: 'modern',
+        suggestedStartYear: MODERN_START_YEAR,
+        suggestedPosition: pos,
+        suggestedNationality: nat,
+        seedTag: 'RUN2-PATH-ONE-CLUB',
+      });
+    }
   }
 
   if (ctx.trophiesCount === 0 && ctx.isOneClub) {
@@ -2095,6 +2127,9 @@ export function buildCareerMuseum(state: Readonly<GameState>): CareerMuseumRepor
     regretResolutionNote = '不是每一道遗憾都要被修饰成圆满，正因这些不完美，才让这段职业人生像真的活过一次。';
   }
 
+  // Emergent Career Path (pure read-only evaluation, zero fog-of-war leaks)
+  const emergentPath = evaluateEmergentCareerPath(state);
+
   // Run 2 Challenge Hooks (1–2 validated hooks, zero hidden fields)
   const run2Hooks = buildRun2Hooks({
     nationality,
@@ -2109,6 +2144,7 @@ export function buildCareerMuseum(state: Readonly<GameState>): CareerMuseumRepor
     retireAge,
     longestClubName,
     isOneClub,
+    emergentPath,
   });
 
   // Final safety check ensures no leaked formatting artifacts exist in output
@@ -2126,6 +2162,7 @@ export function buildCareerMuseum(state: Readonly<GameState>): CareerMuseumRepor
     turningPoints,
     honestRegrets,
     regretResolutionNote,
+    emergentPath,
     run2Hooks,
   };
 }

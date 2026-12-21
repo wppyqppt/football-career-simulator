@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Coins,
+  Compass,
   FileSignature,
   Lock,
   PhoneCall,
@@ -49,6 +50,10 @@ import {
   computeNetWage,
   type PrivateStaffType,
 } from '../../engine/contractAndTransfer';
+import {
+  evaluateEmergentCareerPath,
+  getCareerPathNegotiationHint,
+} from '../../engine/careerPaths';
 import { useGameStore } from '../../store/useGameStore';
 import { RadarChart } from '../common/RadarChart';
 
@@ -112,6 +117,25 @@ function formatFollowers(n: number): string {
   return Math.round(n).toLocaleString();
 }
 
+const CORRUPTED_NEG_HISTORY_RE = /\[object Object\]|\bNaN\b|\b(?:-)?Infinity\b|\bundefined\b/g;
+
+function sanitizeNegotiationHistorySummary(raw: unknown): string {
+  if (typeof raw !== 'string') return '双方就合同条款交换了意见。';
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(CORRUPTED_NEG_HISTORY_RE, '')
+    .replace(/[，,]?\s*(?:对方)?(?:谈判)?耐心骤降\s*\d+\s*([。.]?)/g, (_m, period: string) => `，对方谈判意愿明显转冷${period || ''}`)
+    .replace(/[，,]?\s*(?:对方)?(?:谈判)?耐心\s*([-+])\s*\d+/g, (_m, sign: string) =>
+      sign === '+' ? '，对方谈判意愿有所缓和' : '，对方谈判意愿明显转冷',
+    )
+    .replace(/^[，,]\s*/, '')
+    .replace(/[，,]\s*[，,]+/g, '，')
+    .replace(/([。；;])[。；;]+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned && cleaned !== 'null' ? cleaned : '双方就合同条款交换了意见。';
+}
+
 function getWageStep(current: number): number {
   if (current < 5_000) return 500;
   if (current < 25_000) return 1_000;
@@ -133,7 +157,9 @@ export const ContractTransferTab: React.FC = () => {
   const upgradeStaff = useGameStore((s) => s.upgradeStaff);
 
   const activeNeg = game?.activeNegotiation ?? null;
-  const [demand, setDemand] = useState<ContractTerms | null>(null);
+  const [demand, setDemand] = useState<ContractTerms | null>(() =>
+    activeNeg?.playerDemand ? { ...activeNeg.playerDemand } : null,
+  );
   const [expandedOfferId, setExpandedOfferId] = useState<string | null>(null);
   const [showOfferCompare, setShowOfferCompare] = useState(true);
   const [selectedCompareIds, setSelectedCompareIds] = useState<string[]>([]);
@@ -146,6 +172,11 @@ export const ContractTransferTab: React.FC = () => {
       setDemand(null);
     }
   }, [activeNeg?.id, activeNeg?.round]);
+
+  const emergentPath = useMemo(
+    () => (game ? evaluateEmergentCareerPath(game) : null),
+    [game],
+  );
 
   if (!game) return null;
 
@@ -345,6 +376,48 @@ export const ContractTransferTab: React.FC = () => {
                 <p style={{ color: 'var(--text-secondary)' }}>筹码提示：{activeNeg.agentAdvice.leverageNote}</p>
               </div>
             </div>
+
+            {/* Qualitative Emergent Career Path Negotiation Hint (context-aware: hidden when neutral e.g. free agent / loan) */}
+            {emergentPath && (() => {
+              const activePathHint = getCareerPathNegotiationHint(game, activeNeg.type, activeNeg.clubId);
+              if (!activePathHint) return null;
+              const hintAccent =
+                emergentPath.pathId === 'one_club_icon'
+                  ? 'var(--accent-gold)'
+                  : 'var(--accent-sky)';
+              return (
+                <div
+                  data-testid="negotiation-path-hint"
+                  className="rounded-xl border px-4 py-3 flex flex-wrap items-start gap-2.5 min-w-0"
+                  style={{
+                    backgroundColor: `color-mix(in srgb, ${hintAccent} 8%, var(--bg-elevated))`,
+                    borderColor: `color-mix(in srgb, ${hintAccent} 34%, transparent)`,
+                  }}
+                >
+                  <Compass className="h-4 w-4 shrink-0 mt-0.5" style={{ color: hintAccent }} />
+                  <div className="flex-1 min-w-0 space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-bold" style={{ color: hintAccent }}>
+                        路线博弈风向
+                      </span>
+                      <span
+                        className="rounded-full border px-2 py-0.5 text-[10.5px] font-bold break-words max-w-full"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {emergentPath.badgeText}
+                      </span>
+                    </div>
+                    <p className="leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                      {activePathHint}
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Side-by-Side: Club Offer vs Your Counter Demand */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -607,21 +680,27 @@ export const ContractTransferTab: React.FC = () => {
                 <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                   谈判轮次交锋记录
                 </div>
-                {activeNeg.history.map((h, i) => (
-                  <div key={i} className="flex flex-wrap items-center justify-between gap-2 text-xs border-b pb-1.5 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <span style={{ color: 'var(--text-primary)' }}>
-                      <strong className="mr-1.5" style={{ color: h.actor === 'club' ? 'var(--accent-amber)' : h.actor === 'agent' ? 'var(--accent-sky)' : 'var(--accent-emerald)' }}>
-                        [R{h.round} {h.actor === 'club' ? '俱乐部' : h.actor === 'agent' ? '经纪人' : '你'}]
-                      </strong>
-                      {h.summary}
-                    </span>
-                    {h.patienceDelta !== 0 && (
-                      <span className="font-bold text-[11px]" style={{ color: h.patienceDelta > 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
-                        {h.patienceDelta > 0 ? '态度有所缓和' : '态度有所转冷'}
+                {activeNeg.history.map((h, i) => {
+                  if (!h || typeof h !== 'object') return null;
+                  const actor = h.actor === 'club' || h.actor === 'agent' ? h.actor : 'player';
+                  const round = typeof h.round === 'number' && Number.isFinite(h.round) ? Math.trunc(h.round) : i + 1;
+                  const patienceDelta = typeof h.patienceDelta === 'number' && Number.isFinite(h.patienceDelta) ? h.patienceDelta : 0;
+                  return (
+                    <div key={i} className="flex flex-wrap items-center justify-between gap-2 text-xs border-b pb-1.5 last:border-b-0 last:pb-0 min-w-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <span className="min-w-0 break-words" style={{ color: 'var(--text-primary)' }}>
+                        <strong className="mr-1.5" style={{ color: actor === 'club' ? 'var(--accent-amber)' : actor === 'agent' ? 'var(--accent-sky)' : 'var(--accent-emerald)' }}>
+                          [R{round} {actor === 'club' ? '俱乐部' : actor === 'agent' ? '经纪人' : '你'}]
+                        </strong>
+                        {sanitizeNegotiationHistorySummary(h.summary)}
                       </span>
-                    )}
-                  </div>
-                ))}
+                      {patienceDelta !== 0 && (
+                        <span className="font-bold text-[11px] shrink-0" style={{ color: patienceDelta > 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                          {patienceDelta > 0 ? '态度有所缓和' : '态度有所转冷'}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 

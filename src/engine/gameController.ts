@@ -44,6 +44,11 @@ import {
   isWinterWindow,
 } from './constants';
 import { SeededRNG } from './prng';
+import {
+  getCareerPathLockerRoomProfile,
+  getCareerPathNegotiationProfile,
+  getDistinctSeasonsAtCurrentClub,
+} from './careerPaths';
 import { COUNTRIES_MAP } from '../data/countries';
 import {
   AGENT_CATALOG,
@@ -1900,6 +1905,17 @@ function performClubRegistrationChange(
   }
   const regClub = getRegisteredClub(state);
   const oldClub = regClub ?? getCurrentClub(state);
+  // Wave 9D-2 (#99): Evaluate emergent career path BEFORE mutating clubId;
+  // only permanent club-to-club transfers (transfer / bosman_join) when moving to a different club
+  // may apply the non-stacking elite_nomad arrival support floor.
+  const preMoveLockerProfile =
+    !state.player.retired &&
+    !state.player.isFreeAgent &&
+    regClub &&
+    targetClub.id !== regClub.id &&
+    (payload.kind === 'transfer' || payload.kind === 'bosman_join')
+      ? getCareerPathLockerRoomProfile(state, 0)
+      : null;
   const targetLeague = world.leagues[targetClub.leagueId];
   const targetCountry = getCountrySafe(targetClub.countryCode);
   const role = getRoleById(player.roleId);
@@ -2025,6 +2041,10 @@ function performClubRegistrationChange(
 
   // Reset locker room support/tier/promises on club change (preserve media reputation & imprints!)
   if (payload.kind !== 'loan_buyout') {
+    const arrivalSupport =
+      preMoveLockerProfile && preMoveLockerProfile.arrivalSupportFloor > 0
+        ? Math.max(46, preMoveLockerProfile.arrivalSupportFloor)
+        : 46;
     player.lockerRoom = {
       ...player.lockerRoom,
       factions: normalizeFactionInfluences(player.lockerRoom.factions),
@@ -2033,7 +2053,7 @@ function performClubRegistrationChange(
         normalizedTerms.squadStatus === 'first_team'
           ? 'regular'
           : 'fringe',
-      dressingRoomSupport: 46,
+      dressingRoomSupport: arrivalSupport,
       promiseTracker: {
         promisedStatus: normalizedTerms.squadStatus,
         actualStartRatio: 0,
@@ -2488,7 +2508,9 @@ function endSeasonAndBuildSummary(state: GameState, rng: SeededRNG): void {
   // Update locker room tier & iron man imprint (only when registered at a club!)
   if (regClub) {
     const seasonsAtClub = getSeasonsAtCurrentClub(state);
-    updateLockerRoomStatus(player, regClub, seasonsAtClub);
+    const distinctSeasonsAtClub = getDistinctSeasonsAtCurrentClub(state);
+    const pathLockerProfile = getCareerPathLockerRoomProfile(state, distinctSeasonsAtClub);
+    updateLockerRoomStatus(player, regClub, seasonsAtClub, pathLockerProfile.standingScoreDelta);
     const seasonWeeksInjured = player.medical.seasonWeeksInjured ?? player.medical.totalWeeksInjured;
     if (player.currentSeasonStats.appearances >= 34 && seasonWeeksInjured <= 2) {
       updateMediaPersonaAndImprints(player, {
@@ -3345,6 +3367,7 @@ export function openRenewalNegotiation(inputState: GameState): {
     season: state.season,
     week: state.week,
     rng,
+    careerPathProfile: getCareerPathNegotiationProfile(state, 'renewal', club.id),
   });
   state.prngState = rng.getState();
   return { state, message: `已开启与 ${club.name} 的续约谈判桌。` };
@@ -3384,6 +3407,7 @@ export function openOfferNegotiation(
     transferFee: offer.transferFee,
     loanOptionType: offer.loanOptionType,
     loanBuyFee: offer.loanBuyFee,
+    careerPathProfile: getCareerPathNegotiationProfile(state, offer.type, club.id),
   });
   state.prngState = rng.getState();
   return {
@@ -3429,6 +3453,7 @@ export function submitNegotiationCounter(
     league,
     country,
     rng,
+    getCareerPathNegotiationProfile(state, session.type, club.id),
   );
   state.activeNegotiation = evalRes.session;
 

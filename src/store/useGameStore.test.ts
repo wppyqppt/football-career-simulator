@@ -14,9 +14,17 @@ import {
 } from '../storage/persistenceCoordinator';
 import { useGameStore } from './useGameStore';
 import { AGENT_CATALOG, getRolesByPosition } from '../data/rolesAndTraits';
-import { buildCareerMuseum } from '../engine/careerMuseum';
-import { createInitialCreationDraft } from '../engine/scoutAndCreation';
+import { buildCareerMuseum, isValidRun2ChallengeHook, matchesRun2ChallengeHook } from '../engine/careerMuseum';
+import { evaluateEmergentCareerPath } from '../engine/careerPaths';
+import { openRenewalNegotiation } from '../engine/gameController';
+import {
+  createGameStateFromDraft,
+  createInitialCreationDraft,
+  rollScoutProfile,
+} from '../engine/scoutAndCreation';
 import { CareerArchiveTab } from '../components/tabs/CareerArchiveTab';
+import { ContractTransferTab } from '../components/tabs/ContractTransferTab';
+import { LockerRoomTab } from '../components/tabs/LockerRoomTab';
 import { AppShell } from '../components/layout/AppShell';
 import { StartScreen } from '../components/layout/StartScreen';
 import { StealthTableView } from '../components/common/StealthTableView';
@@ -2332,6 +2340,380 @@ describe('useGameStore Full E2E Integration', () => {
       useSyncSpy.mockRestore();
       const store = useGameStore.getState();
       for (const id of createdSaveIds) {
+        await store.deleteSave(id);
+      }
+    }
+  });
+
+  it('Round9 R9-P2-01: direct StealthTableView activeTab="history" SSR survives object-polluted seasonHistory row', () => {
+    const draft = rollScoutProfile(
+      createInitialCreationDraft('modern', 2025, 'R9-P2-01-STEALTH'),
+      'all',
+      { consumeReroll: false },
+    );
+    const game = createGameStateFromDraft(draft, draft.generatedProfile!.academyOffers[0].clubId);
+    const p = game.player;
+    const club = game.world.clubs[p.clubId];
+    const league = club ? game.world.leagues[club.leagueId] : undefined;
+
+    const pollutedRow = {
+      ...p.currentSeasonStats,
+      age: { bad: 1 },
+      leagueName: { bad: 1 },
+      clubName: { bad: 2 },
+      trophies: { bad: 3 },
+    } as unknown as SeasonStats;
+
+    const html = renderToStaticMarkup(
+      React.createElement(StealthTableView, {
+        game,
+        season: game.season,
+        week: game.week,
+        playerName: p.name,
+        nationalityLabel: COUNTRIES_MAP[p.nationality]?.name ?? p.nationality,
+        position: p.position,
+        age: p.age,
+        ovr: p.ovr,
+        morale: p.morale,
+        reputation: p.reputation,
+        marketValue: p.marketValue,
+        clubName: club?.name ?? p.clubId,
+        leagueName: league?.name ?? '',
+        potentialLabel: p.scoutReport.perceivedPotentialLabel,
+        scoutAccuracy: p.scoutReport.accuracyLevel,
+        medical: p.medical,
+        trainingFocus: p.trainingFocus,
+        trainingIntensity: p.trainingIntensity,
+        contract: p.contract,
+        isFreeAgent: p.isFreeAgent,
+        financeBalance: p.finance.balance,
+        weeklyExpense: p.finance.weeklyExpense,
+        pendingOffersCount: game.pendingOffers.length,
+        seasonHistory: [pollutedRow],
+        trophies: game.trophies,
+        careerMemories: p.careerMemories,
+        causalEchoes: game.causalEchoes,
+        retired: p.retired,
+        retirementBiography: p.retirementBiography,
+        retirementReason: p.retirementReason,
+        upcomingFixtures: [],
+        recentNews: [],
+        seasonStatsSummary: {
+          appearances: p.currentSeasonStats.appearances,
+          starts: p.currentSeasonStats.starts,
+          goals: p.currentSeasonStats.goals,
+          assists: p.currentSeasonStats.assists,
+          avgRating: p.currentSeasonStats.avgRating,
+        },
+        activeTab: 'history',
+        onStartRun2Challenge: async () => true,
+      }),
+    );
+
+    expect(html).toContain('历史累计');
+    expect(html).not.toContain('[object Object]');
+    expect(html).not.toMatch(/\bNaN\b/);
+  });
+
+  it('Wave 9D-2 (#100): dual-surface emergent path SSR parity, negotiation history sanitization & contrasting Run-2 hooks', async () => {
+    const extractTestIdText = (html: string, testId: string): string => {
+      const marker = `data-testid="${testId}"`;
+      const idx = html.indexOf(marker);
+      expect(idx, `missing data-testid="${testId}"`).toBeGreaterThanOrEqual(0);
+      const tagStart = html.lastIndexOf('<', idx);
+      const tagNameMatch = /^<([a-zA-Z0-9-]+)/.exec(html.slice(tagStart));
+      expect(tagNameMatch, `tag start for ${testId}`).not.toBeNull();
+      const tagName = tagNameMatch![1];
+      const tagRe = new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'g');
+      tagRe.lastIndex = tagStart;
+      let depth = 0;
+      let endIdx = html.length;
+      let match: RegExpExecArray | null;
+      while ((match = tagRe.exec(html)) !== null) {
+        if (match[0].startsWith(`</${tagName}`)) {
+          depth -= 1;
+          if (depth === 0) {
+            endIdx = match.index + match[0].length;
+            break;
+          }
+        } else if (!match[0].endsWith('/>')) {
+          depth += 1;
+        }
+      }
+      return html
+        .slice(tagStart, endIdx)
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    };
+
+    const makeSeasonRow = (
+      season: number,
+      age: number,
+      clubId: string,
+      clubName: string,
+      leagueId: string,
+      leagueName: string,
+      appearances = 34,
+    ): SeasonStats => ({
+      season,
+      age,
+      clubId,
+      clubName,
+      leagueId,
+      leagueName,
+      isLoan: false,
+      appearances,
+      starts: Math.max(0, appearances - 2),
+      minutes: appearances * 84,
+      goals: 12,
+      assists: 8,
+      xg: 10.5,
+      xa: 6.8,
+      avgRating: 7.45,
+      manOfTheMatch: 6,
+      yellowCards: 3,
+      redCards: 0,
+      cleanSheets: 0,
+      trophies: [],
+      leaguePosition: 2,
+      endOvr: 86,
+      nationalCaps: 6,
+      nationalGoals: 2,
+    });
+
+    const renderStealth = (game: GameState, activeTab: 'history' | 'archive') => {
+      const p = game.player;
+      const club = game.world.clubs[p.clubId];
+      const league = club ? game.world.leagues[club.leagueId] : undefined;
+      return renderToStaticMarkup(
+        React.createElement(StealthTableView, {
+          game,
+          season: game.season,
+          week: game.week,
+          playerName: p.name,
+          nationalityLabel: COUNTRIES_MAP[p.nationality]?.name ?? p.nationality,
+          position: p.position,
+          age: p.age,
+          ovr: p.ovr,
+          morale: p.morale,
+          reputation: p.reputation,
+          marketValue: p.marketValue,
+          clubName: club?.name ?? p.clubId,
+          leagueName: league?.name ?? '',
+          potentialLabel: p.scoutReport.perceivedPotentialLabel,
+          scoutAccuracy: p.scoutReport.accuracyLevel,
+          medical: p.medical,
+          trainingFocus: p.trainingFocus,
+          trainingIntensity: p.trainingIntensity,
+          contract: p.contract,
+          isFreeAgent: p.isFreeAgent,
+          financeBalance: p.finance.balance,
+          weeklyExpense: p.finance.weeklyExpense,
+          pendingOffersCount: game.pendingOffers.length,
+          seasonHistory: game.seasonHistory,
+          trophies: game.trophies,
+          careerMemories: p.careerMemories,
+          causalEchoes: game.causalEchoes,
+          retired: p.retired,
+          retirementBiography: p.retirementBiography,
+          retirementReason: p.retirementReason,
+          upcomingFixtures: [],
+          recentNews: [],
+          seasonStatsSummary: {
+            appearances: p.currentSeasonStats.appearances,
+            starts: p.currentSeasonStats.starts,
+            goals: p.currentSeasonStats.goals,
+            assists: p.currentSeasonStats.assists,
+            avgRating: p.currentSeasonStats.avgRating,
+          },
+          activeTab,
+          onStartRun2Challenge: async () => true,
+        }),
+      );
+    };
+
+    const findThreeEliteClubs = (base: GameState) => {
+      const picked: string[] = [];
+      const usedLeagues = new Set<string>();
+      for (const c of Object.values(base.world.clubs)) {
+        if (c.reputation < 82 || usedLeagues.has(c.leagueId)) continue;
+        picked.push(c.id);
+        usedLeagues.add(c.leagueId);
+        if (picked.length === 3) break;
+      }
+      expect(picked).toHaveLength(3);
+      return picked.map((id) => base.world.clubs[id]);
+    };
+
+    const legacyPatienceLine = '皇马态度强硬，拒绝大幅让步（工资过高），谈判耐心骤降 24。';
+
+    const buildScenario = (kind: 'one_club_icon' | 'elite_nomad'): GameState => {
+      const draft = createInitialCreationDraft('modern', 2025, `WAVE9D2-QA-${kind}`);
+      draft.name = kind === 'one_club_icon' ? '陈守望' : '周逐冠';
+      draft.position = kind === 'one_club_icon' ? 'CM' : 'ST';
+      draft.nationality = kind === 'one_club_icon' ? 'ENG' : 'ESP';
+      const readyDraft = rollScoutProfile(draft, 'all', { consumeReroll: false });
+      const s = createGameStateFromDraft(readyDraft, readyDraft.generatedProfile!.academyOffers[0].clubId);
+      s.saveId = `save-9d2-${kind}`;
+      s.season = 2033;
+      s.week = 6;
+      s.player.age = 28;
+      s.player.ovr = 87;
+      s.player.reputation = 86;
+      s.player.retired = false;
+      s.player.isFreeAgent = false;
+
+      if (kind === 'one_club_icon') {
+        const club = s.world.clubs[s.player.clubId];
+        const league = s.world.leagues[club.leagueId];
+        s.player.formerClubIds = [];
+        s.player.contract.clubId = club.id;
+        s.player.contract.startSeason = 2029;
+        s.player.contract.endSeason = 2034;
+        s.seasonHistory = Array.from({ length: 8 }, (_, idx) =>
+          makeSeasonRow(2025 + idx, 20 + idx, club.id, club.name, club.leagueId, league?.name ?? club.leagueId),
+        );
+        s.player.currentSeasonStats = makeSeasonRow(2033, 28, club.id, club.name, club.leagueId, league?.name ?? club.leagueId, 6);
+        s.trophies = [
+          { id: `t-oci-${kind}`, season: 2030, name: '联赛冠军', competitionType: 'league', clubName: club.name, tier: 'major' },
+        ];
+      } else {
+        const [c1, c2, c3] = findThreeEliteClubs(s);
+        const l1 = s.world.leagues[c1.leagueId]?.name ?? c1.leagueId;
+        const l2 = s.world.leagues[c2.leagueId]?.name ?? c2.leagueId;
+        const l3 = s.world.leagues[c3.leagueId]?.name ?? c3.leagueId;
+        s.player.clubId = c3.id;
+        s.player.contract.clubId = c3.id;
+        s.player.contract.startSeason = 2031;
+        s.player.contract.endSeason = 2034;
+        s.player.formerClubIds = [c1.id, c2.id];
+        s.seasonHistory = [
+          makeSeasonRow(2026, 21, c1.id, c1.name, c1.leagueId, l1, 34),
+          makeSeasonRow(2027, 22, c1.id, c1.name, c1.leagueId, l1, 35),
+          makeSeasonRow(2028, 23, c2.id, c2.name, c2.leagueId, l2, 36),
+          makeSeasonRow(2029, 24, c2.id, c2.name, c2.leagueId, l2, 34),
+          makeSeasonRow(2031, 26, c3.id, c3.name, c3.leagueId, l3, 35),
+          makeSeasonRow(2032, 27, c3.id, c3.name, c3.leagueId, l3, 36),
+        ];
+        s.player.currentSeasonStats = makeSeasonRow(2033, 28, c3.id, c3.name, c3.leagueId, l3, 6);
+        s.trophies = [
+          { id: 't-nomad-1', season: 2027, name: '联赛冠军', competitionType: 'league', clubName: c1.name, tier: 'major' },
+          { id: 't-nomad-2', season: 2029, name: '联赛冠军', competitionType: 'league', clubName: c2.name, tier: 'major' },
+        ];
+      }
+      return s;
+    };
+
+    const useSyncSpy = vi
+      .spyOn(React, 'useSyncExternalStore')
+      .mockImplementation((_subscribe, getSnapshot) => getSnapshot());
+
+    const createdSaveIds: string[] = [];
+    try {
+      const store = useGameStore.getState();
+
+      const cases = [
+        { pathId: 'one_club_icon' as const, expectedHookId: 'hook_path_elite_nomad' },
+        { pathId: 'elite_nomad' as const, expectedHookId: 'hook_path_one_club_icon' },
+      ];
+
+      for (const { pathId, expectedHookId } of cases) {
+        const activeBase = buildScenario(pathId);
+        const pathReport = evaluateEmergentCareerPath(activeBase);
+        expect(pathReport.pathId, `${pathId}: pathId`).toBe(pathId);
+        expect(pathReport.stage, `${pathId}: stage`).toBe('legend');
+        expect(pathReport.negotiationHint, `${pathId}: negotiationHint`).toBeTruthy();
+
+        // Inject real renewal negotiation with legacy exact-patience history line
+        const negResult = openRenewalNegotiation(activeBase);
+        expect(negResult.state.activeNegotiation, `${pathId}: activeNegotiation`).not.toBeNull();
+        const activeWithLegacyNeg: GameState = {
+          ...negResult.state,
+          activeNegotiation: {
+            ...negResult.state.activeNegotiation!,
+            history: [
+              ...negResult.state.activeNegotiation!.history,
+              {
+                round: 2,
+                actor: 'club',
+                summary: legacyPatienceLine,
+                patienceDelta: -24,
+              },
+            ],
+          },
+        };
+
+        // 1. Active surfaces: LockerRoomTab, ContractTransferTab, StealthTableView(history)
+        useGameStore.setState({ game: activeWithLegacyNeg, activeTab: 'locker', theme: 'dark' });
+        const lockerHtml = renderToStaticMarkup(React.createElement(LockerRoomTab));
+        useGameStore.setState({ activeTab: 'contract' });
+        const contractHtml = renderToStaticMarkup(React.createElement(ContractTransferTab));
+        const stealthHistoryHtml = renderStealth(activeWithLegacyNeg, 'history');
+
+        // Full contract HTML must strip legacy exact patience leak
+        expect(contractHtml, `${pathId}: contract strips exact patience`).not.toContain('耐心骤降 24');
+        expect(contractHtml, `${pathId}: contract qualitative replacement`).toContain('对方谈判意愿明显转冷');
+        expect(contractHtml, `${pathId}: contract no [object Object]`).not.toContain('[object Object]');
+        expect(contractHtml, `${pathId}: contract no NaN`).not.toMatch(/\bNaN\b/);
+
+        // 2. Retire cleanly via real store pipeline & verify Archive + Stealth(archive)
+        createdSaveIds.push(activeWithLegacyNeg.saveId);
+        await store.saveNow();
+        const hof = await store.retireCareer('传奇谢幕');
+        expect(hof, `${pathId}: retired hof`).not.toBeNull();
+        const retiredGame = useGameStore.getState().game!;
+        expect(retiredGame.player.retired).toBe(true);
+        const retiredMuseum = buildCareerMuseum(retiredGame);
+        expect(retiredMuseum.emergentPath.pathId, `${pathId}: museum pathId`).toBe(pathId);
+        expect(retiredMuseum.emergentPath.badgeText, `${pathId}: badge parity`).toBe(pathReport.badgeText);
+
+        useGameStore.setState({ activeTab: 'archive', theme: 'dark' });
+        const archiveHtml = renderToStaticMarkup(React.createElement(CareerArchiveTab));
+        const stealthArchiveHtml = renderStealth(retiredGame, 'archive');
+
+        const surfaces = [
+          [`${pathId}:emergent-path-card`, extractTestIdText(lockerHtml, 'emergent-path-card')],
+          [`${pathId}:negotiation-path-hint`, extractTestIdText(contractHtml, 'negotiation-path-hint')],
+          [`${pathId}:stealth-emergent-path`, extractTestIdText(stealthHistoryHtml, 'stealth-emergent-path')],
+          [`${pathId}:museum-emergent-path`, extractTestIdText(archiveHtml, 'museum-emergent-path')],
+          [`${pathId}:stealth-museum-emergent-path`, extractTestIdText(stealthArchiveHtml, 'stealth-museum-emergent-path')],
+        ] as const;
+
+        for (const [label, text] of surfaces) {
+          expect(text, `${label} badgeText`).toContain(pathReport.badgeText);
+          expect(text, `${label} zero %`).not.toContain('%');
+          expect(text, `${label} zero standingScore`).not.toContain('standingScore');
+          expect(text, `${label} zero 耐心骤降 24`).not.toContain('耐心骤降 24');
+          expect(text, `${label} zero [object Object]`).not.toContain('[object Object]');
+          expect(text, `${label} zero NaN`).not.toMatch(/\bNaN\b/);
+        }
+
+        // 3. Contrasting Run-2 hook flow: #95 9-field match, zero save slots before confirm, clean uncommitted career after confirmCreateCareer
+        const contrastingHook = retiredMuseum.run2Hooks.find((h) => h.id === expectedHookId);
+        expect(contrastingHook, `${pathId}: contrasting hook ${expectedHookId}`).toBeDefined();
+        expect(isValidRun2ChallengeHook(contrastingHook)).toBe(true);
+        expect(matchesRun2ChallengeHook({ ...contrastingHook! }, contrastingHook!)).toBe(true);
+
+        const slotCountBefore = useGameStore.getState().saveSlots.length;
+        const started = await store.startRun2FromChallenge(contrastingHook!);
+        expect(started, `${pathId}: startRun2FromChallenge ok`).toBe(true);
+        expect(useGameStore.getState().saveSlots.length, `${pathId}: zero new save slots before confirm`).toBe(slotCountBefore);
+        expect(useGameStore.getState().activeRun2Challenge?.id).toBe(expectedHookId);
+        const draftOfferClubId = useGameStore.getState().creationDraft!.generatedProfile!.academyOffers[0].clubId;
+        await store.confirmCreateCareer(draftOfferClubId);
+
+        const newGame = useGameStore.getState().game!;
+        expect(newGame, `${pathId}: newGame created`).not.toBeNull();
+        createdSaveIds.push(newGame.saveId);
+        expect(newGame.saveId).not.toBe(retiredGame.saveId);
+        expect(evaluateEmergentCareerPath(newGame).pathId, `${pathId}: clean uncommitted new career`).toBe('uncommitted');
+        expect(useGameStore.getState().saveSlots.length, `${pathId}: save slot created on confirm`).toBe(slotCountBefore + 1);
+      }
+    } finally {
+      useSyncSpy.mockRestore();
+      const store = useGameStore.getState();
+      for (const id of new Set(createdSaveIds)) {
         await store.deleteSave(id);
       }
     }

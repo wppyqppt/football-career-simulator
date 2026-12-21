@@ -37,6 +37,7 @@ import {
   isWinterWindow,
 } from './constants';
 import { SeededRNG } from './prng';
+import type { CareerPathNegotiationProfile } from './careerPaths';
 
 // ============================================================================
 // Constants & Helpers
@@ -301,20 +302,40 @@ export interface StartNegotiationParams {
   transferFee?: number;
   loanOptionType?: LoanOptionType;
   loanBuyFee?: number;
+  careerPathProfile?: CareerPathNegotiationProfile;
 }
 
 export function startNegotiation(params: StartNegotiationParams): NegotiationSession {
-  const { player, club, league, country, season, type, offer } = params;
+  const { player, club, league, country, season, type, offer, careerPathProfile } = params;
   const rng = params.rng ?? new SeededRNG(`${player.name}-${club.id}-${season}-${params.week ?? 1}`);
 
   const fairWage = estimateFairWeeklyWage(player, club, league, country);
   const expectedStatus = inferExpectedSquadStatus(player, club);
   const agentSkill = clamp(player.agent.negotiation, 1, 100);
   const agentGreed = clamp(player.agent.greed, 1, 100);
+  const pathRenewalFloorMult =
+    type === 'renewal' && careerPathProfile
+      ? clamp(careerPathProfile.renewalWageFloorMultiplier, 1, 1.12)
+      : 1;
+  const pathSigningBonusMult =
+    (type === 'transfer' || type === 'bosman') && careerPathProfile
+      ? clamp(careerPathProfile.signingBonusMultiplier, 1, 1.25)
+      : 1;
 
   let clubOffer: ContractTerms;
   if (offer) {
     clubOffer = syncNetWage(cloneContractTerms(offer.initialTerms), country.taxRate);
+    if (pathSigningBonusMult > 1) {
+      const baseBonus = Math.max(0, offer.initialTerms.signingBonus);
+      const bonusCap = Math.max(baseBonus, fairWage * (type === 'bosman' ? 28 : 14));
+      clubOffer = syncNetWage(
+        {
+          ...clubOffer,
+          signingBonus: roundTransferMoney(Math.min(baseBonus * pathSigningBonusMult, bonusCap)),
+        },
+        country.taxRate,
+      );
+    }
   } else {
     const openingDiscount =
       type === 'bosman' ? 0.9 : type === 'transfer' ? 0.86 : type === 'loan' ? 0.82 : 0.84;
@@ -336,7 +357,7 @@ export function startNegotiation(params: StartNegotiationParams): NegotiationSes
       const currentWage = player.contract.weeklyWageGross;
       const retentionFloor = currentWage * (player.age >= 33 ? 0.72 : 0.92);
       const fairFloor = fairWage * 0.92;
-      renewalWageFloor = Math.max(fairFloor, retentionFloor);
+      renewalWageFloor = Math.max(fairFloor, retentionFloor) * pathRenewalFloorMult;
       openingWage = Math.max(openingWage, renewalWageFloor);
 
       // Avoid dropping promised squad status by more than 1 tier unless long-term severe injury or serious decline
@@ -447,11 +468,13 @@ export function startNegotiation(params: StartNegotiationParams): NegotiationSes
   const sessionId =
     params.id ?? `neg_${club.id}_${season}_${params.week ?? 1}_${rng.int(1000, 9999)}`;
 
+  const clubPathSuffix =
+    careerPathProfile?.qualitativeClubNote ? ` ${careerPathProfile.qualitativeClubNote}` : '';
   const history: NegotiationLogItem[] = [
     {
       round: 1,
       actor: 'club',
-      summary: `${club.name}提交首轮报价：${clubOffer.years}年合同，税前 €${clubOffer.weeklyWageGross.toLocaleString()}/周，承诺地位「${SQUAD_STATUS_META[clubOffer.squadStatus].label}」。`,
+      summary: `${club.name}提交首轮报价：${clubOffer.years}年合同，税前 €${clubOffer.weeklyWageGross.toLocaleString()}/周，承诺地位「${SQUAD_STATUS_META[clubOffer.squadStatus].label}」。${clubPathSuffix}`,
       patienceDelta: 0,
     },
     {
@@ -503,6 +526,7 @@ export function evaluateCounterOffer(
   league: LeagueData,
   country: CountryData,
   rng: SeededRNG,
+  careerPathProfile?: CareerPathNegotiationProfile,
 ): NegotiationEvalResult {
   const nextSession: NegotiationSession = {
     ...session,
@@ -554,11 +578,16 @@ export function evaluateCounterOffer(
     if (gap > 7) complaints.push('合同年限与俱乐部规划存在分歧');
   }
 
-  // 3. Signing bonus
+  // 3. Signing bonus (Wave 9D-2 #98: apply path leverage strictly against un-boosted fairWage baseline — never compound!)
+  const pathBonusMult =
+    (nextSession.type === 'transfer' || nextSession.type === 'bosman') && careerPathProfile
+      ? clamp(careerPathProfile.signingBonusMultiplier, 1, 1.25)
+      : 1;
+  const unboostedBonusBaseline = fairWage * (nextSession.type === 'bosman' ? 18 : 6);
   const expectedBonus = Math.max(
     1,
     offer.signingBonus,
-    fairWage * (nextSession.type === 'bosman' ? 18 : 6),
+    unboostedBonusBaseline * pathBonusMult,
   );
   if (demand.signingBonus > offer.signingBonus) {
     const bonusGap = Math.max(0, (demand.signingBonus - expectedBonus) / expectedBonus) * 26;
@@ -674,9 +703,21 @@ export function evaluateCounterOffer(
     if (feeDiff >= 4) complaints.push('经纪人佣金比例明显偏高');
   }
 
-  // Agent negotiation improves club tolerance
+  // Agent negotiation improves club tolerance; Wave 9D-2 (#98) applies bounded path asymmetry once per evaluation
+  const pathToleranceDelta =
+    nextSession.type !== 'loan' && careerPathProfile
+      ? clamp(careerPathProfile.toleranceDelta, -4, 4)
+      : 0;
+  const pathPatienceMult =
+    nextSession.type !== 'loan' && careerPathProfile
+      ? clamp(careerPathProfile.patienceLossMultiplier, 0.75, 1.25)
+      : 1;
   const toleranceBonus = (agentNeg - 50) * 0.14;
-  const acceptThreshold = clamp(10 + toleranceBonus + (nextSession.round >= 3 ? 2.5 : 0), 6, 20);
+  const acceptThreshold = clamp(
+    10 + toleranceBonus + pathToleranceDelta + (nextSession.round >= 3 ? 2.5 : 0),
+    6,
+    22,
+  );
 
   nextSession.history.push({
     round: nextSession.round,
@@ -712,10 +753,10 @@ export function evaluateCounterOffer(
     };
   }
 
-  // Patience penalty scales with gap and round fatigue, cushioned by agent negotiation skill
+  // Patience penalty scales with gap and round fatigue, cushioned by agent negotiation skill & emergent path (#98)
   const skillDiscount = clamp(1 - (agentNeg - 50) * 0.0055, 0.72, 1.18);
   const roundFatigue = 1 + Math.max(0, nextSession.round - 2) * 0.14;
-  const rawPatienceLoss = (6 + weightedGap * 0.62) * skillDiscount * roundFatigue;
+  const rawPatienceLoss = (6 + weightedGap * 0.62) * skillDiscount * roundFatigue * pathPatienceMult;
   const patienceLoss = clamp(Math.round(rawPatienceLoss + rng.int(-2, 3)), 6, 48);
 
   nextSession.patience = clamp(nextSession.patience - patienceLoss, 0, 100);
@@ -854,7 +895,7 @@ export function evaluateCounterOffer(
   const complaintText = complaints.length > 0 ? complaints.join('、') : '部分细节条款';
 
   const summary = isStubbornReject
-    ? `${club.name}态度强硬，拒绝大幅让步（${complaintText}），谈判耐心骤降 ${patienceLoss}。`
+    ? `${club.name}态度强硬，拒绝大幅让步（${complaintText}），对方谈判意愿明显转冷。`
     : `${club.name}作出让步反报价：税前 €${nextSession.clubOffer.weeklyWageGross.toLocaleString()}/周（对${complaintText}仍有保留）。`;
 
   nextSession.history.push({

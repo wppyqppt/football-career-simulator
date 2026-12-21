@@ -43,6 +43,7 @@ import {
 } from '../../engine/constants';
 import { YELLOW_CARD_BAN_THRESHOLD, getDisciplineBucketLabel } from '../../engine/discipline';
 import { summarizeCareerMemories } from '../../engine/careerMemories';
+import { evaluateEmergentCareerPath } from '../../engine/careerPaths';
 import {
   buildCareerMuseum,
   sanitizeDisplayCareerMemories,
@@ -315,6 +316,11 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   const careerMuseum = useMemo(
     () => (retired && game ? buildCareerMuseum(game) : null),
     [retired, game],
+  );
+
+  const emergentPath = useMemo(
+    () => (game ? evaluateEmergentCareerPath(game) : null),
+    [game],
   );
 
   const curNegKey = activeNegotiation ? `${activeNegotiation.id}#${activeNegotiation.round}` : '';
@@ -1504,7 +1510,44 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
 
         {/* ==================== TAB 5: 历史 ==================== */}
         {activeTab === 'history' && (
-          <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <>
+            {emergentPath && (
+              <section
+                data-testid="stealth-emergent-path"
+                className="border border-[var(--border-subtle)] bg-[var(--bg-surface)] min-w-0 w-full"
+              >
+                <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[var(--text-secondary)]">
+                  <span>自然涌现路线</span>
+                  <span className="font-bold text-[var(--text-primary)] break-words">
+                    {emergentPath.badgeText}
+                  </span>
+                </div>
+                <table className="w-full border-collapse table-fixed">
+                  <tbody>
+                    <tr className="border-b border-[var(--border-subtle)]">
+                      <th className={`${thCls} w-28`}>路线标签</th>
+                      <td className={`${tdCls} font-semibold break-words min-w-0`}>
+                        {emergentPath.badgeText}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-[var(--border-subtle)]">
+                      <th className={`${thCls} w-28`}>你获得了什么</th>
+                      <td className={`${tdCls} text-[var(--text-secondary)] break-words min-w-0`}>
+                        {emergentPath.gainNote}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th className={`${thCls} w-28`}>你放弃了什么</th>
+                      <td className={`${tdCls} text-[var(--text-secondary)] break-words min-w-0`}>
+                        {emergentPath.sacrificeNote}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </section>
+            )}
+
+            <section className="border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[var(--text-secondary)]">
               <span>分赛季俱乐部与国家队数据总表</span>
               <span className="tabular-nums font-normal text-[var(--text-muted)]">
@@ -1571,6 +1614,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
               </table>
             </div>
           </section>
+          </>
         )}
 
         {/* ==================== TAB 6: 荣誉 ==================== */}
@@ -1820,6 +1864,41 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                         <th className={`${thCls} w-28`}>留下了什么</th>
                         <td className={`${tdCls} text-[var(--text-secondary)] break-words`}>
                           {careerMuseum.whatILeftBehind}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Emergent Career Path (Museum) */}
+                <div
+                  data-testid="stealth-museum-emergent-path"
+                  className="border-b border-[var(--border-subtle)] min-w-0 w-full"
+                >
+                  <div className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-[var(--text-secondary)]">
+                    <span>自然涌现路线</span>
+                    <span className="font-bold text-[var(--text-primary)] break-words">
+                      {careerMuseum.emergentPath.badgeText}
+                    </span>
+                  </div>
+                  <table className="w-full border-collapse table-fixed">
+                    <tbody>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <th className={`${thCls} w-28`}>路线标签</th>
+                        <td className={`${tdCls} font-semibold break-words min-w-0`}>
+                          {careerMuseum.emergentPath.badgeText}
+                        </td>
+                      </tr>
+                      <tr className="border-b border-[var(--border-subtle)]">
+                        <th className={`${thCls} w-28`}>你获得了什么</th>
+                        <td className={`${tdCls} text-[var(--text-secondary)] break-words min-w-0`}>
+                          {careerMuseum.emergentPath.gainNote}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th className={`${thCls} w-28`}>你放弃了什么</th>
+                        <td className={`${tdCls} text-[var(--text-secondary)] break-words min-w-0`}>
+                          {careerMuseum.emergentPath.sacrificeNote}
                         </td>
                       </tr>
                     </tbody>

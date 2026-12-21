@@ -1,3 +1,4 @@
+import { evaluateEmergentCareerPath } from '../engine/careerPaths';
 import {
   formatMoney,
   formatSeasonLabel,
@@ -1112,7 +1113,17 @@ export function composeRetirementBiography(state: GameState, rng: SeededRNG): st
           .join('；')}，让这段职业人生不止有冰冷的数据，更有了时间赋予的厚度。`
       : '';
 
-  const part3 = `\n\n【低谷、抉择与印记】\n${injuryParagraph}${memoryParagraph}${causalEchoParagraph}${relationNote}${imprintParagraph}`;
+  const emergentPath = evaluateEmergentCareerPath(state);
+  const pathReflection =
+    (emergentPath.stage === 'established' || emergentPath.stage === 'legend') &&
+    emergentPath.pathId === 'one_club_icon'
+      ? `从更长远的轨迹回望，他走出的是一条「${emergentPath.badgeText}」的坚守之路，把巅峰与归属都献给了同一片看台。`
+      : (emergentPath.stage === 'established' || emergentPath.stage === 'legend') &&
+          emergentPath.pathId === 'elite_nomad'
+        ? `从更长远的轨迹回望，他走出的是一条「${emergentPath.badgeText}」的漂泊之路，在跨联赛豪门的浪潮中留下鲜明印记。`
+        : '';
+
+  const part3 = `\n\n【低谷、抉择与印记】\n${injuryParagraph}${memoryParagraph}${causalEchoParagraph}${relationNote}${imprintParagraph}${pathReflection}`;
 
   const legacyTierText =
     ballonDors >= 2 || peakOvr >= 92

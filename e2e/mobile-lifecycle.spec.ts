@@ -184,9 +184,14 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
     await expect(page.locator('main').getByText('赛后战术复盘').first()).toBeVisible();
     await finishBtn.click();
 
-    // Verify Wave 9C causal echoes & retired-to-manager badge render cleanly on 390px and survive reload (#88)
+    // Verify Wave 9C causal echoes, retired-to-manager badge & Wave 9D-2 emergent path card render cleanly on 390px and survive reload (#88, #100)
     await page.locator('nav[aria-label="移动端底部导航"] button').nth(3).click();
     await expect(page.locator('main').getByText('已转型主帅').first()).toBeVisible();
+    const emergentPathCard = page.locator('[data-testid="emergent-path-card"]');
+    await expect(emergentPathCard).toBeVisible();
+    const emergentPathCardText = await emergentPathCard.innerText();
+    expect(emergentPathCardText).not.toContain('standingScore');
+    expect(emergentPathCardText).not.toContain('耐心骤降');
     await assertNoHorizontalOverflow(page, '390px LockerRoom Retired Mentor & Causal Echoes');
     await page.locator('nav[aria-label="移动端底部导航"] button').nth(5).click();
     await expect(page.locator('main').getByText('跨赛季因果回响录').first()).toBeVisible();
@@ -266,6 +271,11 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
     await expect(museumSection.getByText('决定性转折')).toBeVisible();
     await expect(museumSection.getByText('诚实遗憾与释怀')).toBeVisible();
     await expect(museumSection.getByText('下一世启程 · 二周目挑战推荐')).toBeVisible();
+    const museumEmergentPath = museumSection.locator('[data-testid="museum-emergent-path"]');
+    await expect(museumEmergentPath).toBeVisible();
+    const museumEmergentText = await museumEmergentPath.innerText();
+    expect(museumEmergentText).not.toContain('standingScore');
+    expect(museumEmergentText).not.toContain('耐心骤降');
     const run2Btn = museumSection.locator('[data-testid="run2-hook-btn"]').first();
     await expect(run2Btn).toBeVisible();
     await assertNoHorizontalOverflow(page, '390px Retired Career Museum');
@@ -343,6 +353,11 @@ test.describe('P0-A Multi-Viewport Full Lifecycle, 7-Tab Stealth & Real-DOM Shor
       await expect(page.getByText('[已退役归档]')).toBeVisible();
       const stealthMuseum = page.locator('section[aria-label="退役生涯博物馆"]');
       await expect(stealthMuseum).toBeVisible();
+      const stealthMuseumEmergentPath = stealthMuseum.locator('[data-testid="stealth-museum-emergent-path"]');
+      await expect(stealthMuseumEmergentPath).toBeVisible();
+      const stealthMuseumEmergentText = await stealthMuseumEmergentPath.innerText();
+      expect(stealthMuseumEmergentText).not.toContain('standingScore');
+      expect(stealthMuseumEmergentText).not.toContain('耐心骤降');
       const stealthRun2Btn = stealthMuseum.locator('[data-testid="run2-hook-btn"]').first();
       await expect(stealthRun2Btn).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} Stealth Retired Museum`);

@@ -610,6 +610,78 @@ export const CareerArchiveTab: React.FC = () => {
             </div>
           </div>
 
+          {/* Emergent Career Path (Museum) */}
+          {(() => {
+            const ep = careerMuseum.emergentPath;
+            const pathAccent =
+              ep.pathId === 'one_club_icon'
+                ? 'var(--accent-gold)'
+                : ep.pathId === 'elite_nomad'
+                  ? 'var(--accent-sky)'
+                  : ep.pathId === 'wandering_journeyman'
+                    ? 'var(--accent-emerald)'
+                    : 'var(--text-secondary)';
+            return (
+              <div
+                data-testid="museum-emergent-path"
+                className="rounded-xl border p-4 space-y-3 min-w-0 overflow-hidden"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor:
+                    ep.pathId === 'uncommitted'
+                      ? 'var(--border-subtle)'
+                      : `color-mix(in srgb, ${pathAccent} 36%, transparent)`,
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Compass className="h-4 w-4 shrink-0" style={{ color: pathAccent }} />
+                    <h4 className="text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                      自然涌现路线
+                    </h4>
+                  </div>
+                  <span
+                    className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold break-words max-w-full"
+                    style={{
+                      color: pathAccent,
+                      backgroundColor: `color-mix(in srgb, ${pathAccent} 12%, transparent)`,
+                      borderColor: `color-mix(in srgb, ${pathAccent} 36%, transparent)`,
+                    }}
+                  >
+                    {ep.badgeText}
+                  </span>
+                </div>
+                <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+                  {ep.summary}
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
+                  <div
+                    className="rounded-lg border p-3 space-y-1 min-w-0"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="text-[11px] font-bold" style={{ color: 'var(--accent-emerald)' }}>
+                      你获得了什么
+                    </div>
+                    <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
+                      {ep.gainNote}
+                    </p>
+                  </div>
+                  <div
+                    className="rounded-lg border p-3 space-y-1 min-w-0"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="text-[11px] font-bold" style={{ color: 'var(--accent-amber)' }}>
+                      你放弃了什么
+                    </div>
+                    <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
+                      {ep.sacrificeNote}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Human Footnotes */}
           <div className="space-y-2.5 min-w-0">
             <h4 className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>

@@ -5,6 +5,7 @@ import {
   Briefcase,
   ChevronDown,
   ChevronUp,
+  Compass,
   Crown,
   Flame,
   GitBranch,
@@ -38,6 +39,7 @@ import {
   formatSeasonLabel,
   getRegisteredClubId,
 } from '../../engine/constants';
+import { evaluateEmergentCareerPath } from '../../engine/careerPaths';
 import { useGameStore } from '../../store/useGameStore';
 
 const TIER_ORDER: LockerRoomTier[] = [
@@ -153,6 +155,11 @@ export const LockerRoomTab: React.FC = () => {
   const recentCausalEchoes = useMemo(
     () => [...(game?.causalEchoes ?? [])].reverse().slice(0, 3),
     [game?.causalEchoes],
+  );
+
+  const emergentPath = useMemo(
+    () => (game ? evaluateEmergentCareerPath(game) : null),
+    [game],
   );
 
   if (!game) return null;
@@ -507,6 +514,77 @@ export const LockerRoomTab: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Emergent Career Path Card (single authoritative source, qualitative only) */}
+      {emergentPath && (() => {
+        const pathAccent =
+          emergentPath.pathId === 'one_club_icon'
+            ? 'var(--accent-gold)'
+            : emergentPath.pathId === 'elite_nomad'
+              ? 'var(--accent-sky)'
+              : emergentPath.pathId === 'wandering_journeyman'
+                ? 'var(--accent-emerald)'
+                : 'var(--text-secondary)';
+        return (
+          <div
+            data-testid="emergent-path-card"
+            className="rounded-2xl border p-4 sm:p-5 space-y-3 min-w-0 overflow-hidden"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor:
+                emergentPath.pathId === 'uncommitted'
+                  ? 'var(--border-subtle)'
+                  : `color-mix(in srgb, ${pathAccent} 36%, var(--border-subtle))`,
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Compass className="h-4 w-4 shrink-0" style={{ color: pathAccent }} />
+                <h3 className="text-sm sm:text-base font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                  自然涌现路线
+                </h3>
+              </div>
+              <span
+                className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold break-words max-w-full"
+                style={{
+                  color: pathAccent,
+                  backgroundColor: `color-mix(in srgb, ${pathAccent} 12%, transparent)`,
+                  borderColor: `color-mix(in srgb, ${pathAccent} 36%, transparent)`,
+                }}
+              >
+                {emergentPath.badgeText}
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed break-words" style={{ color: 'var(--text-secondary)' }}>
+              {emergentPath.summary}
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 min-w-0">
+              <div
+                className="rounded-xl border p-3 space-y-1 min-w-0"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="text-[11px] font-bold" style={{ color: 'var(--accent-emerald)' }}>
+                  你获得了什么
+                </div>
+                <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
+                  {emergentPath.gainNote}
+                </p>
+              </div>
+              <div
+                className="rounded-xl border p-3 space-y-1 min-w-0"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="text-[11px] font-bold" style={{ color: 'var(--accent-amber)' }}>
+                  你放弃了什么
+                </div>
+                <p className="text-[11.5px] leading-relaxed break-words" style={{ color: 'var(--text-primary)' }}>
+                  {emergentPath.sacrificeNote}
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Row 2: Locker Room Hierarchy & Factions (only when registered at a club) */}
       {!isFreeAgent && (

@@ -647,6 +647,7 @@ export function updateLockerRoomStatus(
   player: PlayerState,
   club: ClubData,
   seasonsAtClub: number,
+  pathStandingDelta = 0,
 ): {
   previousTier: LockerRoomTier;
   newTier: LockerRoomTier;
@@ -658,13 +659,15 @@ export function updateLockerRoomStatus(
   const clubAvg = club.attack * 0.35 + club.midfield * 0.35 + club.defense * 0.3;
   const support = player.lockerRoom.dressingRoomSupport;
   const statusRank = SQUAD_STATUS_META[player.contract.squadStatus].rank;
+  const safePathDelta = Number.isFinite(pathStandingDelta) ? clamp(pathStandingDelta, -6, 8) : 0;
 
   const standingScore =
     support * 0.55 +
     player.mental.leadership * 0.22 +
     clamp(seasonsAtClub, 0, 6) * 4.5 +
     clamp((player.ovr - clubAvg) * 1.6, -12, 16) +
-    statusRank * 3.5;
+    statusRank * 3.5 +
+    safePathDelta;
 
   let newTier: LockerRoomTier = 'youth_rookie';
   if (

@@ -18,24 +18,25 @@
 | Wave 9A | `6027240` | ~9.20 | 9.20 / 9.20 | Node 155 单测 + Playwright 15 项真实 Chromium | P0-A 多视口移动端与 7 页签摸鱼全生命周期 + P0-B 真实 IndexedDB 故障/双标签页闭环，关闭 9 项真实浏览器缺陷 |
 | Wave 9C | `8a9e3af` | **9.38** *(9 项可评维度均值)* | **9.42 / 9.30** | Node 188 单测 (含 33 项 Wave 9C) + Playwright 15 项 + Codex L4 6 轮对抗审签 | Top 1 十条跨赛季因果链 + Top 3 赛场战术上下文线索/赛后复盘全量落地；0 P0 / 0 P1 正式 GO |
 | Wave 9B-lite + 9D-0 | `7b70fc1` | **9.42** *(9 项可评维度均值)* | **9.44 / 9.35** | Node 264 单测 (含 76 项 `saveSchema.test.ts`) + Playwright 15 项 + Codex L4 28 轮对抗审签 | 统一持久化 Schema 抽取（`safeLookup.ts` + `saveSchema.ts`）、四层坏档矩阵、全量国际/俱乐部/日历/预算边界加固 + 9B-lite 盲测包；4 大核心引擎文件零改动；0 P0 / 0 P1 正式 GO |
-| **Wave 9D-1** | *(本轮提交)* | **9.47** *(9 项可评维度均值)* | **9.52 / 9.35** | **Node 293 单测 (含 15 项 `careerMuseum.test.ts` + 29 项 `useGameStore.test.ts`) + Playwright 17 项 + Codex L4 9 轮对抗审签** | **Top 4 只读退役生涯博物馆（0 新增持久化字段）与二周目挑战钩子；8 个核心引擎/存储文件零改动；全链路双端渲染与退役坏档归一化闭环；0 P0 / 0 P1 正式 GO** |
+| Wave 9D-1 | `19b6a37` | **9.47** *(9 项可评维度均值)* | **9.52 / 9.35** | Node 293 单测 (含 15 项 `careerMuseum.test.ts` + 29 项 `useGameStore.test.ts`) + Playwright 17 项 + Codex L4 9 轮对抗审签 | Top 4 只读退役生涯博物馆（0 新增持久化字段）与二周目挑战钩子；8 个核心引擎/存储文件零改动；全链路双端渲染与退役坏档归一化闭环；0 P0 / 0 P1 正式 GO |
+| **Wave 9D-2** | *(本轮提交)* | **9.52** *(9 项可评维度均值)* | **9.57 / 9.40** | **Node 307 单测 (17 套，含 `careerPaths.test.ts` 7 项 + `careerPathIntegration.test.ts` 4 项) + Playwright 17 项 + Codex L4 2 轮对抗审签** | **Top 2 自然涌现职业人生路线（「一人一城」vs「豪门漂泊者」，0 新增持久化字段，7 个冻结核心文件零改动），谈判与更衣室真实非对称收益/代价、反转二周目钩子与 R9-P2-01 全闭环；0 P0 / 0 P1 正式 GO（突破 9.5/10 目标）** |
 
 ---
 
-## 二、统一十维度验收状态矩阵（Wave 9D-1 Codex L4 R9 终审 GO）
+## 二、统一十维度验收状态矩阵（Wave 9D-2 Codex L4 R2 终审 GO）
 
 | 维度 | Codex 评分 | 当前状态 | 证据来源 | 备注 |
 |---|---:|---|---|---|
 | 1. 赛事数学与世界拟真度 | 9.5 | `已验证` | `codexInvariants.test.ts` (#1–#3, #15–#17, #64–#66), `internationalTournament.test.ts` (50k) | 21 联赛 7,114 场有向配对 + 欧冠双赛制 + 6 项洲际/世界杯淘汰赛 |
 | 2. 比赛核心循环与战术深度 | **9.6** | `已验证 (Wave 9C)` | `discipline.test.ts` (5k 配对), `codexInvariants.test.ts`, `wave9c.test.ts` (#85–#87) | 3 类关键瞬间 2–3 条定性战术线索 + 直播/快模/国家队同源 1 句复盘，零百分比泄露与零主 RNG 漂移 |
-| 3. 合同、转会与经济平衡 | 9.4 | `已验证` | `codexInvariants.test.ts` (#7–#8, #18–#20, #27, #31, #36–#37, #56), `monteCarlo300.test.ts`, `wave9c.test.ts` (#77) | 博斯曼全路径排他锁 + 恩师召唤严格守窗与冷却门禁 + 300 局 6 人格校准（与 `8a9e3af`、`7b70fc1` 比特级一致） |
+| 3. 合同、转会与经济平衡 | **9.5** | `已验证 (Wave 9D-2)` | `careerPathIntegration.test.ts` (#98), `codexInvariants.test.ts` (#7–#8, #18–#20, #27, #31, #36–#37, #56), `monteCarlo300.test.ts` | 新增「一人一城」母队续约诚意 vs「豪门漂泊者」转会/博斯曼签字费非对称博弈（单次无复利，同步清除精确耐心数字泄露），300 局 MC 全指标绿灯 |
 | 4. 训练、医疗与伤病负荷 | 9.4 | `已验证` | `trainingAndMatch.test.ts`, `codexInvariants.test.ts` (#6, #54), `wave9c.test.ts` (#81), `saveSchema.test.ts` | ACWR 负荷双轨同源 + 坏档加载后 `medical` 完整 10 部位自愈与 `weekContext` 负荷防污染 |
-| 5. 叙事、人脉与长期记忆 | **9.6** | `已验证 (Wave 9C)` | `narrativeEngine.test.ts`, `codexInvariants.test.ts`, `wave9c.test.ts` (#75–#83) | 10 条跨赛季因果链 + 唯一权威 `causalEchoes` 账本 + 老将导师 1:1 转型真实主帅 + 重返旧主双向互斥 |
-| 6. 退役终局与名人堂稀缺性 | **9.6** | `已验证 (Wave 9D-1)` | `careerMuseum.test.ts` (#93–#94), `useGameStore.test.ts` (#62, #62b, #95–#96), `e2e/mobile-lifecycle.spec.ts`, `e2e/persistence-chaos.spec.ts` (7a/7b) | 退役终局由 9.2 跃升至 9.6：零新增持久化字段的只读生涯博物馆（平凡英雄尊严叙事、时间轴、十大时刻、三位最重要人物、关键抉择与二周目挑战一键启程） |
-| 7. 真实浏览器持久化与多标签页 | **9.6** | `已验证 (Wave 9A+9C+9D-0+9D-1)` | `saveSchema.test.ts` (76/76, #89–#92), `e2e/persistence-chaos.spec.ts` (10/10), `useGameStore.test.ts` (#69–#72, #95) | 统一 `saveSchema.ts` 21 路径契约 + 四层坏档矩阵 + 二周目挑战真实 IndexedDB 零槽位前置与内存模式拦截闭环 |
-| 8. 移动端适配与摸鱼模式可用性 | 9.4 | `已验证 (Wave 9A+9C+9D-1)` | `e2e/mobile-lifecycle.spec.ts` (7/7，含 390px 博物馆/二周目与 360px/1366px 摸鱼博物馆无条件断言) | 普通与摸鱼双端退役博物馆、二周目建档引导横幅零溢出与全字段清洗 |
+| 5. 叙事、人脉与长期记忆 | **9.7** | `已验证 (Wave 9C+9D-2)` | `careerPaths.test.ts` (#97), `careerPathIntegration.test.ts` (#99), `wave9c.test.ts` (#75–#83) | 10 条跨赛季因果链 + 4 条自然涌现路线真实收益与更衣室首季代价，绝不在建档时选数值流派 |
+| 6. 退役终局与名人堂稀缺性 | **9.7** | `已验证 (Wave 9D-1+9D-2)` | `careerMuseum.test.ts` (#93–#94, #100), `useGameStore.test.ts` (#62, #62b, #95–#96, #100), `e2e/persistence-chaos.spec.ts` | 退役生涯博物馆与《退役人物志》完整融合自然涌现路线并自动生成反转二周目挑战钩子（一人一城 ↔ 豪门漂泊者） |
+| 7. 真实浏览器持久化与多标签页 | **9.6** | `已验证 (Wave 9A+9C+9D-0+9D-1)` | `saveSchema.test.ts` (76/76, #89–#92), `e2e/persistence-chaos.spec.ts` (10/10), `useGameStore.test.ts` (#69–#72, #95) | 统一 `saveSchema.ts` 21 路径契约 + 四层坏档矩阵 + 零新增持久化字段保持 100% 存档兼容 |
+| 8. 移动端适配与摸鱼模式可用性 | **9.5** | `已验证 (Wave 9A+9C+9D-1+9D-2)` | `e2e/mobile-lifecycle.spec.ts` (7/7), `useGameStore.test.ts` (R9-P2-01, #100) | 双端同步呈现自然涌现路线与上下文谈判风向，零溢出、零隐藏数字泄露，关闭 R9-P2-01 摸鱼历史页直测 |
 | 9. 真人盲测体感与节奏反馈 | **N/A** | `9B 物料就绪，待真人盲测` | [docs/playtest-kit.md](./playtest-kit.md), [docs/playtest-midcareer-save.json](./playtest-midcareer-save.json), `saveSchema.test.ts` (#92) | 已交付可复现盲测主持包与真实引擎中后期展示档（2029 W6 皇马 vs 巴萨），待真实玩家盲测后评分 |
-| 10. 代码可维护性与核心解耦 | **9.1** | `已验证 (Wave 9D-0+9D-1)` | `src/engine/careerMuseum.ts`, `src/engine/safeLookup.ts`, `src/storage/saveSchema.ts` | 纯函数读模型 `careerMuseum.ts` 与共享显示清洗器零侵入耦合；8 个冻结核心引擎/存储文件零改动 |
+| 10. 代码可维护性与核心解耦 | **9.2** | `已验证 (Wave 9D-0+9D-1+9D-2)` | `src/engine/careerPaths.ts`, `src/engine/careerMuseum.ts`, `src/engine/safeLookup.ts`, `src/storage/saveSchema.ts` | 零循环依赖纯派生叶模块 `careerPaths.ts` 与公开报告/内部配置严格隔离；7 个核心冻结文件零改动 |
 
 ---
 
@@ -99,4 +100,16 @@
 | `R2–R4` (`R2..R4-P1`, `R2-P2-01/02`) | **P1 全界面显示清洗** | 单字段对象污染（`age`/`nationality`/`nationalTeamCaps`/`nationalTeamAssists`）贯通 `AppShell`/`LeftDossier`/`PlayerCard`/`CareerArchiveTab`/`StealthTableView`/`StartScreen` 全改用 `safeGet` + `sanitizeDisplayInt` + `sanitizeOptionalDisplayText`；缺失赛季禁止 `hasExactWeek: true`；同周多分钟失点按 `minute` 排序 | `已验证关闭` | `#94`, `#96` (`careerMuseum.test.ts`, `useGameStore.test.ts` `Round3`–`Round4`) |
 | `R5–R7` (`R5..R7-P1`, `R6-P2-01`) | **P1 退役管道全量归一化** | 活跃坏档执行真实 `retireCareer()` / `composeRetirementBiography()` / `buildHallOfFameEntry()` 前在 Store 入口全量归一化 `age`/`nationality`/`imprints`/`currentSeasonStats`/`competitionStats`/`seasonHistory`/`trophies`/`relationships`/`medical`/`finance`；`StartScreen` 暴露 `initialDrawerTab` 支持名人堂抽屉直测 | `已验证关闭` | `#96` (`useGameStore.test.ts` `Round5`–`Round7`) |
 | `R8` (`R8-P1-01`) | **P1 赛季统计行逐字段构造** | `CareerArchiveTab` 与 `StealthTableView` 消除 `SeasonStats` 原始对象透传，逐字段归一化 `age`/`leagueName`/`clubName`/`trophies` 等全部展示列 | `已验证关闭` | `#96` (`useGameStore.test.ts` `Round8`) |
-| `R9` (`R9-P2-01`) | **P2 非阻断建议** | `Round8` 用例可进一步显式传入 `StealthTableView` 的 `history` 页签与污染历史行（Codex R9 独立内存实测已全部通过，列为后续顺手加固项） | `建议优化 (非阻断)` | 见 Wave 9D-2 顺手补齐 |
+| `R9` (`R9-P2-01`) | **P2 回归加固** | `useGameStore.test.ts` 显式传入污染历史行并直测 `StealthTableView(activeTab="history")`（已于 Wave 9D-2 关闭） | `已验证关闭 (Wave 9D-2)` | `useGameStore.test.ts` `Round9 R9-P2-01` |
+
+---
+
+## 七、Wave 9D-2 缺陷发现与关闭账本（Codex L4 两轮对抗审签全闭环）
+
+| 批次 | 严重级别 | 收口问题域 | 状态 | 对应不变量 / 回归用例 |
+|---|---|---|---|---|
+| `R1` (`P1-01`) | **P1 季末去重偏移** | `finalizeSeasonAndAdvance` 先归档本季再调 `getSeasonsAtCurrentClub` 导致新队首季被算作 2 季、掩盖 `elite_nomad` 首季 `-3` 代价；新增 `getDistinctSeasonsAtCurrentClub` 独立去重并在保留原更衣室基础公式下传入路径配置 | `已验证关闭` | `#99` (`careerPathIntegration.test.ts` `Codex R1 P1-01`) |
+| `R1` (`P2-01`) | **P2 重复历史行** | `careerPaths.ts` 增加 `seenExactHistoryRows` 精确去重，避免完全重复的历史行虚增出场跨越档位门槛 | `已验证关闭` | `#97` (`careerPaths.test.ts` `Codex R1 P2-01`) |
+| `R1` (`P2-02`) | **P2 租借买断零出场** | `careerPaths.ts` 增加 `hasPermanentMoveAway`，永久非租借注册变更至新队（含 `loan_buyout` 零出场阶段）立即取消 `one_club_icon` | `已验证关闭` | `#97` (`careerPathIntegration.test.ts` `Codex R1 P2-02`) |
+| `R1` (`P2-03`) | **P2 自由身提示冲突** | 修正文案为「在约博斯曼预签」，新增上下文感知 `getCareerPathNegotiationHint` 使自由身/租借谈判隐藏非生效横幅 | `已验证关闭` | `#98`, `#100` (`careerPaths.test.ts` `Codex R1 P2-03`, `ContractTransferTab.tsx`) |
+| `R2` (`R2-P2-01..03`) | **P2 非阻断边缘项** | ① 同季离队后回归原俱乐部未归档前计数偏移；② 跨年断档（如缺 2028 年历史）下连续效力判定；③ 向不存在俱乐部 ID `'missing'` 查询谈判提示时未校验俱乐部实体存在 | `建议优化 (非阻断)` | 纳入后续边缘硬化清单 |
