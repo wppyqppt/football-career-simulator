@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatSeasonLabel } from '../../engine/constants';
+import { safeGet } from '../../engine/safeLookup';
 import { useGameStore } from '../../store/useGameStore';
 
 export interface SaveLoadModalProps {
@@ -241,7 +242,11 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
-      style={{ backgroundColor: 'rgba(4, 10, 7, 0.78)', backdropFilter: 'blur(8px)' }}
+      style={{
+        backgroundColor: 'rgba(5, 8, 16, 0.80)',
+        backdropFilter: 'blur(10px)',
+        WebkitBackdropFilter: 'blur(10px)',
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="存档与世界数据包管理"
@@ -249,34 +254,28 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        className="relative my-auto flex w-full max-w-2xl max-h-[88vh] flex-col overflow-hidden rounded-2xl border shadow-2xl"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-strong)',
-        }}
-      >
+      <div className="glass-hero animate-hero-reveal relative my-auto flex w-full max-w-2xl max-h-[88vh] flex-col overflow-hidden rounded-2xl">
         {/* Header */}
         <div
-          className="flex items-center justify-between border-b px-5 py-4"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
+          className="flex items-center justify-between gap-3 border-b px-5 py-4"
+          style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <span
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border"
               style={{
                 color: 'var(--accent-emerald)',
                 backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)',
-                borderColor: 'color-mix(in srgb, var(--accent-emerald) 32%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)',
               }}
             >
               <Database className="h-4 w-4" />
             </span>
-            <div>
-              <h2 className="text-base font-bold leading-tight" style={{ color: 'var(--text-primary)' }}>
+            <div className="min-w-0">
+              <h2 className="text-base font-extrabold leading-tight tracking-tight" style={{ color: 'var(--text-primary)' }}>
                 存档与数据中心
               </h2>
-              <p className="text-[11px]" style={{ color: storagePersistent ? 'var(--text-muted)' : 'var(--accent-amber)' }}>
+              <p className="text-[11px] truncate" style={{ color: storagePersistent ? 'var(--text-muted)' : 'var(--accent-amber)' }}>
                 {storagePersistent
                   ? '本地 IndexedDB 已持久保存 · JSON 跨设备迁移 · 世界数据包扩展'
                   : '当前为非持久化内存暂存模式 · 请定期导出 JSON 备份防丢档'}
@@ -287,8 +286,12 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 transition-colors cursor-pointer"
-            style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-surface)' }}
+            className="rounded-lg border p-1.5 transition-colors cursor-pointer shrink-0"
+            style={{
+              color: 'var(--text-muted)',
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+            }}
             aria-label="关闭弹窗"
             title="关闭弹窗 (Esc)"
           >
@@ -299,7 +302,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
         {/* Tab Bar */}
         <div
           className="flex border-b px-3 sm:px-5 gap-1 overflow-x-auto"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'color-mix(in srgb, var(--bg-surface) 78%, transparent)' }}
         >
           {[
             { id: 'slots' as const, label: '本地存档槽', icon: HardDrive, count: saveSlots.length },
@@ -323,7 +326,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                 <span>{item.label}</span>
                 {typeof item.count === 'number' && (
                   <span
-                    className="rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
+                    className="rounded-full px-1.5 py-0.5 font-display text-[11px] font-bold tabular-nums leading-none"
                     style={{
                       backgroundColor: active
                         ? 'color-mix(in srgb, var(--accent-emerald) 18%, transparent)'
@@ -345,7 +348,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
             <div
               className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 14%, var(--bg-elevated))',
+                backgroundColor: 'color-mix(in srgb, var(--accent-amber) 14%, var(--bg-surface))',
                 borderColor: 'color-mix(in srgb, var(--accent-amber) 50%, transparent)',
                 color: 'var(--accent-amber)',
               }}
@@ -364,8 +367,12 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                 <button
                   type="button"
                   onClick={handleDownloadJson}
-                  className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-bold shrink-0 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent-amber)', color: '#1b1404' }}
+                  className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-[11.5px] font-bold shrink-0 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'color-mix(in srgb, var(--accent-amber) 55%, transparent)',
+                    color: 'var(--accent-amber)',
+                  }}
                 >
                   <Download className="h-3.5 w-3.5" />
                   一键导出 JSON 备份
@@ -378,7 +385,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
             <div
               className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, var(--bg-elevated))',
+                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, var(--bg-surface))',
                 borderColor: 'color-mix(in srgb, var(--accent-crimson) 45%, transparent)',
                 color: 'var(--accent-crimson)',
               }}
@@ -395,7 +402,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                   type="button"
                   onClick={handleDownloadJson}
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold shrink-0 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent-crimson)', color: '#fff' }}
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 72%, #000000)',
+                    color: '#ffffff',
+                  }}
                 >
                   <Download className="h-3.5 w-3.5" />
                   立即导出 JSON 备份
@@ -406,15 +416,18 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
 
           {tab === 'slots' && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                <div className="text-xs space-y-1" style={{ color: 'var(--text-secondary)' }}>
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="text-xs space-y-1 min-w-0" style={{ color: 'var(--text-secondary)' }}>
                   {game ? (
                     <div>
                       当前进行中：
                       <strong className="ml-1" style={{ color: 'var(--text-primary)' }}>
                         {game.player.name}
                       </strong>{' '}
-                      · {formatSeasonLabel(game.season)} W{game.week}
+                      · <span className="tabular-nums">{formatSeasonLabel(game.season)} W{game.week}</span>
                     </div>
                   ) : (
                     <div>当前位于标题页，可从下方读取历史生涯存档。</div>
@@ -452,11 +465,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                   type="button"
                   disabled={!game || saving}
                   onClick={() => void handleSaveNow()}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-opacity disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                  style={{
-                    backgroundColor: 'var(--accent-emerald)',
-                    color: '#06150e',
-                  }}
+                  className="cta-stadium inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed shrink-0"
                 >
                   <Save className="h-3.5 w-3.5" />
                   <span>{saving ? '保存中...' : '立即保存当前进度'}</span>
@@ -466,7 +475,11 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
               {saveSlots.length === 0 ? (
                 <div
                   className="rounded-xl border border-dashed py-12 text-center text-xs"
-                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-muted)',
+                  }}
                 >
                   暂无本地存档槽位。开启新职业生涯后会自动在此持久化记录。
                 </div>
@@ -475,6 +488,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                   {saveSlots.map((slot) => {
                     const isCurrent = game?.saveId === slot.saveId;
                     const confirmingDel = confirmDeleteId === slot.saveId;
+                    const modeLabel = safeGet(MODE_LABELS, slot.mode) ?? slot.mode;
                     const updatedStr = new Date(slot.lastUpdatedAt).toLocaleString('zh-CN', {
                       month: '2-digit',
                       day: '2-digit',
@@ -487,11 +501,12 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                         className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 transition-colors"
                         style={{
                           backgroundColor: isCurrent
-                            ? 'color-mix(in srgb, var(--accent-emerald) 7%, var(--bg-elevated))'
-                            : 'var(--bg-elevated)',
+                            ? 'color-mix(in srgb, var(--accent-emerald) 9%, var(--bg-surface))'
+                            : 'var(--bg-surface)',
                           borderColor: isCurrent
-                            ? 'color-mix(in srgb, var(--accent-emerald) 38%, transparent)'
+                            ? 'color-mix(in srgb, var(--accent-emerald) 42%, transparent)'
                             : 'var(--border-subtle)',
+                          boxShadow: isCurrent ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
                         }}
                       >
                         <div className="min-w-0 flex-1">
@@ -500,20 +515,28 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                               {slot.playerName}
                             </span>
                             <span
-                              className="rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
-                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)', border: '1px solid var(--border-subtle)' }}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold"
+                              style={{
+                                backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-elevated))',
+                                color: 'var(--accent-gold)',
+                                border: '1px solid color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+                              }}
                             >
-                              {slot.position} · {slot.ovr}
+                              <span>{slot.position}</span>
+                              <span className="opacity-50">·</span>
+                              <span className="font-display tabular-nums text-xs leading-none">
+                                {slot.ovr}
+                              </span>
                             </span>
                             <span
-                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                              className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
+                              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                             >
-                              {MODE_LABELS[slot.mode] ?? slot.mode}
+                              {modeLabel}
                             </span>
                             {slot.retired && (
                               <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                className="rounded px-1.5 py-0.5 text-[11px] font-bold"
                                 style={{
                                   backgroundColor: 'color-mix(in srgb, var(--accent-gold) 18%, transparent)',
                                   color: 'var(--accent-gold)',
@@ -524,7 +547,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             )}
                             {isCurrent && (
                               <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                className="rounded px-1.5 py-0.5 text-[11px] font-bold"
                                 style={{
                                   backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 18%, transparent)',
                                   color: 'var(--accent-emerald)',
@@ -549,7 +572,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             onClick={() => void handleLoad(slot.saveId)}
                             className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
                             style={{
-                              borderColor: 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)',
+                              borderColor: 'color-mix(in srgb, var(--accent-emerald) 42%, transparent)',
                               color: 'var(--accent-emerald)',
                               backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)',
                             }}
@@ -567,15 +590,22 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                                   setConfirmDeleteId(null);
                                 }}
                                 className="rounded-lg px-2 py-1.5 text-[11px] font-bold cursor-pointer"
-                                style={{ backgroundColor: 'var(--accent-crimson)', color: '#fff' }}
+                                style={{
+                                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 72%, #000000)',
+                                  color: '#ffffff',
+                                }}
                               >
                                 确认删除
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteId(null)}
-                                className="rounded-lg px-2 py-1.5 text-[11px] cursor-pointer"
-                                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted)' }}
+                                className="rounded-lg border px-2 py-1.5 text-[11px] cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--bg-elevated)',
+                                  borderColor: 'var(--border-subtle)',
+                                  color: 'var(--text-muted)',
+                                }}
                               >
                                 取消
                               </button>
@@ -588,7 +618,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                               style={{
                                 borderColor: 'var(--border-subtle)',
                                 color: 'var(--text-muted)',
-                                backgroundColor: 'var(--bg-surface)',
+                                backgroundColor: 'var(--bg-elevated)',
                               }}
                               aria-label={`删除 ${slot.playerName} 的存档`}
                             >
@@ -607,13 +637,19 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
           {tab === 'json' && (
             <div className="space-y-4">
               {/* Seed & Export */}
-              <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="rounded-xl border p-4 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
                 <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
                   本局种子码与存档导出
                 </div>
                 {game ? (
                   <>
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    >
                       <div className="text-xs">
                         <span style={{ color: 'var(--text-muted)' }}>World Seed：</span>
                         <code className="ml-1 font-mono font-bold" style={{ color: 'var(--accent-gold)' }}>
@@ -623,8 +659,12 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                       <button
                         type="button"
                         onClick={() => void copyText(game.seed, 'seed', '已复制本局种子码！')}
-                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
-                        style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+                        className="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
                       >
                         {copiedKey === 'seed' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                         {copiedKey === 'seed' ? '已复制' : '复制种子'}
@@ -633,7 +673,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div
                         className="rounded-lg border p-3 space-y-2"
-                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                        style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
                       >
                         <div>
                           <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -648,7 +688,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             type="button"
                             onClick={handleDownloadJson}
                             className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-bold cursor-pointer"
-                            style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                            style={{ backgroundColor: 'var(--accent-lime)', color: 'var(--accent-lime-ink)' }}
                           >
                             <Download className="h-3.5 w-3.5" />
                             导出完整存档（用于恢复）
@@ -659,7 +699,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
                             style={{
                               borderColor: 'var(--border-strong)',
-                              backgroundColor: 'var(--bg-elevated)',
+                              backgroundColor: 'var(--bg-surface)',
                               color: 'var(--text-secondary)',
                             }}
                           >
@@ -672,8 +712,8 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                       <div
                         className="rounded-lg border p-3 space-y-2"
                         style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, var(--border-subtle))',
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, var(--border-subtle))',
                         }}
                       >
                         <div>
@@ -700,8 +740,12 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                           <button
                             type="button"
                             onClick={handleDownloadShareReport}
-                            className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-bold cursor-pointer"
-                            style={{ backgroundColor: 'var(--accent-gold)', color: '#1b1404' }}
+                            className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-[11.5px] font-bold cursor-pointer"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--accent-gold) 18%, var(--bg-surface))',
+                              borderColor: 'color-mix(in srgb, var(--accent-gold) 48%, transparent)',
+                              color: 'var(--accent-gold)',
+                            }}
                           >
                             <Download className="h-3.5 w-3.5" />
                             导出无剧透分享报告
@@ -712,7 +756,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
                             style={{
                               borderColor: 'var(--border-strong)',
-                              backgroundColor: 'var(--bg-elevated)',
+                              backgroundColor: 'var(--bg-surface)',
                               color: 'var(--text-secondary)',
                             }}
                           >
@@ -731,7 +775,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
               </div>
 
               {/* Import */}
-              <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="rounded-xl border p-4 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
                     导入 JSON 存档
@@ -742,7 +789,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                     className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
                     style={{
                       borderColor: 'var(--border-strong)',
-                      backgroundColor: 'var(--bg-surface)',
+                      backgroundColor: 'var(--bg-elevated)',
                       color: 'var(--text-secondary)',
                     }}
                   >
@@ -764,7 +811,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                   placeholder="在此粘贴导出的 pitchside-save JSON 内容..."
                   className="w-full rounded-lg border p-3 font-mono text-xs outline-none focus:ring-1"
                   style={{
-                    backgroundColor: 'var(--bg-surface)',
+                    backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-primary)',
                   }}
@@ -786,22 +833,26 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                     {importStatus.msg}
                   </p>
                 )}
-                <button
-                  type="button"
-                  onClick={() => void handleImportSave()}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent-sky)', color: '#04131c' }}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  校验并导入存档
-                </button>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => void handleImportSave()}
+                    className="cta-stadium inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    校验并导入存档
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
           {tab === 'packs' && (
             <div className="space-y-4">
-              <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="rounded-xl border p-4 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -818,7 +869,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                       className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
                       style={{
                         borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-surface)',
+                        backgroundColor: 'var(--bg-elevated)',
                         color: 'var(--text-secondary)',
                       }}
                     >
@@ -830,7 +881,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                       className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
                       style={{
                         borderColor: 'var(--border-strong)',
-                        backgroundColor: 'var(--bg-surface)',
+                        backgroundColor: 'var(--bg-elevated)',
                         color: 'var(--text-secondary)',
                       }}
                     >
@@ -851,7 +902,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                   <pre
                     className="overflow-x-auto rounded-lg border p-3 text-[11px] font-mono leading-relaxed"
                     style={{
-                      backgroundColor: 'var(--bg-surface)',
+                      backgroundColor: 'var(--bg-elevated)',
                       borderColor: 'var(--border-subtle)',
                       color: 'var(--text-secondary)',
                     }}
@@ -867,7 +918,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                   placeholder='粘贴自定义数据包 JSON（包含 "packName"、"packVersion" 及 clubs/managers/leagues 补丁）...'
                   className="w-full rounded-lg border p-3 font-mono text-xs outline-none"
                   style={{
-                    backgroundColor: 'var(--bg-surface)',
+                    backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-primary)',
                   }}
@@ -880,15 +931,16 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                     {packStatus.msg}
                   </p>
                 )}
-                <button
-                  type="button"
-                  onClick={() => void handleImportPack()}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
-                >
-                  <Globe className="h-3.5 w-3.5" />
-                  校验并安装数据包
-                </button>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => void handleImportPack()}
+                    className="cta-stadium inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    校验并安装数据包
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -898,7 +950,11 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                 {customPacks.length === 0 ? (
                   <div
                     className="rounded-xl border border-dashed py-8 text-center text-xs"
-                    style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-muted)',
+                    }}
                   >
                     尚未安装任何自定义数据包。
                   </div>
@@ -910,7 +966,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                         key={pack.id}
                         className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5"
                         style={{
-                          backgroundColor: 'var(--bg-elevated)',
+                          backgroundColor: 'var(--bg-surface)',
                           borderColor: 'var(--border-subtle)',
                         }}
                       >
@@ -920,8 +976,8 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                               {pack.packName}
                             </span>
                             <span
-                              className="rounded px-1.5 py-0.5 text-[10px] font-mono font-bold"
-                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-sky)' }}
+                              className="rounded px-1.5 py-0.5 text-[11px] font-mono font-bold"
+                              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--accent-sky)' }}
                             >
                               v{pack.packVersion}
                             </span>
@@ -952,15 +1008,22 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                                 setConfirmPackDeleteId(null);
                               }}
                               className="rounded-lg px-2 py-1.5 text-[11px] font-bold cursor-pointer"
-                              style={{ backgroundColor: 'var(--accent-crimson)', color: '#fff' }}
+                              style={{
+                                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 72%, #000000)',
+                                color: '#ffffff',
+                              }}
                             >
                               确认移除
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmPackDeleteId(null)}
-                              className="rounded-lg px-2 py-1.5 text-[11px] cursor-pointer"
-                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted)' }}
+                              className="rounded-lg border px-2 py-1.5 text-[11px] cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--bg-elevated)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-muted)',
+                              }}
                             >
                               取消
                             </button>
@@ -973,7 +1036,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ open, onClose }) =
                             style={{
                               borderColor: 'var(--border-subtle)',
                               color: 'var(--text-muted)',
-                              backgroundColor: 'var(--bg-surface)',
+                              backgroundColor: 'var(--bg-elevated)',
                             }}
                           >
                             <Trash2 className="h-3.5 w-3.5" />

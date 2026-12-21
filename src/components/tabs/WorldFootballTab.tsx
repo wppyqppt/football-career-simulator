@@ -15,8 +15,10 @@ import {
 import type { ContinentalCompetitionState, DomesticCupTie, LeagueData } from '../../engine/types';
 import { COUNTRIES_MAP } from '../../data/countries';
 import { formatSeasonLabel, getRegisteredClubId } from '../../engine/constants';
+import { safeGet } from '../../engine/safeLookup';
 import { sortStandings } from '../../engine/worldSim';
 import { useGameStore } from '../../store/useGameStore';
+import { ClubCrest } from '../common/ClubCrest';
 
 type WorldSubView = 'leagues' | 'continental' | 'awards';
 type LeagueGroupId = 'top5' | 'tier2' | 'springboard' | 'global';
@@ -85,7 +87,7 @@ export const WorldFootballTab: React.FC = () => {
   const game = useGameStore((s) => s.game);
 
   const registeredClubId = game ? getRegisteredClubId(game.player) : null;
-  const playerClub = registeredClubId && game ? game.world.clubs[registeredClubId] : undefined;
+  const playerClub = registeredClubId && game ? safeGet(game.world.clubs, registeredClubId) : undefined;
   const defaultLeagueId = playerClub?.leagueId ?? 'eng_1';
 
   const [subView, setSubView] = useState<WorldSubView>('leagues');
@@ -97,7 +99,7 @@ export const WorldFootballTab: React.FC = () => {
     if (!game) return [];
     const grp = LEAGUE_GROUPS.find((g) => g.id === group) ?? LEAGUE_GROUPS[0];
     return grp.ids
-      .map((id) => game.world.leagues[id])
+      .map((id) => safeGet(game.world.leagues, id))
       .filter((l): l is LeagueData => Boolean(l));
   }, [game, group]);
 
@@ -105,19 +107,19 @@ export const WorldFootballTab: React.FC = () => {
 
   const { world, season } = game;
   const activeLeague =
-    world.leagues[selectedLeagueId] ??
+    safeGet(world.leagues, selectedLeagueId) ??
     availableGroupLeagues[0] ??
     Object.values(world.leagues)[0];
 
   const activeRows = activeLeague
-    ? sortStandings(world.standings[activeLeague.id] ?? [], world.clubs)
+    ? sortStandings(safeGet(world.standings, activeLeague.id) ?? [], world.clubs)
     : [];
-  const activeCountry = activeLeague ? COUNTRIES_MAP[activeLeague.countryCode] : undefined;
+  const activeCountry = activeLeague ? safeGet(COUNTRIES_MAP, activeLeague.countryCode) : undefined;
   const activeCup = activeLeague
-    ? world.domesticCups?.[activeLeague.countryCode] ??
-      (playerClub ? world.domesticCups?.[playerClub.countryCode] : undefined)
+    ? safeGet(world.domesticCups, activeLeague.countryCode) ??
+      (playerClub ? safeGet(world.domesticCups, playerClub.countryCode) : undefined)
     : playerClub
-      ? world.domesticCups?.[playerClub.countryCode]
+      ? safeGet(world.domesticCups, playerClub.countryCode)
       : undefined;
   const cupRounds = (() => {
     if (!activeCup) return [] as { roundIndex: number; roundName: string; ties: DomesticCupTie[] }[];
@@ -136,31 +138,39 @@ export const WorldFootballTab: React.FC = () => {
   const handleGroupChange = (nextGroup: LeagueGroupId) => {
     setGroup(nextGroup);
     const ids = LEAGUE_GROUPS.find((g) => g.id === nextGroup)?.ids ?? [];
-    const firstValid = ids.find((id) => world.leagues[id]);
+    const firstValid = ids.find((id) => Boolean(safeGet(world.leagues, id)));
     if (firstValid) setSelectedLeagueId(firstValid);
   };
 
-  const continentalList = COMP_ORDER.map((id) => world.continental[id]).filter(
+  const continentalList = COMP_ORDER.map((id) => safeGet(world.continental, id)).filter(
     (c): c is ContinentalCompetitionState => Boolean(c),
   );
   const activeComp =
-    world.continental[selectedCompId] ?? continentalList[0] ?? null;
+    safeGet(world.continental, selectedCompId) ?? continentalList[0] ?? null;
+  const uclComp = safeGet(world.continental, 'ucl');
   const intl = world.internationalTournament;
   const awardsDesc = [...world.awardsHistory].sort((a, b) => b.season - a.season);
   const transfersDesc = [...world.transferLog].sort(
     (a, b) => b.season - a.season || b.week - a.week,
   );
 
+  const cupChampionClub = activeCup?.championClubId
+    ? safeGet(world.clubs, activeCup.championClubId)
+    : undefined;
+  const compChampionClub = activeComp?.championClubId
+    ? safeGet(world.clubs, activeComp.championClubId)
+    : undefined;
+
   return (
-    <div className="space-y-5">
-      {/* Header & Subview Switcher */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 sm:p-5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest mb-1" style={{ color: 'var(--accent-emerald)' }}>
-            <Globe className="h-3.5 w-3.5" />
+    <div className="space-y-5 animate-stage-in">
+      {/* Header & Subview Switcher (.glass-hud) */}
+      <div className="glass-hud flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 sm:p-5">
+        <div className="min-w-0">
+          <div
+            className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest mb-1"
+            style={{ color: 'var(--accent-emerald)' }}
+          >
+            <Globe className="h-3.5 w-3.5 shrink-0" />
             <span>世界足坛版图 · {formatSeasonLabel(season)} 赛季</span>
           </div>
           <h2 className="text-xl font-extrabold tracking-tight" style={{ color: 'var(--text-primary)' }}>
@@ -186,11 +196,11 @@ export const WorldFootballTab: React.FC = () => {
                 onClick={() => setSubView(item.id)}
                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
                 style={{
-                  backgroundColor: active ? 'var(--accent-emerald)' : 'transparent',
-                  color: active ? '#06150e' : 'var(--text-secondary)',
+                  backgroundColor: active ? 'var(--accent-lime)' : 'transparent',
+                  color: active ? 'var(--accent-lime-ink)' : 'var(--text-secondary)',
                 }}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span>{item.label}</span>
               </button>
             );
@@ -202,7 +212,7 @@ export const WorldFootballTab: React.FC = () => {
       {subView === 'leagues' && activeLeague && (
         <div className="space-y-4">
           {/* Group selector */}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {LEAGUE_GROUPS.map((g) => {
               const active = group === g.id;
               return (
@@ -232,10 +242,10 @@ export const WorldFootballTab: React.FC = () => {
                   setGroup(findLeagueGroup(playerClub.leagueId));
                   setSelectedLeagueId(playerClub.leagueId);
                 }}
-                className="ml-auto inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer"
+                className="ml-auto inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
                 style={{
-                  backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, transparent)',
-                  borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-surface))',
+                  borderColor: 'color-mix(in srgb, var(--accent-gold) 38%, transparent)',
                   color: 'var(--accent-gold)',
                 }}
               >
@@ -275,7 +285,7 @@ export const WorldFootballTab: React.FC = () => {
             })}
           </div>
 
-          {/* Standings Card */}
+          {/* Standings Card (Matte --bg-surface for high-speed scanning) */}
           <div
             className="overflow-hidden rounded-2xl border"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -284,11 +294,14 @@ export const WorldFootballTab: React.FC = () => {
               className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
             >
-              <div>
-                <h3 className="text-base sm:text-lg font-extrabold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+              <div className="min-w-0">
+                <h3
+                  className="text-base sm:text-lg font-extrabold flex flex-wrap items-center gap-2"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   <span>{activeLeague.name}</span>
                   <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                    className="rounded px-2 py-0.5 text-[11px] font-bold"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       color: 'var(--text-secondary)',
@@ -298,7 +311,7 @@ export const WorldFootballTab: React.FC = () => {
                     T{activeLeague.tier} · {activeCountry?.name ?? activeLeague.countryCode}
                   </span>
                 </h3>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="mt-1 text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
                   声望 {activeLeague.reputation} · 金球权重 ×{activeLeague.rules.ballonDorLeagueWeight.toFixed(2)} · 边际税率{' '}
                   {Math.round((activeCountry?.taxRate ?? 0.42) * 100)}% · 杯赛：{activeLeague.cupName}
                 </p>
@@ -380,7 +393,7 @@ export const WorldFootballTab: React.FC = () => {
                   ) : (
                     activeRows.map((row, idx) => {
                       const pos = idx + 1;
-                      const club = world.clubs[row.clubId];
+                      const club = safeGet(world.clubs, row.clubId);
                       const isPlayer = registeredClubId !== null && row.clubId === registeredClubId;
                       const zone = getZoneColor(pos, activeRows.length, activeLeague);
                       const gd = row.gf - row.ga;
@@ -391,32 +404,38 @@ export const WorldFootballTab: React.FC = () => {
                           style={{
                             borderColor: 'var(--border-subtle)',
                             backgroundColor: isPlayer
-                              ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
+                              ? 'color-mix(in srgb, var(--accent-emerald) 11%, transparent)'
                               : 'transparent',
                             boxShadow: zone.color ? `inset 3px 0 0 ${zone.color}` : undefined,
                           }}
                         >
-                          <td className="py-2.5 pl-4 pr-2 font-bold tabular-nums" style={{ color: zone.color ?? 'var(--text-secondary)' }}>
+                          <td
+                            className="py-2.5 pl-4 pr-2 font-display text-sm font-bold tabular-nums"
+                            style={{ color: zone.color ?? 'var(--text-secondary)' }}
+                          >
                             {pos}
                           </td>
                           <td className="py-2.5 px-2">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white/20"
-                                style={{ backgroundColor: club?.primaryColor ?? 'var(--accent-emerald)' }}
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ClubCrest
+                                clubId={row.clubId}
+                                clubName={club?.shortName ?? club?.name ?? row.clubId}
+                                primaryColor={club?.primaryColor}
+                                secondaryColor={club?.secondaryColor}
+                                size={20}
                               />
                               <span
-                                className={isPlayer ? 'font-black' : 'font-medium'}
+                                className={`truncate ${isPlayer ? 'font-black' : 'font-medium'}`}
                                 style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
                               >
                                 {club?.name ?? row.clubId}
                               </span>
                               {isPlayer && (
                                 <span
-                                  className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none"
                                   style={{
-                                    backgroundColor: 'var(--accent-emerald)',
-                                    color: '#06150e',
+                                    backgroundColor: 'var(--accent-lime)',
+                                    color: 'var(--accent-lime-ink)',
                                   }}
                                 >
                                   母队
@@ -452,7 +471,10 @@ export const WorldFootballTab: React.FC = () => {
                           >
                             {gd > 0 ? `+${gd}` : gd}
                           </td>
-                          <td className="py-2.5 pl-2 pr-4 text-right font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                          <td
+                            className="py-2.5 pl-2 pr-4 text-right font-display text-base font-bold tabular-nums"
+                            style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                          >
                             {row.points}
                           </td>
                         </tr>
@@ -464,7 +486,7 @@ export const WorldFootballTab: React.FC = () => {
             </div>
           </div>
 
-          {/* Domestic Cup Knockout Bracket Card */}
+          {/* Domestic Cup Knockout Bracket Card (Matte --bg-surface + clean hairline dividers) */}
           {activeCup && cupRounds.length > 0 && (
             <div
               className="overflow-hidden rounded-2xl border"
@@ -474,26 +496,33 @@ export const WorldFootballTab: React.FC = () => {
                 className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
               >
-                <div className="flex items-center gap-2">
-                  <Trophy className="h-4 w-4" style={{ color: 'var(--accent-gold)' }} />
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <Trophy className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
                   <h3 className="text-sm sm:text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
                     {activeCup.name} · 淘汰赛赛程
                   </h3>
                   <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {COUNTRIES_MAP[activeCup.countryCode]?.name ?? activeCup.countryCode} · {formatSeasonLabel(activeCup.season)}
+                    {safeGet(COUNTRIES_MAP, activeCup.countryCode)?.name ?? activeCup.countryCode} · {formatSeasonLabel(activeCup.season)}
                   </span>
                 </div>
                 {activeCup.championClubId ? (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
                     style={{
                       color: 'var(--accent-gold)',
                       backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
                       borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
                     }}
                   >
-                    <Crown className="h-3.5 w-3.5" />
-                    冠军：{world.clubs[activeCup.championClubId]?.name ?? activeCup.championClubId}
+                    <Crown className="h-3.5 w-3.5 shrink-0" />
+                    <ClubCrest
+                      clubId={activeCup.championClubId}
+                      clubName={cupChampionClub?.shortName ?? cupChampionClub?.name ?? activeCup.championClubId}
+                      primaryColor={cupChampionClub?.primaryColor}
+                      secondaryColor={cupChampionClub?.secondaryColor}
+                      size={16}
+                    />
+                    <span>冠军：{cupChampionClub?.name ?? activeCup.championClubId}</span>
                   </span>
                 ) : (
                   <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -506,19 +535,28 @@ export const WorldFootballTab: React.FC = () => {
                 {cupRounds.map((round) => (
                   <div
                     key={round.roundIndex}
-                    className="rounded-xl border p-3 space-y-2"
-                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    className="rounded-xl border overflow-hidden"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                   >
-                    <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--accent-gold)' }}>
+                    <div
+                      className="flex items-center justify-between border-b px-3 py-2 text-[11px] font-bold"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--accent-gold)',
+                      }}
+                    >
                       <span>{round.roundName}</span>
                       <span className="tabular-nums font-normal" style={{ color: 'var(--text-muted)' }}>
                         W{round.ties[0]?.week}
                       </span>
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                       {round.ties.map((tie) => {
-                        const home = world.clubs[tie.homeClubId]?.shortName ?? world.clubs[tie.homeClubId]?.name ?? tie.homeClubId;
-                        const away = world.clubs[tie.awayClubId]?.shortName ?? world.clubs[tie.awayClubId]?.name ?? tie.awayClubId;
+                        const homeClub = safeGet(world.clubs, tie.homeClubId);
+                        const awayClub = safeGet(world.clubs, tie.awayClubId);
+                        const home = homeClub?.shortName ?? homeClub?.name ?? tie.homeClubId;
+                        const away = awayClub?.shortName ?? awayClub?.name ?? tie.awayClubId;
                         const involvesPlayer =
                           registeredClubId !== null &&
                           (tie.homeClubId === registeredClubId || tie.awayClubId === registeredClubId);
@@ -527,35 +565,71 @@ export const WorldFootballTab: React.FC = () => {
                         return (
                           <div
                             key={tie.id}
-                            className="rounded-lg border px-2.5 py-1.5 text-[11px]"
+                            className="px-2.5 py-2 text-[11px]"
                             style={{
+                              borderColor: 'var(--border-subtle)',
                               backgroundColor: involvesPlayer
-                                ? 'color-mix(in srgb, var(--accent-emerald) 12%, var(--bg-surface))'
-                                : 'var(--bg-surface)',
-                              borderColor: involvesPlayer
-                                ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
-                                : 'var(--border-subtle)',
+                                ? 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)'
+                                : 'transparent',
+                              boxShadow: involvesPlayer ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
                             }}
                           >
-                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+                            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
+                              <div className="flex items-center justify-end gap-1 min-w-0">
+                                <span
+                                  className={`truncate text-right ${homeWon ? 'font-black' : 'font-medium'}`}
+                                  style={{
+                                    color: homeWon
+                                      ? 'var(--accent-emerald)'
+                                      : tie.played && !homeWon
+                                        ? 'var(--text-muted)'
+                                        : 'var(--text-primary)',
+                                  }}
+                                >
+                                  {home}
+                                </span>
+                                <ClubCrest
+                                  clubId={tie.homeClubId}
+                                  clubName={home}
+                                  primaryColor={homeClub?.primaryColor}
+                                  secondaryColor={homeClub?.secondaryColor}
+                                  size={16}
+                                />
+                              </div>
                               <span
-                                className={`truncate text-right ${homeWon ? 'font-black' : ''}`}
-                                style={{ color: homeWon ? 'var(--accent-emerald)' : tie.played && !homeWon ? 'var(--text-muted)' : 'var(--text-primary)' }}
+                                className="font-display tabular-nums font-bold px-1.5 py-0.5 rounded text-xs leading-none"
+                                style={{
+                                  backgroundColor: 'var(--bg-elevated)',
+                                  color: 'var(--text-primary)',
+                                  border: '1px solid var(--border-subtle)',
+                                }}
                               >
-                                {home}
-                              </span>
-                              <span className="font-bold tabular-nums px-1.5 py-0.5 rounded text-[10px]" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}>
                                 {tie.played ? `${tie.homeScore}:${tie.awayScore}` : 'vs'}
                               </span>
-                              <span
-                                className={`truncate text-left ${awayWon ? 'font-black' : ''}`}
-                                style={{ color: awayWon ? 'var(--accent-emerald)' : tie.played && !awayWon ? 'var(--text-muted)' : 'var(--text-primary)' }}
-                              >
-                                {away}
-                              </span>
+                              <div className="flex items-center justify-start gap-1 min-w-0">
+                                <ClubCrest
+                                  clubId={tie.awayClubId}
+                                  clubName={away}
+                                  primaryColor={awayClub?.primaryColor}
+                                  secondaryColor={awayClub?.secondaryColor}
+                                  size={16}
+                                />
+                                <span
+                                  className={`truncate text-left ${awayWon ? 'font-black' : 'font-medium'}`}
+                                  style={{
+                                    color: awayWon
+                                      ? 'var(--accent-emerald)'
+                                      : tie.played && !awayWon
+                                        ? 'var(--text-muted)'
+                                        : 'var(--text-primary)',
+                                  }}
+                                >
+                                  {away}
+                                </span>
+                              </div>
                             </div>
                             {tie.played && tie.decidedByPenalties && (
-                              <div className="text-center text-[9.5px] mt-0.5" style={{ color: 'var(--accent-amber)' }}>
+                              <div className="text-center text-[11px] font-semibold mt-1" style={{ color: 'var(--accent-amber)' }}>
                                 点球大战晋级
                               </div>
                             )}
@@ -574,29 +648,27 @@ export const WorldFootballTab: React.FC = () => {
       {/* =================== SUBVIEW 2: CONTINENTAL & INTL =================== */}
       {subView === 'continental' && (
         <div className="space-y-4">
-          {/* UCL Format Evolution Banner */}
-          {world.continental.ucl && (
+          {/* UCL Format Evolution Banner (.glass-hud) */}
+          {uclComp && (
             <div
-              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4"
+              className="glass-hud flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 sm:p-5"
               style={{
-                background:
-                  'linear-gradient(120deg, color-mix(in srgb, var(--accent-sky) 12%, var(--bg-surface)) 0%, var(--bg-surface) 75%)',
-                borderColor: 'color-mix(in srgb, var(--accent-sky) 36%, transparent)',
+                borderLeft: '3px solid var(--accent-sky)',
               }}
             >
-              <div className="flex items-start gap-3">
+              <div className="flex items-start gap-3 min-w-0">
                 <span
                   className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
                   style={{
                     color: 'var(--accent-sky)',
                     backgroundColor: 'color-mix(in srgb, var(--accent-sky) 14%, transparent)',
-                    borderColor: 'color-mix(in srgb, var(--accent-sky) 35%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--accent-sky) 36%, transparent)',
                   }}
                 >
                   <Sparkles className="h-5 w-5" />
                 </span>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 mb-0.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
                     <span className="text-sm font-extrabold" style={{ color: 'var(--text-primary)' }}>
                       欧冠赛制历史演进
                     </span>
@@ -608,10 +680,10 @@ export const WorldFootballTab: React.FC = () => {
                         borderColor: 'color-mix(in srgb, var(--accent-sky) 36%, transparent)',
                       }}
                     >
-                      当前：{formatUclFormatLabel(world.continental.ucl.format)}
+                      当前：{formatUclFormatLabel(uclComp.format)}
                     </span>
                   </div>
-                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     2024/25 赛季前采用传统 <strong>32队小组赛</strong>；2024/25 赛季起欧足联正式改制为{' '}
                     <strong>36队瑞士轮</strong> 单一大联赛阶段。当前处于 {formatSeasonLabel(season)} 赛季。
                   </p>
@@ -640,7 +712,7 @@ export const WorldFootballTab: React.FC = () => {
                     color: active ? 'var(--accent-emerald)' : 'var(--text-secondary)',
                   }}
                 >
-                  <Trophy className="h-3.5 w-3.5" />
+                  <Trophy className="h-3.5 w-3.5 shrink-0" />
                   <span>{comp.name}</span>
                 </button>
               );
@@ -650,6 +722,7 @@ export const WorldFootballTab: React.FC = () => {
           {/* Active Competition Details */}
           {activeComp && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Standings / Group Table (Matte --bg-surface) */}
               <div
                 className="lg:col-span-7 overflow-hidden rounded-2xl border"
                 style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -668,15 +741,22 @@ export const WorldFootballTab: React.FC = () => {
                   </div>
                   {activeComp.championClubId && (
                     <span
-                      className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold"
+                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold"
                       style={{
                         color: 'var(--accent-gold)',
                         backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
                         borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
                       }}
                     >
-                      <Crown className="h-3.5 w-3.5" />
-                      冠军：{world.clubs[activeComp.championClubId]?.name ?? activeComp.championClubId}
+                      <Crown className="h-3.5 w-3.5 shrink-0" />
+                      <ClubCrest
+                        clubId={activeComp.championClubId}
+                        clubName={compChampionClub?.shortName ?? compChampionClub?.name ?? activeComp.championClubId}
+                        primaryColor={compChampionClub?.primaryColor}
+                        secondaryColor={compChampionClub?.secondaryColor}
+                        size={16}
+                      />
+                      <span>冠军：{compChampionClub?.name ?? activeComp.championClubId}</span>
                     </span>
                   )}
                 </div>
@@ -689,20 +769,24 @@ export const WorldFootballTab: React.FC = () => {
                         <div
                           key={grp.groupId}
                           className="rounded-xl border overflow-hidden"
-                          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                         >
                           <div
                             className="px-3 py-1.5 text-[11px] font-extrabold border-b flex items-center justify-between"
-                            style={{ borderColor: 'var(--border-subtle)', color: 'var(--accent-sky)', backgroundColor: 'var(--bg-surface)' }}
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--accent-sky)',
+                              backgroundColor: 'var(--bg-elevated)',
+                            }}
                           >
                             <span>{grp.groupId} 组</span>
-                            <span className="text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                            <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
                               前2晋级淘汰赛
                             </span>
                           </div>
                           <table className="w-full border-collapse text-[11px]">
                             <thead>
-                              <tr className="border-b text-[10px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                              <tr className="border-b text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
                                 <th className="py-1 pl-2.5 pr-1 text-left">#</th>
                                 <th className="py-1 px-1 text-left">球队</th>
                                 <th className="py-1 px-1 text-right">赛</th>
@@ -712,7 +796,7 @@ export const WorldFootballTab: React.FC = () => {
                             </thead>
                             <tbody>
                               {rows.map((row, idx) => {
-                                const club = world.clubs[row.clubId];
+                                const club = safeGet(world.clubs, row.clubId);
                                 const isPlayer = registeredClubId !== null && row.clubId === registeredClubId;
                                 const gd = row.gf - row.ga;
                                 const qualifies = idx < 2;
@@ -723,24 +807,47 @@ export const WorldFootballTab: React.FC = () => {
                                     style={{
                                       borderColor: 'var(--border-subtle)',
                                       backgroundColor: isPlayer
-                                        ? 'color-mix(in srgb, var(--accent-emerald) 14%, transparent)'
+                                        ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
                                         : 'transparent',
                                       boxShadow: qualifies ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
                                     }}
                                   >
-                                    <td className="py-1.5 pl-2.5 pr-1 font-bold tabular-nums" style={{ color: qualifies ? 'var(--accent-emerald)' : 'var(--text-muted)' }}>
+                                    <td
+                                      className="py-1.5 pl-2.5 pr-1 font-display font-bold tabular-nums"
+                                      style={{ color: qualifies ? 'var(--accent-emerald)' : 'var(--text-muted)' }}
+                                    >
                                       {idx + 1}
                                     </td>
-                                    <td className={`py-1.5 px-1 truncate max-w-[110px] ${isPlayer ? 'font-black' : 'font-medium'}`} style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
-                                      {club?.shortName ?? club?.name ?? row.clubId}
+                                    <td className="py-1.5 px-1 max-w-[132px]">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <ClubCrest
+                                          clubId={row.clubId}
+                                          clubName={club?.shortName ?? club?.name ?? row.clubId}
+                                          primaryColor={club?.primaryColor}
+                                          secondaryColor={club?.secondaryColor}
+                                          size={16}
+                                        />
+                                        <span
+                                          className={`truncate ${isPlayer ? 'font-black' : 'font-medium'}`}
+                                          style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                                        >
+                                          {club?.shortName ?? club?.name ?? row.clubId}
+                                        </span>
+                                      </div>
                                     </td>
                                     <td className="py-1.5 px-1 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                                       {row.played}
                                     </td>
-                                    <td className="py-1.5 px-1 text-right tabular-nums" style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                                    <td
+                                      className="py-1.5 px-1 text-right tabular-nums"
+                                      style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                                    >
                                       {gd > 0 ? `+${gd}` : gd}
                                     </td>
-                                    <td className="py-1.5 pl-1 pr-2.5 text-right font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                                    <td
+                                      className="py-1.5 pl-1 pr-2.5 text-right font-display text-xs font-bold tabular-nums"
+                                      style={{ color: 'var(--text-primary)' }}
+                                    >
                                       {row.points}
                                     </td>
                                   </tr>
@@ -771,14 +878,14 @@ export const WorldFootballTab: React.FC = () => {
                           <span className="h-2.5 w-1.5 rounded-sm" style={{ backgroundColor: 'var(--border-strong)' }} />
                           25–36 名：直接出局
                         </span>
-                        <span className="ml-auto text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        <span className="ml-auto text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           36 队 · 8 轮单联赛阶段
                         </span>
                       </div>
                     )}
                     <div className="overflow-x-auto max-h-[480px]">
                       <table className="w-full border-collapse text-xs">
-                        <thead className="sticky top-0" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                        <thead className="sticky top-0 z-10" style={{ backgroundColor: 'var(--bg-surface)' }}>
                           <tr className="border-b text-[11px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
                             <th className="py-2 pl-4 pr-2 text-left">#</th>
                             <th className="py-2 px-2 text-left">球队</th>
@@ -802,7 +909,7 @@ export const WorldFootballTab: React.FC = () => {
                             }
                             return compRows.map((row, i) => {
                               const pos = i + 1;
-                              const club = world.clubs[row.clubId];
+                              const club = safeGet(world.clubs, row.clubId);
                               const isPlayer = registeredClubId !== null && row.clubId === registeredClubId;
                               const gd = row.gf - row.ga;
                               const swissColor =
@@ -823,17 +930,34 @@ export const WorldFootballTab: React.FC = () => {
                                       ? `2px dashed ${pos === 8 ? 'var(--accent-emerald)' : 'var(--accent-sky)'}`
                                       : '1px solid var(--border-subtle)',
                                     backgroundColor: isPlayer
-                                      ? 'color-mix(in srgb, var(--accent-emerald) 12%, transparent)'
+                                      ? 'color-mix(in srgb, var(--accent-emerald) 11%, transparent)'
                                       : 'transparent',
                                     boxShadow: swissColor ? `inset 3px 0 0 ${swissColor}` : undefined,
                                     opacity: activeComp.format === 'swiss_36' && pos > 24 && !isPlayer ? 0.72 : 1,
                                   }}
                                 >
-                                  <td className="py-2 pl-4 pr-2 tabular-nums font-bold" style={{ color: swissColor ?? 'var(--text-secondary)' }}>
+                                  <td
+                                    className="py-2 pl-4 pr-2 font-display text-sm tabular-nums font-bold"
+                                    style={{ color: swissColor ?? 'var(--text-secondary)' }}
+                                  >
                                     {pos}
                                   </td>
-                                  <td className="py-2 px-2 font-semibold" style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
-                                    {club?.name ?? row.clubId}
+                                  <td className="py-2 px-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <ClubCrest
+                                        clubId={row.clubId}
+                                        clubName={club?.shortName ?? club?.name ?? row.clubId}
+                                        primaryColor={club?.primaryColor}
+                                        secondaryColor={club?.secondaryColor}
+                                        size={20}
+                                      />
+                                      <span
+                                        className={`truncate ${isPlayer ? 'font-black' : 'font-semibold'}`}
+                                        style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                                      >
+                                        {club?.name ?? row.clubId}
+                                      </span>
+                                    </div>
                                   </td>
                                   <td className="py-2 px-2 text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                                     {row.played}
@@ -841,10 +965,16 @@ export const WorldFootballTab: React.FC = () => {
                                   <td className="py-2 px-2 text-right tabular-nums" style={{ color: 'var(--text-muted)' }}>
                                     {row.won}/{row.drawn}/{row.lost}
                                   </td>
-                                  <td className="py-2 px-2 text-right tabular-nums" style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                                  <td
+                                    className="py-2 px-2 text-right tabular-nums"
+                                    style={{ color: gd >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                                  >
                                     {gd > 0 ? `+${gd}` : gd}
                                   </td>
-                                  <td className="py-2 pl-2 pr-4 text-right font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                                  <td
+                                    className="py-2 pl-2 pr-4 text-right font-display text-base font-bold tabular-nums"
+                                    style={{ color: isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                                  >
                                     {row.points}
                                   </td>
                                 </tr>
@@ -858,8 +988,9 @@ export const WorldFootballTab: React.FC = () => {
                 )}
               </div>
 
+              {/* Knockout Fixtures (Matte --bg-surface with hairline dividers) */}
               <div
-                className="lg:col-span-5 rounded-2xl border overflow-hidden"
+                className="lg:col-span-5 rounded-2xl border overflow-hidden flex flex-col"
                 style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
               >
                 <div
@@ -870,7 +1001,7 @@ export const WorldFootballTab: React.FC = () => {
                     淘汰赛对阵与赛果
                   </h3>
                 </div>
-                <div className="p-4 space-y-2.5 max-h-[420px] overflow-y-auto">
+                <div className="divide-y max-h-[480px] overflow-y-auto" style={{ borderColor: 'var(--border-subtle)' }}>
                   {(() => {
                     const koFixtures = (activeComp.fixtures ?? []).filter(
                       (f) =>
@@ -884,8 +1015,10 @@ export const WorldFootballTab: React.FC = () => {
 
                     if (hasTwoLegged) {
                       return koFixtures.map((fx) => {
-                        const home = world.clubs[fx.homeClubId]?.name ?? fx.homeClubId;
-                        const away = world.clubs[fx.awayClubId]?.name ?? fx.awayClubId;
+                        const homeClub = safeGet(world.clubs, fx.homeClubId);
+                        const awayClub = safeGet(world.clubs, fx.awayClubId);
+                        const home = homeClub?.name ?? fx.homeClubId;
+                        const away = awayClub?.name ?? fx.awayClubId;
                         const involvesPlayer =
                           registeredClubId !== null &&
                           (fx.homeClubId === registeredClubId || fx.awayClubId === registeredClubId);
@@ -894,24 +1027,26 @@ export const WorldFootballTab: React.FC = () => {
                         return (
                           <div
                             key={fx.id}
-                            className="rounded-xl border p-3"
+                            className="px-4 py-3"
                             style={{
+                              borderColor: 'var(--border-subtle)',
                               backgroundColor: involvesPlayer
-                                ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))'
-                                : 'var(--bg-elevated)',
-                              borderColor: involvesPlayer
-                                ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
-                                : 'var(--border-subtle)',
+                                ? 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)'
+                                : 'transparent',
+                              boxShadow: involvesPlayer ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
                             }}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-gold)' }}>
+                                <span
+                                  className="text-[11px] font-bold uppercase tracking-wider"
+                                  style={{ color: 'var(--accent-gold)' }}
+                                >
                                   {fx.roundName}
                                 </span>
                                 {fx.leg && (
                                   <span
-                                    className="rounded px-1.5 py-0.5 text-[9.5px] font-bold"
+                                    className="rounded px-1.5 py-0.5 text-[11px] font-bold leading-none"
                                     style={{
                                       color: fx.leg === 1 ? 'var(--accent-sky)' : 'var(--accent-amber)',
                                       backgroundColor:
@@ -925,7 +1060,7 @@ export const WorldFootballTab: React.FC = () => {
                                 )}
                                 {fx.played && fx.decidedByPenalties && (
                                   <span
-                                    className="rounded px-1.5 py-0.5 text-[9.5px] font-bold"
+                                    className="rounded px-1.5 py-0.5 text-[11px] font-bold leading-none"
                                     style={{
                                       color: 'var(--accent-crimson)',
                                       backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 14%, transparent)',
@@ -935,31 +1070,53 @@ export const WorldFootballTab: React.FC = () => {
                                   </span>
                                 )}
                               </div>
-                              <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                                 W{fx.week}
                               </span>
                             </div>
-                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
+                            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-xs">
+                              <div className="flex items-center justify-end gap-1.5 min-w-0">
+                                <span
+                                  className={`truncate text-right ${homeWon ? 'font-black' : fx.played && !homeWon ? 'font-medium opacity-70' : 'font-medium'}`}
+                                  style={{ color: homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                                >
+                                  {home}
+                                </span>
+                                <ClubCrest
+                                  clubId={fx.homeClubId}
+                                  clubName={homeClub?.shortName ?? home}
+                                  primaryColor={homeClub?.primaryColor}
+                                  secondaryColor={homeClub?.secondaryColor}
+                                  size={16}
+                                />
+                              </div>
                               <span
-                                className={`truncate text-right ${homeWon ? 'font-black' : fx.played && !homeWon ? 'font-medium opacity-70' : 'font-medium'}`}
-                                style={{ color: homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
-                              >
-                                {home}
-                              </span>
-                              <span
-                                className="rounded px-2 py-0.5 font-black tabular-nums"
-                                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                                className="rounded px-2 py-0.5 font-display text-sm font-bold tabular-nums leading-none"
+                                style={{
+                                  backgroundColor: 'var(--bg-elevated)',
+                                  color: 'var(--text-primary)',
+                                  border: '1px solid var(--border-subtle)',
+                                }}
                               >
                                 {fx.played && typeof fx.homeScore === 'number' && typeof fx.awayScore === 'number'
                                   ? `${fx.homeScore} : ${fx.awayScore}`
                                   : 'vs'}
                               </span>
-                              <span
-                                className={`truncate text-left ${awayWon ? 'font-black' : fx.played && !awayWon ? 'font-medium opacity-70' : 'font-medium'}`}
-                                style={{ color: awayWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
-                              >
-                                {away}
-                              </span>
+                              <div className="flex items-center justify-start gap-1.5 min-w-0">
+                                <ClubCrest
+                                  clubId={fx.awayClubId}
+                                  clubName={awayClub?.shortName ?? away}
+                                  primaryColor={awayClub?.primaryColor}
+                                  secondaryColor={awayClub?.secondaryColor}
+                                  size={16}
+                                />
+                                <span
+                                  className={`truncate text-left ${awayWon ? 'font-black' : fx.played && !awayWon ? 'font-medium opacity-70' : 'font-medium'}`}
+                                  style={{ color: awayWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                                >
+                                  {away}
+                                </span>
+                              </div>
                             </div>
                           </div>
                         );
@@ -968,15 +1125,22 @@ export const WorldFootballTab: React.FC = () => {
 
                     if (activeComp.knockoutRounds.length === 0) {
                       return (
-                        <div className="rounded-xl border border-dashed py-10 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
-                          淘汰赛阶段尚未开打，赛季后半程自动结算。
+                        <div className="p-4">
+                          <div
+                            className="rounded-xl border border-dashed py-10 text-center text-xs"
+                            style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                          >
+                            淘汰赛阶段尚未开打，赛季后半程自动结算。
+                          </div>
                         </div>
                       );
                     }
 
                     return activeComp.knockoutRounds.map((match, idx) => {
-                      const home = world.clubs[match.homeClubId]?.name ?? match.homeClubId;
-                      const away = world.clubs[match.awayClubId]?.name ?? match.awayClubId;
+                      const homeClub = safeGet(world.clubs, match.homeClubId);
+                      const awayClub = safeGet(world.clubs, match.awayClubId);
+                      const home = homeClub?.name ?? match.homeClubId;
+                      const away = awayClub?.name ?? match.awayClubId;
                       const homeWon = match.winnerClubId === match.homeClubId;
                       const involvesPlayer =
                         registeredClubId !== null &&
@@ -984,38 +1148,62 @@ export const WorldFootballTab: React.FC = () => {
                       return (
                         <div
                           key={`${match.round}-${idx}`}
-                          className="rounded-xl border p-3"
+                          className="px-4 py-3"
                           style={{
+                            borderColor: 'var(--border-subtle)',
                             backgroundColor: involvesPlayer
-                              ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))'
-                              : 'var(--bg-elevated)',
-                            borderColor: involvesPlayer
-                              ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
-                              : 'var(--border-subtle)',
+                              ? 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)'
+                              : 'transparent',
+                            boxShadow: involvesPlayer ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
                           }}
                         >
-                          <div className="text-[10px] font-bold uppercase tracking-wider mb-1.5" style={{ color: 'var(--accent-gold)' }}>
+                          <div
+                            className="text-[11px] font-bold uppercase tracking-wider mb-2"
+                            style={{ color: 'var(--accent-gold)' }}
+                          >
                             {match.round}
                           </div>
-                          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
+                          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-xs">
+                            <div className="flex items-center justify-end gap-1.5 min-w-0">
+                              <span
+                                className={`truncate text-right ${homeWon ? 'font-black' : 'font-medium opacity-70'}`}
+                                style={{ color: homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                              >
+                                {home}
+                              </span>
+                              <ClubCrest
+                                clubId={match.homeClubId}
+                                clubName={homeClub?.shortName ?? home}
+                                primaryColor={homeClub?.primaryColor}
+                                secondaryColor={homeClub?.secondaryColor}
+                                size={16}
+                              />
+                            </div>
                             <span
-                              className={`truncate text-right ${homeWon ? 'font-black' : 'font-medium opacity-70'}`}
-                              style={{ color: homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
-                            >
-                              {home}
-                            </span>
-                            <span
-                              className="rounded px-2 py-0.5 font-black tabular-nums"
-                              style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                              className="rounded px-2 py-0.5 font-display text-sm font-bold tabular-nums leading-none"
+                              style={{
+                                backgroundColor: 'var(--bg-elevated)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-subtle)',
+                              }}
                             >
                               {match.homeScore} : {match.awayScore}
                             </span>
-                            <span
-                              className={`truncate text-left ${!homeWon ? 'font-black' : 'font-medium opacity-70'}`}
-                              style={{ color: !homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
-                            >
-                              {away}
-                            </span>
+                            <div className="flex items-center justify-start gap-1.5 min-w-0">
+                              <ClubCrest
+                                clubId={match.awayClubId}
+                                clubName={awayClub?.shortName ?? away}
+                                primaryColor={awayClub?.primaryColor}
+                                secondaryColor={awayClub?.secondaryColor}
+                                size={16}
+                              />
+                              <span
+                                className={`truncate text-left ${!homeWon ? 'font-black' : 'font-medium opacity-70'}`}
+                                style={{ color: !homeWon ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                              >
+                                {away}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1026,18 +1214,17 @@ export const WorldFootballTab: React.FC = () => {
             </div>
           )}
 
-          {/* International Tournament Card */}
+          {/* International Tournament Spotlight (.glass-hud) */}
           <div
-            className="rounded-2xl border p-5"
+            className="glass-hud rounded-2xl p-5"
             style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: intl ? 'color-mix(in srgb, var(--accent-gold) 36%, transparent)' : 'var(--border-subtle)',
+              borderLeft: intl ? '3px solid var(--accent-gold)' : undefined,
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <span
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl border"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
                   style={{
                     color: 'var(--accent-gold)',
                     backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
@@ -1046,7 +1233,7 @@ export const WorldFootballTab: React.FC = () => {
                 >
                   <Flag className="h-5 w-5" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
                     {intl ? `${intl.year} ${intl.name}` : '国家队洲际/世界大赛'}
                   </h3>
@@ -1076,28 +1263,33 @@ export const WorldFootballTab: React.FC = () => {
             </div>
 
             {intl && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="grid grid-cols-2 sm:grid-cols-4 rounded-xl border overflow-hidden"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="p-3 border-b sm:border-b-0 border-r" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>本国止步阶段</div>
-                  <div className="mt-1 text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{intl.stageReached}</div>
+                  <div className="mt-1 text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {intl.stageReached}
+                  </div>
                 </div>
-                <div className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="p-3 border-b sm:border-b-0 sm:border-r" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>本届冠军</div>
                   <div className="mt-1 text-sm font-bold" style={{ color: 'var(--accent-gold)' }}>
                     {intl.championCountryCode
-                      ? COUNTRIES_MAP[intl.championCountryCode]?.name ?? intl.championCountryCode
+                      ? safeGet(COUNTRIES_MAP, intl.championCountryCode)?.name ?? intl.championCountryCode
                       : '尚未决出'}
                   </div>
                 </div>
-                <div className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="p-3 border-r" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>个人出场 / 进球</div>
-                  <div className="mt-1 text-sm font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  <div className="mt-1 font-display text-base font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
                     {intl.playerMatches} 场 · {intl.playerGoals} 球
                   </div>
                 </div>
-                <div className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+                <div className="p-3">
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>个人助攻</div>
-                  <div className="mt-1 text-sm font-bold tabular-nums" style={{ color: 'var(--accent-sky)' }}>
+                  <div className="mt-1 font-display text-base font-bold tabular-nums" style={{ color: 'var(--accent-sky)' }}>
                     {intl.playerAssists} 次
                   </div>
                 </div>
@@ -1110,9 +1302,9 @@ export const WorldFootballTab: React.FC = () => {
       {/* =================== SUBVIEW 3: TRANSFERS & AWARDS =================== */}
       {subView === 'awards' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-          {/* Global Transfer Log */}
+          {/* Global Transfer Log (Matte --bg-surface with hairline dividers) */}
           <div
-            className="xl:col-span-5 rounded-2xl border overflow-hidden"
+            className="xl:col-span-5 rounded-2xl border overflow-hidden flex flex-col"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
           >
             <div
@@ -1125,42 +1317,50 @@ export const WorldFootballTab: React.FC = () => {
                   全球重磅转会日志
                 </h3>
               </div>
-              <span className="text-[11px] font-semibold tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span className="font-display text-xs font-bold tabular-nums" style={{ color: 'var(--text-muted)' }}>
                 {transfersDesc.length} 笔
               </span>
             </div>
 
-            <div className="p-4 space-y-2.5 max-h-[600px] overflow-y-auto">
+            <div className="divide-y max-h-[600px] overflow-y-auto" style={{ borderColor: 'var(--border-subtle)' }}>
               {transfersDesc.length === 0 ? (
-                <div className="rounded-xl border border-dashed py-12 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
-                  转会窗尚未产生重磅交易记录。
+                <div className="p-4">
+                  <div
+                    className="rounded-xl border border-dashed py-12 text-center text-xs"
+                    style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                  >
+                    转会窗尚未产生重磅交易记录。
+                  </div>
                 </div>
               ) : (
                 transfersDesc.slice(0, 40).map((t, i) => (
                   <div
                     key={`${t.season}-${t.week}-${t.playerName}-${i}`}
-                    className="rounded-xl border p-3.5"
+                    className="px-4 py-3.5 transition-colors"
                     style={{
+                      borderColor: 'var(--border-subtle)',
                       backgroundColor: t.isPlayer
-                        ? 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))'
-                        : 'var(--bg-elevated)',
-                      borderColor: t.isPlayer
-                        ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
-                        : 'var(--border-subtle)',
+                        ? 'color-mix(in srgb, var(--accent-emerald) 10%, transparent)'
+                        : 'transparent',
+                      boxShadow: t.isPlayer ? 'inset 3px 0 0 var(--accent-emerald)' : undefined,
                     }}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-sm font-bold" style={{ color: t.isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
+                      <span
+                        className="text-sm font-bold truncate"
+                        style={{ color: t.isPlayer ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                      >
                         {t.playerName}
                         {t.isPlayer && (
-                          <span className="ml-1.5 text-[10px] font-bold">（你）</span>
+                          <span className="ml-1.5 text-[11px] font-bold">（你）</span>
                         )}
                       </span>
                       <span
-                        className="rounded-md px-2 py-0.5 text-xs font-black tabular-nums"
+                        className="shrink-0 rounded-md px-2 py-0.5 font-display text-sm font-bold tabular-nums leading-none"
                         style={{
-                          backgroundColor: 'color-mix(in srgb, var(--accent-gold) 16%, transparent)',
+                          backgroundColor: 'color-mix(in srgb, var(--accent-gold) 15%, transparent)',
                           color: 'var(--accent-gold)',
+                          border: '1px solid color-mix(in srgb, var(--accent-gold) 30%, transparent)',
                         }}
                       >
                         €{t.feeMillion.toFixed(1)}M
@@ -1170,7 +1370,7 @@ export const WorldFootballTab: React.FC = () => {
                       <span>{t.fromClubName}</span>
                       <ArrowRight className="h-3 w-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{t.toClubName}</span>
-                      <span className="ml-auto text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      <span className="ml-auto text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                         {formatSeasonLabel(t.season)} W{t.week}
                       </span>
                     </div>
@@ -1180,9 +1380,9 @@ export const WorldFootballTab: React.FC = () => {
             </div>
           </div>
 
-          {/* World Awards History */}
+          {/* World Awards History (Collector Prestige Cards) */}
           <div
-            className="xl:col-span-7 rounded-2xl border overflow-hidden"
+            className="xl:col-span-7 rounded-2xl border overflow-hidden flex flex-col"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
           >
             <div
@@ -1202,115 +1402,188 @@ export const WorldFootballTab: React.FC = () => {
 
             <div className="p-4 space-y-4 max-h-[600px] overflow-y-auto">
               {awardsDesc.length === 0 ? (
-                <div className="rounded-xl border border-dashed py-12 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
+                <div
+                  className="rounded-xl border border-dashed py-12 text-center text-xs"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+                >
                   首赛季结束后将在此揭晓金球奖、金童奖与欧洲金靴！
                 </div>
               ) : (
                 awardsDesc.map((entry) => (
                   <div
                     key={entry.season}
-                    className="rounded-2xl border p-4 space-y-3"
-                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    className="rounded-2xl border overflow-hidden"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, var(--border-subtle))',
+                      boxShadow: 'inset 0 1px 0 color-mix(in srgb, var(--accent-gold) 24%, transparent)',
+                    }}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-black tabular-nums" style={{ color: 'var(--accent-gold)' }}>
-                        {formatSeasonLabel(entry.season)} 年度盛典
-                      </span>
-                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {/* Collector Season Gala Header */}
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+                      style={{
+                        borderColor: 'color-mix(in srgb, var(--accent-gold) 24%, var(--border-subtle))',
+                        background:
+                          'linear-gradient(90deg, color-mix(in srgb, var(--accent-gold) 12%, var(--bg-elevated)) 0%, var(--bg-elevated) 70%)',
+                      }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Crown className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
+                        <span className="font-display text-base font-bold tabular-nums tracking-tight" style={{ color: 'var(--accent-gold)' }}>
+                          {formatSeasonLabel(entry.season)} 年度盛典
+                        </span>
+                      </div>
+                      <span
+                        className="rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          borderColor: 'color-mix(in srgb, var(--accent-gold) 32%, transparent)',
+                          color: 'var(--text-secondary)',
+                          backgroundColor: 'var(--bg-surface)',
+                        }}
+                      >
                         权重校准评选
                       </span>
                     </div>
 
-                    {/* Ballon d'Or Top 5 */}
-                    <div>
-                      <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                        金球奖前五（含联赛权重）
-                      </div>
-                      <div className="space-y-1.5">
-                        {entry.ballonDor.slice(0, 5).map((item, idx) => (
-                          <div
-                            key={`${item.name}-${idx}`}
-                            className="flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs"
-                            style={{
-                              backgroundColor: item.isPlayer
-                                ? 'color-mix(in srgb, var(--accent-gold) 15%, var(--bg-surface))'
-                                : 'var(--bg-surface)',
-                              borderColor: item.isPlayer
-                                ? 'color-mix(in srgb, var(--accent-gold) 48%, transparent)'
-                                : 'var(--border-subtle)',
-                            }}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-5 text-center font-black tabular-nums"
-                                style={{ color: idx === 0 ? 'var(--accent-gold)' : 'var(--text-muted)' }}
+                    <div className="p-4 space-y-4">
+                      {/* Ballon d'Or Top 5 */}
+                      <div>
+                        <div
+                          className="mb-2 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider"
+                          style={{ color: 'var(--accent-gold)' }}
+                        >
+                          <span>金球奖前五（含联赛权重）</span>
+                          <span className="font-normal" style={{ color: 'var(--text-muted)' }}>
+                            综合指数
+                          </span>
+                        </div>
+                        <div
+                          className="rounded-xl border divide-y overflow-hidden"
+                          style={{
+                            borderColor: 'color-mix(in srgb, var(--accent-gold) 22%, var(--border-subtle))',
+                            backgroundColor: 'var(--bg-surface)',
+                          }}
+                        >
+                          {entry.ballonDor.slice(0, 5).map((item, idx) => {
+                            const isWinner = idx === 0;
+                            const countryName = safeGet(COUNTRIES_MAP, item.countryCode)?.name ?? item.countryCode;
+                            return (
+                              <div
+                                key={`${item.name}-${idx}`}
+                                className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                                style={{
+                                  borderColor: 'var(--border-subtle)',
+                                  backgroundColor: item.isPlayer
+                                    ? 'color-mix(in srgb, var(--accent-gold) 16%, transparent)'
+                                    : isWinner
+                                      ? 'color-mix(in srgb, var(--accent-gold) 7%, transparent)'
+                                      : 'transparent',
+                                  boxShadow: item.isPlayer
+                                    ? 'inset 3px 0 0 var(--accent-gold)'
+                                    : isWinner
+                                      ? 'inset 3px 0 0 color-mix(in srgb, var(--accent-gold) 70%, transparent)'
+                                      : undefined,
+                                }}
                               >
-                                {idx + 1}
-                              </span>
-                              <span className="truncate font-bold" style={{ color: item.isPlayer ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
-                                {item.name}
-                                {item.isPlayer && ' ★'}
-                              </span>
-                              <span className="hidden sm:inline truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                {item.clubName} · {COUNTRIES_MAP[item.countryCode]?.name ?? item.countryCode}
-                              </span>
-                            </div>
-                            <span className="font-mono font-bold tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                              {item.score.toFixed(1)}
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span
+                                    className="w-6 text-center font-display text-base font-bold tabular-nums leading-none"
+                                    style={{
+                                      color: isWinner
+                                        ? 'var(--accent-gold)'
+                                        : idx < 3
+                                          ? 'var(--text-primary)'
+                                          : 'var(--text-muted)',
+                                    }}
+                                  >
+                                    {idx + 1}
+                                  </span>
+                                  <span
+                                    className={`truncate ${isWinner || item.isPlayer ? 'font-black' : 'font-bold'}`}
+                                    style={{ color: item.isPlayer || isWinner ? 'var(--accent-gold)' : 'var(--text-primary)' }}
+                                  >
+                                    {item.name}
+                                    {item.isPlayer && ' ★'}
+                                  </span>
+                                  <span className="hidden sm:inline truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    {item.clubName} · {countryName}
+                                  </span>
+                                </div>
+                                <span
+                                  className="font-display text-sm font-bold tabular-nums shrink-0"
+                                  style={{ color: isWinner || item.isPlayer ? 'var(--accent-gold)' : 'var(--text-secondary)' }}
+                                >
+                                  {item.score.toFixed(1)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Golden Boy & European Golden Shoe Collector Plaques */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div
+                          className="rounded-xl border p-3.5"
+                          style={{
+                            backgroundColor: entry.goldenBoy.isPlayer
+                              ? 'color-mix(in srgb, var(--accent-emerald) 14%, var(--bg-elevated))'
+                              : 'var(--bg-elevated)',
+                            borderColor: entry.goldenBoy.isPlayer
+                              ? 'color-mix(in srgb, var(--accent-emerald) 48%, transparent)'
+                              : 'color-mix(in srgb, var(--accent-gold) 24%, var(--border-subtle))',
+                            borderLeft: '3px solid var(--accent-emerald)',
+                          }}
+                        >
+                          <div
+                            className="text-[11px] font-bold uppercase tracking-wider mb-1"
+                            style={{ color: 'var(--accent-emerald)' }}
+                          >
+                            欧洲金童奖
+                          </div>
+                          <div className="text-sm font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {entry.goldenBoy.name}
+                            {entry.goldenBoy.isPlayer && ' ★'}
+                          </div>
+                          <div className="mt-0.5 text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {entry.goldenBoy.clubName} · {safeGet(COUNTRIES_MAP, entry.goldenBoy.countryCode)?.name ?? entry.goldenBoy.countryCode}
+                          </div>
+                        </div>
+
+                        <div
+                          className="rounded-xl border p-3.5"
+                          style={{
+                            backgroundColor: entry.europeanGoldenShoe.isPlayer
+                              ? 'color-mix(in srgb, var(--accent-sky) 14%, var(--bg-elevated))'
+                              : 'var(--bg-elevated)',
+                            borderColor: entry.europeanGoldenShoe.isPlayer
+                              ? 'color-mix(in srgb, var(--accent-sky) 48%, transparent)'
+                              : 'color-mix(in srgb, var(--accent-gold) 24%, var(--border-subtle))',
+                            borderLeft: '3px solid var(--accent-gold)',
+                          }}
+                        >
+                          <div
+                            className="text-[11px] font-bold uppercase tracking-wider mb-1"
+                            style={{ color: 'var(--accent-gold)' }}
+                          >
+                            欧洲金靴奖
+                          </div>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                              {entry.europeanGoldenShoe.name}
+                              {entry.europeanGoldenShoe.isPlayer && ' ★'}
+                            </span>
+                            <span
+                              className="font-display text-base font-bold tabular-nums shrink-0"
+                              style={{ color: 'var(--accent-gold)' }}
+                            >
+                              {entry.europeanGoldenShoe.goals} 球
                             </span>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Golden Boy & European Golden Shoe */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div
-                        className="rounded-xl border p-3"
-                        style={{
-                          backgroundColor: entry.goldenBoy.isPlayer
-                            ? 'color-mix(in srgb, var(--accent-emerald) 14%, var(--bg-surface))'
-                            : 'var(--bg-surface)',
-                          borderColor: entry.goldenBoy.isPlayer
-                            ? 'color-mix(in srgb, var(--accent-emerald) 40%, transparent)'
-                            : 'var(--border-subtle)',
-                        }}
-                      >
-                        <div className="text-[10px] font-bold uppercase tracking-wider mb-1" style={{ color: 'var(--accent-emerald)' }}>
-                          欧洲金童奖
-                        </div>
-                        <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                          {entry.goldenBoy.name}
-                        </div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {entry.goldenBoy.clubName} · {COUNTRIES_MAP[entry.goldenBoy.countryCode]?.name ?? entry.goldenBoy.countryCode}
-                        </div>
-                      </div>
-
-                      <div
-                        className="rounded-xl border p-3"
-                        style={{
-                          backgroundColor: entry.europeanGoldenShoe.isPlayer
-                            ? 'color-mix(in srgb, var(--accent-sky) 14%, var(--bg-surface))'
-                            : 'var(--bg-surface)',
-                          borderColor: entry.europeanGoldenShoe.isPlayer
-                            ? 'color-mix(in srgb, var(--accent-sky) 40%, transparent)'
-                            : 'var(--border-subtle)',
-                        }}
-                      >
-                        <div className="text-[10px] font-bold uppercase tracking-wider mb-1" style={{ color: 'var(--accent-sky)' }}>
-                          欧洲金靴奖
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                            {entry.europeanGoldenShoe.name}
-                          </span>
-                          <span className="text-sm font-black tabular-nums shrink-0" style={{ color: 'var(--accent-sky)' }}>
-                            {entry.europeanGoldenShoe.goals} 球
-                          </span>
-                        </div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {entry.europeanGoldenShoe.clubName}
+                          <div className="mt-0.5 text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {entry.europeanGoldenShoe.clubName}
+                          </div>
                         </div>
                       </div>
                     </div>

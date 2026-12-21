@@ -89,34 +89,36 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
   // Needle rotates from -90 deg (left, value=0) to +90 deg (right, value=2.0)
   const needleRotation = -90 + (clampedAcwr / MAX_ACWR) * 180;
 
-  const condition = Math.round(clamp(medical.condition, 0, 100));
-  const sharpness = Math.round(clamp(medical.sharpness, 0, 100));
+  const condition = Math.round(clamp(Number.isFinite(medical.condition) ? medical.condition : 0, 0, 100));
+  const sharpness = Math.round(clamp(Number.isFinite(medical.sharpness) ? medical.sharpness : 0, 0, 100));
+  const acuteLoad7d = Number.isFinite(medical.acuteLoad7d) ? medical.acuteLoad7d : 0;
+  const chronicLoad28d = Number.isFinite(medical.chronicLoad28d) ? medical.chronicLoad28d : 0;
 
   const history = useMemo(() => {
-    const raw = medical.weeklyLoadHistory.slice(-8);
+    const rawList = Array.isArray(medical.weeklyLoadHistory) ? medical.weeklyLoadHistory : [];
+    const raw = rawList.slice(-8).map((v) => (Number.isFinite(v) ? Math.max(0, v) : 0));
     const padCount = Math.max(0, 8 - raw.length);
     return [...Array(padCount).fill(0), ...raw];
   }, [medical.weeklyLoadHistory]);
 
   const maxLoad = useMemo(() => {
-    const m = Math.max(100, medical.chronicLoad28d * 1.45, ...history);
+    const m = Math.max(100, chronicLoad28d * 1.45, ...history);
     return Math.ceil(m / 10) * 10;
-  }, [history, medical.chronicLoad28d]);
+  }, [history, chronicLoad28d]);
 
-  const chronicLinePct = clamp((medical.chronicLoad28d / maxLoad) * 100, 0, 100);
+  const chronicLinePct = clamp((chronicLoad28d / maxLoad) * 100, 0, 100);
 
   return (
     <div
-      className={`rounded-2xl border ${compact ? 'p-3' : 'p-4'} flex flex-col gap-3.5 ${className}`}
-      style={{
-        backgroundColor: 'var(--bg-surface)',
-        borderColor: 'var(--border-subtle)',
-      }}
+      className={`glass-hud rounded-2xl ${compact ? 'p-3.5' : 'p-4 sm:p-5'} flex flex-col gap-3.5 ${className}`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <Activity className="w-4 h-4" style={{ color: zone.accentVar }} />
+      <div
+        className="flex items-center justify-between gap-2 pb-2.5 border-b"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2">
+          <Activity className="w-4 h-4 shrink-0" style={{ color: zone.accentVar }} />
           <h3
             className="text-xs font-bold tracking-wider uppercase"
             style={{ color: 'var(--text-secondary)' }}
@@ -125,11 +127,11 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
           </h3>
         </div>
         <span
-          className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border inline-flex items-center gap-1"
+          className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border inline-flex items-center gap-1 shrink-0"
           style={{
             color: zone.accentVar,
-            backgroundColor: `color-mix(in srgb, ${zone.accentVar} 12%, transparent)`,
-            borderColor: `color-mix(in srgb, ${zone.accentVar} 36%, transparent)`,
+            backgroundColor: `color-mix(in srgb, ${zone.accentVar} 14%, transparent)`,
+            borderColor: `color-mix(in srgb, ${zone.accentVar} 38%, transparent)`,
           }}
         >
           {zone.id === 'sweet' ? (
@@ -147,7 +149,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
           viewBox="0 0 280 202"
           className="w-full h-auto block max-w-[276px] select-none overflow-visible"
           role="meter"
-          aria-valuenow={Number(acwr.toFixed(2))}
+          aria-valuenow={Number(clampedAcwr.toFixed(2))}
           aria-valuemin={0}
           aria-valuemax={2}
           aria-label={`ACWR 负荷比 ${acwr.toFixed(2)}，处于${zone.label}`}
@@ -161,11 +163,35 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             strokeLinecap="round"
           />
 
-          {/* 4 Color-coded Zone Arcs */}
-          <path d={describeArc(0, 0.79)} fill="none" stroke="var(--accent-sky)" strokeWidth="15" opacity="0.85" />
-          <path d={describeArc(0.81, 1.29)} fill="none" stroke="var(--accent-emerald)" strokeWidth="15" opacity="0.92" />
-          <path d={describeArc(1.31, 1.49)} fill="none" stroke="var(--accent-amber)" strokeWidth="15" opacity="0.92" />
-          <path d={describeArc(1.51, 2.0)} fill="none" stroke="var(--accent-crimson)" strokeWidth="15" opacity="0.92" />
+          {/* 4 Color-coded Zone Arcs (spotlight active zone while keeping all zones legible) */}
+          <path
+            d={describeArc(0, 0.79)}
+            fill="none"
+            stroke="var(--accent-sky)"
+            strokeWidth="15"
+            opacity={zone.id === 'under' ? 1 : 0.62}
+          />
+          <path
+            d={describeArc(0.81, 1.29)}
+            fill="none"
+            stroke="var(--accent-emerald)"
+            strokeWidth="15"
+            opacity={zone.id === 'sweet' ? 1 : 0.66}
+          />
+          <path
+            d={describeArc(1.31, 1.49)}
+            fill="none"
+            stroke="var(--accent-amber)"
+            strokeWidth="15"
+            opacity={zone.id === 'caution' ? 1 : 0.66}
+          />
+          <path
+            d={describeArc(1.51, 2.0)}
+            fill="none"
+            stroke="var(--accent-crimson)"
+            strokeWidth="15"
+            opacity={zone.id === 'danger' ? 1 : 0.66}
+          />
 
           {/* Threshold tick labels */}
           {[0, 0.8, 1.3, 1.5, 2.0].map((val) => {
@@ -187,9 +213,9 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
                   x={lbl.x}
                   y={lbl.y + 3}
                   textAnchor="middle"
-                  fontSize="9"
+                  fontSize="9.5"
                   fontWeight="600"
-                  className="tabular-nums"
+                  className="font-display tabular-nums"
                   fill="var(--text-muted)"
                 >
                   {val.toFixed(1)}
@@ -206,7 +232,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             <polygon
               points={`${CX - 3.5},${CY} ${CX + 3.5},${CY} ${CX},${CY - R + 10}`}
               fill="var(--text-primary)"
-              opacity="0.92"
+              opacity="0.94"
             />
             <circle
               cx={CX}
@@ -221,18 +247,18 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
           {/* Numeric readout placed clearly below pivot with generous spacing */}
           <text
             x={CX}
-            y={CY + 40}
+            y={CY + 42}
             textAnchor="middle"
-            fontSize="30"
-            fontWeight="900"
-            className="tabular-nums select-none"
+            fontSize="36"
+            fontWeight="800"
+            className="font-display tabular-nums select-none"
             fill={zone.accentVar}
           >
             {acwr.toFixed(2)}
           </text>
           <text
             x={CX}
-            y={CY + 60}
+            y={CY + 61}
             textAnchor="middle"
             fontSize="10.5"
             fontWeight="500"
@@ -244,7 +270,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
         </svg>
 
         <p
-          className="text-[11px] text-center leading-snug mt-1"
+          className="text-[11.5px] text-center leading-snug mt-0.5"
           style={{ color: 'var(--text-secondary)' }}
         >
           {zone.hint}
@@ -253,15 +279,15 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
         {/* Rehab / Injury quick callout */}
         {(medical.activeInjury || medical.rehabObservationWeeks > 0) && (
           <div
-            className="mt-2 w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-medium flex items-center justify-center gap-1.5"
+            className="mt-2.5 w-full rounded-xl border-l-2 px-3 py-1.5 text-[11px] font-medium flex items-center justify-center gap-1.5"
             style={{
               color: medical.activeInjury ? 'var(--accent-crimson)' : 'var(--accent-amber)',
               backgroundColor: medical.activeInjury
                 ? 'color-mix(in srgb, var(--accent-crimson) 11%, transparent)'
                 : 'color-mix(in srgb, var(--accent-amber) 11%, transparent)',
-              borderColor: medical.activeInjury
-                ? 'color-mix(in srgb, var(--accent-crimson) 32%, transparent)'
-                : 'color-mix(in srgb, var(--accent-amber) 32%, transparent)',
+              borderLeftColor: medical.activeInjury
+                ? 'var(--accent-crimson)'
+                : 'var(--accent-amber)',
             }}
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -272,40 +298,34 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
         )}
       </div>
 
-      {/* Acute vs Chronic Numeric Pair */}
-      <div className="grid grid-cols-2 gap-2">
-        <div
-          className="rounded-xl border px-3 py-2 flex items-baseline justify-between"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-subtle)',
-          }}
-        >
-          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+      {/* Acute vs Chronic Hairline Readout Strip (zero nested boxes) */}
+      <div
+        className="grid grid-cols-2 border-y py-2.5"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="pr-3 flex items-baseline justify-between gap-2">
+          <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
             7日急性
           </span>
           <span
-            className="text-sm font-bold tabular-nums"
+            className="font-display text-xl font-bold leading-none tabular-nums"
             style={{ color: 'var(--text-primary)' }}
           >
-            {Math.round(medical.acuteLoad7d)}
+            {Math.round(acuteLoad7d)}
           </span>
         </div>
         <div
-          className="rounded-xl border px-3 py-2 flex items-baseline justify-between"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-subtle)',
-          }}
+          className="pl-3 border-l flex items-baseline justify-between gap-2"
+          style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
             28日慢性
           </span>
           <span
-            className="text-sm font-bold tabular-nums"
+            className="font-display text-xl font-bold leading-none tabular-nums"
             style={{ color: 'var(--text-primary)' }}
           >
-            {Math.round(medical.chronicLoad28d)}
+            {Math.round(chronicLoad28d)}
           </span>
         </div>
       </div>
@@ -313,12 +333,12 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
       {/* Condition & Sharpness Bars */}
       <div className="flex flex-col gap-2.5">
         <div>
-          <div className="flex items-center justify-between text-[11px] mb-1">
+          <div className="flex items-baseline justify-between text-[11px] mb-1.5">
             <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
               体能储备 (Condition)
             </span>
             <span
-              className="font-bold tabular-nums"
+              className="font-display text-base font-bold leading-none tabular-nums"
               style={{
                 color:
                   condition >= 80
@@ -332,7 +352,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             </span>
           </div>
           <div
-            className="h-2 rounded-full overflow-hidden"
+            className="h-1.5 rounded-full overflow-hidden"
             style={{ backgroundColor: 'var(--bg-elevated)' }}
           >
             <div
@@ -351,12 +371,12 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
         </div>
 
         <div>
-          <div className="flex items-center justify-between text-[11px] mb-1">
+          <div className="flex items-baseline justify-between text-[11px] mb-1.5">
             <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
               竞技状态 (Sharpness)
             </span>
             <span
-              className="font-bold tabular-nums"
+              className="font-display text-base font-bold leading-none tabular-nums"
               style={{
                 color:
                   sharpness >= 75
@@ -370,7 +390,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             </span>
           </div>
           <div
-            className="h-2 rounded-full overflow-hidden"
+            className="h-1.5 rounded-full overflow-hidden"
             style={{ backgroundColor: 'var(--bg-elevated)' }}
           >
             <div
@@ -391,7 +411,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
 
       {/* 8-Week Load Trend Mini Bar Chart */}
       <div
-        className="pt-2.5 border-t"
+        className="pt-3 border-t"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <div className="flex items-center justify-between text-[10.5px] mb-2">
@@ -399,7 +419,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             近 8 周负荷趋势
           </span>
           <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            虚线：慢性均值 ({Math.round(medical.chronicLoad28d)})
+            虚线：慢性均值 ({Math.round(chronicLoad28d)})
           </span>
         </div>
 
@@ -417,7 +437,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
 
           {history.map((load, idx) => {
             const pct = clamp((load / maxLoad) * 100, 3, 100);
-            const ratio = medical.chronicLoad28d > 0 ? load / medical.chronicLoad28d : 1;
+            const ratio = chronicLoad28d > 0 ? load / chronicLoad28d : 1;
             const barAccent =
               load === 0
                 ? 'var(--border-subtle)'
@@ -451,7 +471,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
         </div>
 
         <div
-          className="mt-1 flex items-center justify-between text-[9.5px] tabular-nums"
+          className="mt-1.5 flex items-center justify-between text-[9.5px] tabular-nums"
           style={{ color: 'var(--text-muted)' }}
         >
           <span>8周前</span>
@@ -465,7 +485,7 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
       {/* Compact Zone Legend */}
       {!compact && (
         <div
-          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2 border-t text-[10px]"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2.5 border-t text-[10px]"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           {ZONES.map((z) => {
@@ -473,19 +493,22 @@ export const AcwrGauge: React.FC<AcwrGaugeProps> = ({
             return (
               <div
                 key={z.id}
-                className="rounded-md px-1.5 py-1 flex items-center justify-between gap-1 border"
+                className="rounded-lg px-2 py-1 flex items-center justify-between gap-1 border"
                 style={{
-                  borderColor: active ? z.accentVar : 'transparent',
+                  borderColor: active ? `color-mix(in srgb, ${z.accentVar} 50%, transparent)` : 'transparent',
                   backgroundColor: active
-                    ? `color-mix(in srgb, ${z.accentVar} 10%, transparent)`
+                    ? `color-mix(in srgb, ${z.accentVar} 12%, transparent)`
                     : 'transparent',
                 }}
               >
-                <span className="inline-flex items-center gap-1 font-medium" style={{ color: active ? z.accentVar : 'var(--text-secondary)' }}>
-                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: z.accentVar }} />
+                <span
+                  className="inline-flex items-center gap-1 font-medium"
+                  style={{ color: active ? z.accentVar : 'var(--text-secondary)' }}
+                >
+                  <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: z.accentVar }} />
                   {z.label}
                 </span>
-                <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                <span className="font-display tabular-nums font-bold" style={{ color: 'var(--text-muted)' }}>
                   {z.range}
                 </span>
               </div>

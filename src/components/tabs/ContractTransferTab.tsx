@@ -55,6 +55,7 @@ import {
   getCareerPathNegotiationHint,
 } from '../../engine/careerPaths';
 import { useGameStore } from '../../store/useGameStore';
+import { ClubCrest } from '../common/ClubCrest';
 import { RadarChart } from '../common/RadarChart';
 
 const STATUS_OPTIONS: SquadStatus[] = [
@@ -105,11 +106,54 @@ const LIFESTYLE_DESC: Record<LifestyleTier, string> = {
   extravagant: '顶级顶流排场，极致吸金倍率但高昂开销难以回调。',
 };
 
-const STAFF_META: { type: PrivateStaffType; field: 'physioLevel' | 'fitnessCoachLevel' | 'prTeamLevel'; label: string; desc: string }[] = [
+const STAFF_META: {
+  type: PrivateStaffType;
+  field: 'physioLevel' | 'fitnessCoachLevel' | 'prTeamLevel';
+  label: string;
+  desc: string;
+}[] = [
   { type: 'physio', field: 'physioLevel', label: '私人理疗师', desc: '加速伤病康复并缓解慢性旧患复发风险。' },
   { type: 'fitnessCoach', field: 'fitnessCoachLevel', label: '私人体能教练', desc: '改善体能恢复效率并提升负荷耐受阈值。' },
   { type: 'prTeam', field: 'prTeamLevel', label: '私人公关团队', desc: '放大社媒涨粉与商业代言收入，对冲舆论风波。' },
 ];
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function isValidStaffLevel(raw: unknown): raw is 0 | 1 | 2 | 3 {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 3;
+}
+
+function normalizeStaffLevel(raw: unknown): 0 | 1 | 2 | 3 {
+  if (!isValidStaffLevel(raw)) return 0;
+  return raw;
+}
+
+function getStaffWeeklyFee(type: PrivateStaffType, rawLevel: unknown): number {
+  const lvl = normalizeStaffLevel(rawLevel);
+  const fees = safeGet(PRIVATE_STAFF_WEEKLY_FEES, type);
+  const val = fees ? fees[lvl] : undefined;
+  return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+}
+
+function getStaffUpgradeCost(type: PrivateStaffType, rawLevel: unknown): number {
+  const lvl = normalizeStaffLevel(rawLevel);
+  if (lvl === 3) return 0;
+  const costs = safeGet(PRIVATE_STAFF_UPGRADE_COSTS, type);
+  const val = costs ? costs[lvl] : undefined;
+  return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+}
+
+function safeGet<T>(
+  record: Record<string, T> | null | undefined,
+  key: string | null | undefined,
+): T | undefined {
+  if (!record || typeof key !== 'string' || !key) return undefined;
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function safeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
 
 function formatFollowers(n: number): string {
   if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(2)}亿`;
@@ -124,7 +168,10 @@ function sanitizeNegotiationHistorySummary(raw: unknown): string {
   const cleaned = raw
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(CORRUPTED_NEG_HISTORY_RE, '')
-    .replace(/[，,]?\s*(?:对方)?(?:谈判)?耐心骤降\s*\d+\s*([。.]?)/g, (_m, period: string) => `，对方谈判意愿明显转冷${period || ''}`)
+    .replace(
+      /[，,]?\s*(?:对方)?(?:谈判)?耐心骤降\s*\d+\s*([。.]?)/g,
+      (_m, period: string) => `，对方谈判意愿明显转冷${period || ''}`,
+    )
     .replace(/[，,]?\s*(?:对方)?(?:谈判)?耐心\s*([-+])\s*\d+/g, (_m, sign: string) =>
       sign === '+' ? '，对方谈判意愿有所缓和' : '，对方谈判意愿明显转冷',
     )
@@ -183,13 +230,15 @@ export const ContractTransferTab: React.FC = () => {
   const { player, world, pendingOffers, season, week } = game;
   const registeredClubId = getRegisteredClubId(player);
   const isFreeAgent = registeredClubId === null;
-  const club = registeredClubId ? world.clubs[registeredClubId] : undefined;
+  const club = safeGet(world.clubs, registeredClubId);
   const contract = player.contract;
   const pt = player.lockerRoom.promiseTracker;
   const fin = player.finance;
-  const taxRate = COUNTRIES_MAP[club?.countryCode ?? '']?.taxRate ?? contract.taxRate;
+  const taxRate = safeGet(COUNTRIES_MAP, club?.countryCode)?.taxRate ?? contract.taxRate;
 
-  const expectedRatio = SQUAD_STATUS_META[pt.promisedStatus]?.expectedStartRatio ?? 0.5;
+  const promisedStatusMeta = safeGet(SQUAD_STATUS_META, pt.promisedStatus) ?? SQUAD_STATUS_META.rotation;
+  const contractStatusMeta = safeGet(SQUAD_STATUS_META, contract.squadStatus) ?? SQUAD_STATUS_META.rotation;
+  const expectedRatio = promisedStatusMeta.expectedStartRatio;
   const actualPct = Math.round(pt.actualStartRatio * 100);
   const expectedPct = Math.round(expectedRatio * 100);
   const contractYearsLeft = contract.endSeason - season;
@@ -201,9 +250,9 @@ export const ContractTransferTab: React.FC = () => {
   const displayWageGross = isFreeAgent ? 0 : contract.weeklyWageGross;
   const displayWageNet = isFreeAgent ? 0 : contract.weeklyWageNet;
   const staffWeeklyTotal =
-    PRIVATE_STAFF_WEEKLY_FEES.physio[fin.privateStaff.physioLevel] +
-    PRIVATE_STAFF_WEEKLY_FEES.fitnessCoach[fin.privateStaff.fitnessCoachLevel] +
-    PRIVATE_STAFF_WEEKLY_FEES.prTeam[fin.privateStaff.prTeamLevel];
+    getStaffWeeklyFee('physio', fin.privateStaff?.physioLevel) +
+    getStaffWeeklyFee('fitnessCoach', fin.privateStaff?.fitnessCoachLevel) +
+    getStaffWeeklyFee('prTeam', fin.privateStaff?.prTeamLevel);
   const weeklyNetFlow =
     displayWageNet + fin.weeklySponsorshipIncome - staffWeeklyTotal - fin.weeklyExpense;
 
@@ -212,13 +261,20 @@ export const ContractTransferTab: React.FC = () => {
   const bosmanOpen = !isFreeAgent && contract.endSeason <= season && week >= 27;
 
   // Negotiation helpers
-  const negClub = activeNeg ? world.clubs[activeNeg.clubId] : undefined;
+  const negClub = activeNeg ? safeGet(world.clubs, activeNeg.clubId) : undefined;
   const negTaxRate = activeNeg
-    ? COUNTRIES_MAP[negClub?.countryCode ?? '']?.taxRate ?? activeNeg.clubOffer.taxRate
+    ? safeGet(COUNTRIES_MAP, negClub?.countryCode)?.taxRate ?? activeNeg.clubOffer.taxRate
     : taxRate;
   const negMaxWage = activeNeg
-    ? Math.max(50_000, Math.round(activeNeg.clubOffer.weeklyWageGross * 2.5), activeNeg.agentAdvice.recommendedWageGross * 2)
+    ? Math.max(
+        50_000,
+        Math.round(activeNeg.clubOffer.weeklyWageGross * 2.5),
+        activeNeg.agentAdvice.recommendedWageGross * 2,
+      )
     : 100_000;
+
+  const negGlowPrimary = safeHexColor(negClub?.primaryColor, '#f4c868');
+  const negGlowSecondary = safeHexColor(negClub?.secondaryColor, '#f4c868');
 
   const updateDemand = <K extends keyof ContractTerms>(key: K, value: ContractTerms[K]) => {
     setDemand((prev) => {
@@ -240,65 +296,101 @@ export const ContractTransferTab: React.FC = () => {
 
   const renderOfferTypeBadge = (offer: TransferOffer) => {
     if (offer.acquisitionRoute && offer.acquisitionRoute !== 'negotiated') {
-      return ACQUISITION_ROUTE_META[offer.acquisitionRoute];
+      return safeGet(ACQUISITION_ROUTE_META, offer.acquisitionRoute) ?? ACQUISITION_ROUTE_META.negotiated;
     }
     if (offer.type === 'bosman') {
       return ACQUISITION_ROUTE_META.bosman;
     }
     if (offer.type === 'loan') {
       return {
-        label: offer.loanOptionType ? LOAN_LABELS[offer.loanOptionType] : '租借报价',
+        label: safeGet(LOAN_LABELS, offer.loanOptionType) ?? '租借报价',
         color: 'var(--accent-sky)',
       };
     }
     return { label: '永久转会', color: 'var(--accent-emerald)' };
   };
 
+  const currentLifestyleMeta = safeGet(LIFESTYLE_META, fin.lifestyleTier) ?? LIFESTYLE_META.comfortable;
+  const preSignedClub = player.preSignedContract
+    ? safeGet(world.clubs, player.preSignedContract.clubId)
+    : undefined;
+  const parentClub = contract.parentClubId
+    ? safeGet(world.clubs, contract.parentClubId)
+    : undefined;
+  const frozenParentClub = player.parentContract
+    ? safeGet(world.clubs, player.parentContract.clubId)
+    : undefined;
+
   return (
-    <div className="space-y-5">
-      {/* =============== ACTIVE MULTI-ROUND NEGOTIATION DESK =============== */}
+    <div className="space-y-5 animate-stage-in">
+      {/* =============== ACTIVE MULTI-ROUND NEGOTIATION DESK (GLASS HERO) =============== */}
       {activeNeg && demand && (
         <div
-          className="overflow-hidden rounded-2xl border-2 shadow-2xl"
-          style={{
-            borderColor: 'color-mix(in srgb, var(--accent-gold) 55%, transparent)',
-            backgroundColor: 'var(--bg-surface)',
-          }}
+          className="glass-hero animate-hero-reveal overflow-hidden rounded-2xl"
+          style={
+            {
+              '--club-glow-primary': negGlowPrimary,
+              '--club-glow-secondary': negGlowSecondary,
+              borderColor: 'color-mix(in srgb, var(--accent-gold) 44%, var(--glass-border))',
+            } as React.CSSProperties
+          }
         >
-          {/* Header with Patience Bar */}
+          {/* Header with ClubCrest + Qualitative Attitude Bar */}
           <div
-            className="border-b px-5 py-4 space-y-3"
+            className="border-b px-5 py-4 space-y-3.5"
             style={{
               borderColor: 'var(--border-subtle)',
-              background:
-                'linear-gradient(120deg, color-mix(in srgb, var(--accent-gold) 14%, var(--bg-elevated)) 0%, var(--bg-elevated) 75%)',
             }}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <FileSignature className="h-5 w-5" style={{ color: 'var(--accent-gold)' }} />
-                <h2 className="text-lg font-black" style={{ color: 'var(--text-primary)' }}>
-                  合同谈判桌 · {activeNeg.clubName}
-                </h2>
-                <span
-                  className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
-                  style={{
-                    color: 'var(--accent-gold)',
-                    backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
-                    borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
-                  }}
-                >
-                  {activeNeg.type === 'renewal' ? '续约谈判' : activeNeg.type === 'bosman' ? '免签预协议' : activeNeg.type === 'loan' ? '租借条款' : '转会签约'}
-                </span>
-                <span
-                  className="rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
-                  style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
-                >
-                  第 {activeNeg.round} 轮
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <ClubCrest
+                  clubId={activeNeg.clubId}
+                  clubName={negClub?.name ?? activeNeg.clubName}
+                  primaryColor={negClub?.primaryColor}
+                  secondaryColor={negClub?.secondaryColor}
+                  size={38}
+                />
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FileSignature className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
+                    <h2 className="text-base sm:text-lg font-black truncate" style={{ color: 'var(--text-primary)' }}>
+                      合同谈判桌 · {activeNeg.clubName}
+                    </h2>
+                    <span
+                      className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                      style={{
+                        color: 'var(--accent-gold)',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, transparent)',
+                        borderColor: 'color-mix(in srgb, var(--accent-gold) 36%, transparent)',
+                      }}
+                    >
+                      {activeNeg.type === 'renewal'
+                        ? '续约谈判'
+                        : activeNeg.type === 'bosman'
+                          ? '免签预协议'
+                          : activeNeg.type === 'loan'
+                            ? '租借条款'
+                            : '转会签约'}
+                    </span>
+                    <span
+                      className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      第 {activeNeg.round} 轮
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="text-xs font-semibold tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                适用边际税率：<strong style={{ color: 'var(--text-primary)' }}>{Math.round(negTaxRate * 100)}%</strong>
+              <div className="text-xs font-semibold tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                适用边际税率：
+                <strong className="font-display text-sm ml-0.5 tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  {Math.round(negTaxRate * 100)}%
+                </strong>
               </div>
             </div>
 
@@ -336,7 +428,10 @@ export const ContractTransferTab: React.FC = () => {
                       {attitude.label}
                     </span>
                   </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                  <div
+                    className="h-2 w-full overflow-hidden rounded-full"
+                    style={{ backgroundColor: 'var(--bg-surface)' }}
+                  >
                     <div
                       className="h-full rounded-full transition-all duration-300"
                       style={{
@@ -350,26 +445,45 @@ export const ContractTransferTab: React.FC = () => {
             })()}
           </div>
 
-          <div className="p-5 space-y-5">
-            {/* Agent Advice Card */}
+          <div className="p-5 space-y-4">
+            {/* Agent Advice Strip */}
             <div
-              className="rounded-xl border p-4 flex flex-wrap items-start gap-3"
+              className="rounded-xl border px-4 py-3.5 flex flex-wrap items-start gap-3"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-sky) 8%, var(--bg-elevated))',
-                borderColor: 'color-mix(in srgb, var(--accent-sky) 32%, transparent)',
+                backgroundColor: 'color-mix(in srgb, var(--accent-sky) 8%, var(--bg-surface))',
+                borderColor: 'color-mix(in srgb, var(--accent-sky) 30%, var(--border-subtle))',
               }}
             >
-              <Briefcase className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--accent-sky)' }} />
+              <Briefcase className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-sky)' }} />
               <div className="flex-1 min-w-0 space-y-1 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold" style={{ color: 'var(--accent-sky)' }}>
                     经纪人 {player.agent.name} 谈判建言
                   </span>
-                  <span className="rounded px-2 py-0.5 font-bold tabular-nums" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
-                    建议周薪 {formatWage(activeNeg.agentAdvice.recommendedWageGross)}（税前）
+                  <span
+                    className="rounded border px-2 py-0.5 font-bold tabular-nums"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    建议周薪{' '}
+                    <span className="font-display text-[13px] tabular-nums">
+                      {formatWage(activeNeg.agentAdvice.recommendedWageGross)}
+                    </span>
+                    （税前）
                   </span>
-                  <span className="rounded px-2 py-0.5 font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)' }}>
-                    建议地位：{SQUAD_STATUS_META[activeNeg.agentAdvice.recommendedStatus].label}
+                  <span
+                    className="rounded border px-2 py-0.5 font-bold"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--accent-gold)',
+                    }}
+                  >
+                    建议地位：
+                    {(safeGet(SQUAD_STATUS_META, activeNeg.agentAdvice.recommendedStatus) ?? SQUAD_STATUS_META.rotation).label}
                   </span>
                 </div>
                 <p style={{ color: 'var(--text-primary)' }}>{activeNeg.agentAdvice.assessment}</p>
@@ -390,8 +504,8 @@ export const ContractTransferTab: React.FC = () => {
                   data-testid="negotiation-path-hint"
                   className="rounded-xl border px-4 py-3 flex flex-wrap items-start gap-2.5 min-w-0"
                   style={{
-                    backgroundColor: `color-mix(in srgb, ${hintAccent} 8%, var(--bg-elevated))`,
-                    borderColor: `color-mix(in srgb, ${hintAccent} 34%, transparent)`,
+                    backgroundColor: `color-mix(in srgb, ${hintAccent} 8%, var(--bg-surface))`,
+                    borderColor: `color-mix(in srgb, ${hintAccent} 34%, var(--border-subtle))`,
                   }}
                 >
                   <Compass className="h-4 w-4 shrink-0 mt-0.5" style={{ color: hintAccent }} />
@@ -403,7 +517,7 @@ export const ContractTransferTab: React.FC = () => {
                       <span
                         className="rounded-full border px-2 py-0.5 text-[10.5px] font-bold break-words max-w-full"
                         style={{
-                          backgroundColor: 'var(--bg-surface)',
+                          backgroundColor: 'var(--bg-elevated)',
                           borderColor: 'var(--border-subtle)',
                           color: 'var(--text-primary)',
                         }}
@@ -419,43 +533,70 @@ export const ContractTransferTab: React.FC = () => {
               );
             })()}
 
-            {/* Side-by-Side: Club Offer vs Your Counter Demand */}
+            {/* Side-by-Side: Counter Demand Editor + Club Offer Comparison */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* Counter Editor */}
+              {/* Counter Editor (Matte surface, hairline internal separation) */}
               <div
                 className="lg:col-span-8 rounded-xl border p-4 space-y-4"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                   <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--accent-emerald)' }}>
                     拟定你的反提案条款
                   </span>
-                  <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    预期税后净周薪：<strong style={{ color: 'var(--accent-emerald)' }}>{formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))}</strong>
+                  <span className="text-xs flex items-baseline gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                    <span>预期税后净周薪</span>
+                    <strong
+                      className="font-display text-lg font-bold leading-none tabular-nums"
+                      style={{ color: 'var(--accent-emerald)' }}
+                    >
+                      {formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))}
+                    </strong>
                   </span>
                 </div>
 
-                {/* Gross Weekly Wage Slider + Quick Buttons */}
-                <div className="rounded-xl border p-3.5 space-y-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                {/* Gross Weekly Wage Slider + Quick Buttons (hairline separated, no nested box) */}
+                <div className="pb-4 border-b space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-bold" style={{ color: 'var(--text-primary)' }}>税前周薪</span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => updateDemand('weeklyWageGross', Math.max(300, demand.weeklyWageGross - getWageStep(demand.weeklyWageGross)))}
-                        className="rounded border px-2 py-0.5 font-bold cursor-pointer"
-                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                        onClick={() =>
+                          updateDemand(
+                            'weeklyWageGross',
+                            Math.max(300, demand.weeklyWageGross - getWageStep(demand.weeklyWageGross)),
+                          )
+                        }
+                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg border font-bold cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{
+                          borderColor: 'var(--border-strong)',
+                          backgroundColor: 'var(--bg-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
                       >
                         -
                       </button>
-                      <span className="min-w-[84px] text-center text-sm font-black tabular-nums" style={{ color: 'var(--accent-gold)' }}>
+                      <span
+                        className="min-w-[104px] text-center font-display text-2xl font-bold leading-none tabular-nums"
+                        style={{ color: 'var(--accent-gold)' }}
+                      >
                         {formatWage(demand.weeklyWageGross)}
                       </span>
                       <button
                         type="button"
-                        onClick={() => updateDemand('weeklyWageGross', Math.min(negMaxWage, demand.weeklyWageGross + getWageStep(demand.weeklyWageGross)))}
-                        className="rounded border px-2 py-0.5 font-bold cursor-pointer"
-                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                        onClick={() =>
+                          updateDemand(
+                            'weeklyWageGross',
+                            Math.min(negMaxWage, demand.weeklyWageGross + getWageStep(demand.weeklyWageGross)),
+                          )
+                        }
+                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg border font-bold cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{
+                          borderColor: 'var(--border-strong)',
+                          backgroundColor: 'var(--bg-elevated)',
+                          color: 'var(--text-primary)',
+                        }}
                       >
                         +
                       </button>
@@ -470,9 +611,19 @@ export const ContractTransferTab: React.FC = () => {
                     onChange={(e) => updateDemand('weeklyWageGross', Number(e.target.value))}
                     className="w-full accent-emerald-500"
                   />
-                  <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                    <span>俱乐部当前报价：{formatWage(activeNeg.clubOffer.weeklyWageGross)}</span>
-                    <span>税后实拿：{formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))}</span>
+                  <div className="flex flex-wrap justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                    <span>
+                      俱乐部当前报价：
+                      <strong className="font-display text-xs ml-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        {formatWage(activeNeg.clubOffer.weeklyWageGross)}
+                      </strong>
+                    </span>
+                    <span>
+                      税后实拿：
+                      <strong className="font-display text-xs ml-0.5 tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+                        {formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))}
+                      </strong>
+                    </span>
                   </div>
                 </div>
 
@@ -484,10 +635,12 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.years}
                       onChange={(e) => updateDemand('years', Number(e.target.value))}
                       className="w-full rounded-lg border px-2.5 py-2 outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     >
                       {[1, 2, 3, 4, 5].map((y) => (
-                        <option key={y} value={y}>{y} 年（至 {calculateContractEndSeason(demand.startSeason, y) + 1}夏）</option>
+                        <option key={y} value={y}>
+                          {y} 年（至 {calculateContractEndSeason(demand.startSeason, y) + 1}夏）
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -498,10 +651,12 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.squadStatus}
                       onChange={(e) => updateDemand('squadStatus', e.target.value as SquadStatus)}
                       className="w-full rounded-lg border px-2.5 py-2 outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     >
                       {STATUS_OPTIONS.map((st) => (
-                        <option key={st} value={st}>{SQUAD_STATUS_META[st].label}</option>
+                        <option key={st} value={st}>
+                          {(safeGet(SQUAD_STATUS_META, st) ?? SQUAD_STATUS_META.rotation).label}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -515,7 +670,7 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.signingBonus}
                       onChange={(e) => updateDemand('signingBonus', Math.max(0, Number(e.target.value)))}
                       className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     />
                   </label>
 
@@ -525,10 +680,12 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.releaseClauseType}
                       onChange={(e) => updateDemand('releaseClauseType', e.target.value as ReleaseClauseType)}
                       className="w-full rounded-lg border px-2.5 py-2 outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     >
                       {(Object.keys(CLAUSE_LABELS) as ReleaseClauseType[]).map((ct) => (
-                        <option key={ct} value={ct}>{CLAUSE_LABELS[ct]}</option>
+                        <option key={ct} value={ct}>
+                          {safeGet(CLAUSE_LABELS, ct) ?? '无解约金'}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -543,7 +700,7 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.releaseClauseAmount}
                       onChange={(e) => updateDemand('releaseClauseAmount', Math.max(0, Number(e.target.value)))}
                       className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none disabled:opacity-40"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     />
                   </label>
 
@@ -551,12 +708,16 @@ export const ContractTransferTab: React.FC = () => {
                     <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>+1 年续约选项</span>
                     <select
                       value={demand.extensionOption}
-                      onChange={(e) => updateDemand('extensionOption', e.target.value as ContractTerms['extensionOption'])}
+                      onChange={(e) =>
+                        updateDemand('extensionOption', e.target.value as ContractTerms['extensionOption'])
+                      }
                       className="w-full rounded-lg border px-2.5 py-2 outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     >
                       {(Object.keys(EXT_LABELS) as ContractTerms['extensionOption'][]).map((ext) => (
-                        <option key={ext} value={ext}>{EXT_LABELS[ext]}</option>
+                        <option key={ext} value={ext}>
+                          {safeGet(EXT_LABELS, ext) ?? '无续约选项'}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -572,7 +733,7 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.goalBonus}
                       onChange={(e) => updateDemand('goalBonus', Math.max(0, Number(e.target.value)))}
                       className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     />
                   </label>
 
@@ -585,7 +746,7 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.appearanceFee}
                       onChange={(e) => updateDemand('appearanceFee', Math.max(0, Number(e.target.value)))}
                       className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     />
                   </label>
 
@@ -598,7 +759,7 @@ export const ContractTransferTab: React.FC = () => {
                       value={demand.trophyBonus}
                       onChange={(e) => updateDemand('trophyBonus', Math.max(0, Number(e.target.value)))}
                       className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     />
                   </label>
 
@@ -610,16 +771,20 @@ export const ContractTransferTab: React.FC = () => {
                       max={15}
                       step={1}
                       value={demand.annualWageRisePercent}
-                      onChange={(e) => updateDemand('annualWageRisePercent', clamp(Number(e.target.value), 0, 15))}
+                      onChange={(e) =>
+                        updateDemand('annualWageRisePercent', clamp(Number(e.target.value), 0, 15))
+                      }
                       className="w-full rounded-lg border px-2.5 py-2 tabular-nums outline-none"
-                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
                     />
                   </label>
 
                   <label className="space-y-1 sm:col-span-2">
                     <span className="font-semibold flex justify-between" style={{ color: 'var(--text-secondary)' }}>
                       <span>肖像权归属比例</span>
-                      <span className="tabular-nums font-bold" style={{ color: 'var(--accent-sky)' }}>{demand.imageRightsPercent}%</span>
+                      <span className="font-display text-sm font-bold tabular-nums" style={{ color: 'var(--accent-sky)' }}>
+                        {demand.imageRightsPercent}%
+                      </span>
                     </span>
                     <input
                       type="range"
@@ -634,39 +799,85 @@ export const ContractTransferTab: React.FC = () => {
                 </div>
               </div>
 
-              {/* Club Offer Comparison Column */}
+              {/* Club Offer Comparison Column (Matte surface, clean hairline dividers) */}
               <div
-                className="lg:col-span-4 rounded-xl border p-4 space-y-2.5"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                className="lg:col-span-4 rounded-xl border p-4 flex flex-col"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
               >
-                <div className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--accent-amber)' }}>
-                  俱乐部当前报价 vs 反提案
+                <div className="flex items-center justify-between pb-2.5 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <span className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--accent-amber)' }}>
+                    俱乐部当前报价 vs 反提案
+                  </span>
                 </div>
-                <div className="space-y-1.5 text-[11px] tabular-nums">
-                  {[
-                    ['税前周薪', formatWage(activeNeg.clubOffer.weeklyWageGross), formatWage(demand.weeklyWageGross)],
-                    ['税后净周薪', formatWage(computeNetWage(activeNeg.clubOffer.weeklyWageGross, negTaxRate)), formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate))],
-                    ['年限', `${activeNeg.clubOffer.years} 年`, `${demand.years} 年`],
-                    ['承诺地位', SQUAD_STATUS_META[activeNeg.clubOffer.squadStatus].label, SQUAD_STATUS_META[demand.squadStatus].label],
-                    ['签字费', formatMoney(activeNeg.clubOffer.signingBonus), formatMoney(demand.signingBonus)],
-                    ['解约金', activeNeg.clubOffer.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[activeNeg.clubOffer.releaseClauseType]} ${formatMoney(activeNeg.clubOffer.releaseClauseAmount)}`, demand.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[demand.releaseClauseType]} ${formatMoney(demand.releaseClauseAmount)}`],
-                    ['进球/零封奖', formatMoney(activeNeg.clubOffer.goalBonus), formatMoney(demand.goalBonus)],
-                    ['出场费', formatMoney(activeNeg.clubOffer.appearanceFee), formatMoney(demand.appearanceFee)],
-                    ['夺冠奖', formatMoney(activeNeg.clubOffer.trophyBonus), formatMoney(demand.trophyBonus)],
-                    ['年涨薪', `${activeNeg.clubOffer.annualWageRisePercent}%`, `${demand.annualWageRisePercent}%`],
-                    ['肖像权', `${activeNeg.clubOffer.imageRightsPercent}%`, `${demand.imageRightsPercent}%`],
-                    ['续约选项', EXT_LABELS[activeNeg.clubOffer.extensionOption], EXT_LABELS[demand.extensionOption]],
-                  ].map(([k, clubVal, myVal]) => {
+                <div
+                  className="grid grid-cols-[68px_1fr_1fr] gap-1 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                >
+                  <span>条款</span>
+                  <span className="text-right">俱乐部报价</span>
+                  <span className="text-right">反提案</span>
+                </div>
+                <div className="divide-y text-[11px] tabular-nums" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {(
+                    [
+                      ['税前周薪', formatWage(activeNeg.clubOffer.weeklyWageGross), formatWage(demand.weeklyWageGross), true],
+                      [
+                        '税后净周薪',
+                        formatWage(computeNetWage(activeNeg.clubOffer.weeklyWageGross, negTaxRate)),
+                        formatWage(computeNetWage(demand.weeklyWageGross, negTaxRate)),
+                        true,
+                      ],
+                      ['年限', `${activeNeg.clubOffer.years} 年`, `${demand.years} 年`, false],
+                      [
+                        '承诺地位',
+                        (safeGet(SQUAD_STATUS_META, activeNeg.clubOffer.squadStatus) ?? SQUAD_STATUS_META.rotation).label,
+                        (safeGet(SQUAD_STATUS_META, demand.squadStatus) ?? SQUAD_STATUS_META.rotation).label,
+                        false,
+                      ],
+                      ['签字费', formatMoney(activeNeg.clubOffer.signingBonus), formatMoney(demand.signingBonus), false],
+                      [
+                        '解约金',
+                        activeNeg.clubOffer.releaseClauseType === 'none'
+                          ? '无'
+                          : `${safeGet(CLAUSE_LABELS, activeNeg.clubOffer.releaseClauseType) ?? '解约金'} ${formatMoney(activeNeg.clubOffer.releaseClauseAmount)}`,
+                        demand.releaseClauseType === 'none'
+                          ? '无'
+                          : `${safeGet(CLAUSE_LABELS, demand.releaseClauseType) ?? '解约金'} ${formatMoney(demand.releaseClauseAmount)}`,
+                        false,
+                      ],
+                      ['进球/零封奖', formatMoney(activeNeg.clubOffer.goalBonus), formatMoney(demand.goalBonus), false],
+                      ['出场费', formatMoney(activeNeg.clubOffer.appearanceFee), formatMoney(demand.appearanceFee), false],
+                      ['夺冠奖', formatMoney(activeNeg.clubOffer.trophyBonus), formatMoney(demand.trophyBonus), false],
+                      ['年涨薪', `${activeNeg.clubOffer.annualWageRisePercent}%`, `${demand.annualWageRisePercent}%`, false],
+                      ['肖像权', `${activeNeg.clubOffer.imageRightsPercent}%`, `${demand.imageRightsPercent}%`, false],
+                      [
+                        '续约选项',
+                        safeGet(EXT_LABELS, activeNeg.clubOffer.extensionOption) ?? '无续约选项',
+                        safeGet(EXT_LABELS, demand.extensionOption) ?? '无续约选项',
+                        false,
+                      ],
+                    ] as [string, string, string, boolean][]
+                  ).map(([k, clubVal, myVal, isDisplayNum]) => {
                     const diff = clubVal !== myVal;
                     return (
                       <div
                         key={k}
-                        className="grid grid-cols-[68px_1fr_1fr] items-center gap-1 rounded px-2 py-1"
-                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                        className="grid grid-cols-[68px_1fr_1fr] items-center gap-1 py-1.5"
+                        style={{ borderColor: 'var(--border-subtle)' }}
                       >
                         <span style={{ color: 'var(--text-muted)' }}>{k}</span>
-                        <span className="text-right truncate" style={{ color: 'var(--text-secondary)' }}>{clubVal}</span>
-                        <span className="text-right truncate font-bold" style={{ color: diff ? 'var(--accent-gold)' : 'var(--accent-emerald)' }}>{myVal}</span>
+                        <span
+                          className={`text-right truncate ${isDisplayNum ? 'font-display text-[13px] font-bold tabular-nums' : ''}`}
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {clubVal}
+                        </span>
+                        <span
+                          className={`text-right truncate font-bold ${isDisplayNum ? 'font-display text-[13px] tabular-nums' : ''}`}
+                          style={{ color: diff ? 'var(--accent-gold)' : 'var(--accent-emerald)' }}
+                        >
+                          {myVal}
+                        </span>
                       </div>
                     );
                   })}
@@ -676,25 +887,49 @@ export const ContractTransferTab: React.FC = () => {
 
             {/* Negotiation History */}
             {activeNeg.history.length > 0 && (
-              <div className="rounded-xl border p-3.5 space-y-2 max-h-[160px] overflow-y-auto" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              <div
+                className="rounded-xl border px-4 py-3 space-y-2 max-h-[160px] overflow-y-auto"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
                 <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                   谈判轮次交锋记录
                 </div>
                 {activeNeg.history.map((h, i) => {
                   if (!h || typeof h !== 'object') return null;
                   const actor = h.actor === 'club' || h.actor === 'agent' ? h.actor : 'player';
-                  const round = typeof h.round === 'number' && Number.isFinite(h.round) ? Math.trunc(h.round) : i + 1;
-                  const patienceDelta = typeof h.patienceDelta === 'number' && Number.isFinite(h.patienceDelta) ? h.patienceDelta : 0;
+                  const round =
+                    typeof h.round === 'number' && Number.isFinite(h.round) ? Math.trunc(h.round) : i + 1;
+                  const patienceDelta =
+                    typeof h.patienceDelta === 'number' && Number.isFinite(h.patienceDelta)
+                      ? h.patienceDelta
+                      : 0;
                   return (
-                    <div key={i} className="flex flex-wrap items-center justify-between gap-2 text-xs border-b pb-1.5 last:border-b-0 last:pb-0 min-w-0" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div
+                      key={i}
+                      className="flex flex-wrap items-center justify-between gap-2 text-xs border-b pb-1.5 last:border-b-0 last:pb-0 min-w-0"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
                       <span className="min-w-0 break-words" style={{ color: 'var(--text-primary)' }}>
-                        <strong className="mr-1.5" style={{ color: actor === 'club' ? 'var(--accent-amber)' : actor === 'agent' ? 'var(--accent-sky)' : 'var(--accent-emerald)' }}>
+                        <strong
+                          className="mr-1.5"
+                          style={{
+                            color:
+                              actor === 'club'
+                                ? 'var(--accent-amber)'
+                                : actor === 'agent'
+                                  ? 'var(--accent-sky)'
+                                  : 'var(--accent-emerald)',
+                          }}
+                        >
                           [R{round} {actor === 'club' ? '俱乐部' : actor === 'agent' ? '经纪人' : '你'}]
                         </strong>
                         {sanitizeNegotiationHistorySummary(h.summary)}
                       </span>
                       {patienceDelta !== 0 && (
-                        <span className="font-bold text-[11px] shrink-0" style={{ color: patienceDelta > 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+                        <span
+                          className="font-bold text-[11px] shrink-0"
+                          style={{ color: patienceDelta > 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+                        >
                           {patienceDelta > 0 ? '态度有所缓和' : '态度有所转冷'}
                         </span>
                       )}
@@ -705,21 +940,30 @@ export const ContractTransferTab: React.FC = () => {
             )}
 
             {/* 3 Negotiation Action Buttons */}
-            <div className="flex flex-wrap gap-2.5">
+            <div className="flex flex-wrap gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => submitCounterOffer({ ...demand, taxRate: negTaxRate, weeklyWageNet: computeNetWage(demand.weeklyWageGross, negTaxRate) })}
-                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-sky)', color: '#04131c' }}
+                onClick={() =>
+                  submitCounterOffer({
+                    ...demand,
+                    taxRate: negTaxRate,
+                    weeklyWageNet: computeNetWage(demand.weeklyWageGross, negTaxRate),
+                  })
+                }
+                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--accent-sky) 55%, var(--border-strong))',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-sky) 14%, var(--bg-surface))',
+                  color: 'var(--text-primary)',
+                }}
               >
-                <Scale className="h-4 w-4" />
+                <Scale className="h-4 w-4" style={{ color: 'var(--accent-sky)' }} />
                 提交反提案
               </button>
               <button
                 type="button"
                 onClick={acceptDeal}
-                className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold cursor-pointer"
-                style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                className="cta-stadium flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-black cursor-pointer"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 接受当前报价
@@ -727,11 +971,11 @@ export const ContractTransferTab: React.FC = () => {
               <button
                 type="button"
                 onClick={walkAwayDeal}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-bold cursor-pointer transition-colors"
                 style={{
                   borderColor: 'color-mix(in srgb, var(--accent-crimson) 48%, transparent)',
                   color: 'var(--accent-crimson)',
-                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, transparent)',
+                  backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-surface))',
                 }}
               >
                 <XCircle className="h-4 w-4" />
@@ -747,8 +991,8 @@ export const ContractTransferTab: React.FC = () => {
         <div
           className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3"
           style={{
-            backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 12%, var(--bg-surface))',
-            borderColor: 'color-mix(in srgb, var(--accent-crimson) 45%, transparent)',
+            backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-surface))',
+            borderColor: 'color-mix(in srgb, var(--accent-crimson) 42%, transparent)',
           }}
         >
           <div className="flex items-start gap-2.5 text-sm">
@@ -758,7 +1002,11 @@ export const ContractTransferTab: React.FC = () => {
                 当前自由球员（零周薪，生活棘轮开销照扣）
               </div>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                当前每周仍需承担 {formatMoney(fin.weeklyExpense + staffWeeklyTotal)} 支出，请优先评估下方免签/自由身试训报价尽快签约！
+                当前每周仍需承担{' '}
+                <strong className="font-display text-sm tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  {formatMoney(fin.weeklyExpense + staffWeeklyTotal)}
+                </strong>{' '}
+                支出，请优先评估下方免签/自由身试训报价尽快签约！
               </p>
             </div>
           </div>
@@ -767,7 +1015,7 @@ export const ContractTransferTab: React.FC = () => {
             style={{
               color: 'var(--accent-gold)',
               borderColor: 'color-mix(in srgb, var(--accent-gold) 40%, transparent)',
-              backgroundColor: 'var(--bg-elevated)',
+              backgroundColor: 'var(--bg-surface)',
             }}
           >
             可用报价：{pendingOffers.length} 份
@@ -788,29 +1036,50 @@ export const ContractTransferTab: React.FC = () => {
             <Sparkles className="h-4 w-4 shrink-0" />
             <span>
               已预签博斯曼协议：将于 {formatSeasonLabel(player.preSignedContract.startSeason)} 免签加盟{' '}
-              {world.clubs[player.preSignedContract.clubId]?.name ?? player.preSignedContract.clubId}
-              （税前周薪 {formatWage(player.preSignedContract.weeklyWageGross)}）
+              {preSignedClub?.name ?? player.preSignedContract.clubId}
+              （税前周薪{' '}
+              <span className="font-display text-base tabular-nums">
+                {formatWage(player.preSignedContract.weeklyWageGross)}
+              </span>
+              ）
             </span>
           </div>
         </div>
       )}
 
-      {/* =============== ROW 1: CURRENT CONTRACT + PROMISE TRACKER =============== */}
+      {/* =============== ROW 1: CURRENT CONTRACT (MATTE) + PROMISE TRACKER (GLASS HUD) =============== */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Current Contract Detail */}
         <div
           className="xl:col-span-7 rounded-2xl border p-5 space-y-4"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <FileSignature className="h-4 w-4" style={{ color: 'var(--accent-emerald)' }} />
-              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
-                当前效力合同详单
-              </h3>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <ClubCrest
+                clubId={club?.id ?? contract.clubId}
+                clubName={club?.name ?? (isFreeAgent ? '自由身' : contract.clubId)}
+                primaryColor={club?.primaryColor}
+                secondaryColor={club?.secondaryColor}
+                size={34}
+                isFreeAgent={isFreeAgent}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <FileSignature className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-emerald)' }} />
+                  <h3 className="text-base font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
+                    当前效力合同详单
+                  </h3>
+                </div>
+                <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  {isFreeAgent
+                    ? '自由球员 · 等待新合约'
+                    : `${club?.name ?? contract.clubId} · ${formatSeasonLabel(contract.startSeason)} → ${contract.endSeason}`}
+                </div>
+              </div>
             </div>
             <span
-              className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums"
+              className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold tabular-nums shrink-0"
               style={{
                 color: isFreeAgent
                   ? 'var(--accent-crimson)'
@@ -835,11 +1104,8 @@ export const ContractTransferTab: React.FC = () => {
 
           {isFreeAgent ? (
             <div
-              className="rounded-xl border p-4 space-y-2"
-              style={{
-                backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 8%, var(--bg-elevated))',
-                borderColor: 'color-mix(in srgb, var(--accent-crimson) 30%, var(--border-subtle))',
-              }}
+              className="border-t pt-4 space-y-2"
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
               <div className="text-sm font-black" style={{ color: 'var(--text-primary)' }}>
                 当前无有效俱乐部合同（自由身求职状态）
@@ -850,8 +1116,12 @@ export const ContractTransferTab: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+              {/* Hairline-divided Top Headline Metrics (zero redundant nested boxes) */}
+              <div
+                className="grid grid-cols-1 sm:grid-cols-3 border-y divide-y sm:divide-y-0 sm:divide-x"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="py-3 sm:pr-4" style={{ borderColor: 'var(--border-subtle)' }}>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>所属俱乐部 / 起止</div>
                   <div className="mt-1 text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
                     {club?.name ?? contract.clubId}
@@ -861,47 +1131,68 @@ export const ContractTransferTab: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>税前周薪（税率 {Math.round(taxRate * 100)}%）</div>
-                  <div className="mt-1 text-base font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                <div className="py-3 sm:px-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    税前周薪（税率 {Math.round(taxRate * 100)}%）
+                  </div>
+                  <div
+                    className="mt-1 font-display text-2xl font-bold leading-none tabular-nums"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
                     {formatWage(displayWageGross)}
                   </div>
-                  <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                     经纪人抽成 {contract.agentFeePercent}%
                   </div>
                 </div>
 
-                <div
-                  className="rounded-xl border p-3.5"
-                  style={{
-                    backgroundColor: 'color-mix(in srgb, var(--accent-emerald) 10%, var(--bg-elevated))',
-                    borderColor: 'color-mix(in srgb, var(--accent-emerald) 34%, transparent)',
-                  }}
-                >
-                  <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>税后净周薪</div>
-                  <div className="mt-1 text-lg font-black tabular-nums" style={{ color: 'var(--accent-emerald)' }}>
+                <div className="py-3 sm:pl-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--accent-emerald)' }}>
+                    税后净周薪
+                  </div>
+                  <div
+                    className="mt-1 font-display text-2xl font-bold leading-none tabular-nums"
+                    style={{ color: 'var(--accent-emerald)' }}
+                  >
                     {formatWage(displayWageNet)}
                   </div>
-                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    承诺地位：{SQUAD_STATUS_META[contract.squadStatus].label}
+                  <div className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    承诺地位：{contractStatusMeta.label}
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              {/* Clean Hairline Contract Clauses Matrix */}
+              <div
+                className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-3 text-xs"
+              >
                 {[
                   ['签字费', formatMoney(contract.signingBonus)],
-                  ['解约金', contract.releaseClauseType === 'none' ? '无' : `${CLAUSE_LABELS[contract.releaseClauseType]} ${formatMoney(contract.releaseClauseAmount)}`],
+                  [
+                    '解约金',
+                    contract.releaseClauseType === 'none'
+                      ? '无'
+                      : `${safeGet(CLAUSE_LABELS, contract.releaseClauseType) ?? '解约金'} ${formatMoney(contract.releaseClauseAmount)}`,
+                  ],
                   ['进球/零封奖', formatMoney(contract.goalBonus)],
                   ['出场费', formatMoney(contract.appearanceFee)],
                   ['夺冠奖金', formatMoney(contract.trophyBonus)],
                   ['年涨薪比例', `${contract.annualWageRisePercent}%`],
                   ['肖像权归属', `${contract.imageRightsPercent}%`],
-                  ['续约选项', EXT_LABELS[contract.extensionOption]],
+                  ['续约选项', safeGet(EXT_LABELS, contract.extensionOption) ?? '无续约选项'],
                 ].map(([k, v]) => (
-                  <div key={k} className="rounded-lg border px-3 py-2" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{k}</div>
-                    <div className="mt-0.5 font-bold tabular-nums truncate" style={{ color: 'var(--text-primary)' }}>{v}</div>
+                  <div
+                    key={k}
+                    className="border-b pb-2"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>{k}</div>
+                    <div
+                      className="mt-0.5 font-bold tabular-nums truncate"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {v}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -909,7 +1200,7 @@ export const ContractTransferTab: React.FC = () => {
           )}
 
           {contract.isLoan && (
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 pt-1">
               <div
                 className="rounded-xl border px-3.5 py-2.5 text-xs"
                 style={{
@@ -918,17 +1209,14 @@ export const ContractTransferTab: React.FC = () => {
                   color: 'var(--accent-sky)',
                 }}
               >
-                租借合同说明：{contract.loanOptionType ? LOAN_LABELS[contract.loanOptionType] : '租借中'}
-                {contract.parentClubId && ` · 所有权母队：${world.clubs[contract.parentClubId]?.name ?? contract.parentClubId}`}
+                租借合同说明：{safeGet(LOAN_LABELS, contract.loanOptionType) ?? '租借中'}
+                {contract.parentClubId && ` · 所有权母队：${parentClub?.name ?? contract.parentClubId}`}
                 {contract.loanBuyFee && contract.loanBuyFee > 0 ? ` · 买断费用：${formatMoney(contract.loanBuyFee)}` : ''}
               </div>
               {player.parentContract && (
                 <div
-                  className="rounded-xl border px-3.5 py-3 text-xs space-y-1.5"
-                  style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: 'color-mix(in srgb, var(--accent-gold) 34%, var(--border-subtle))',
-                  }}
+                  className="border-t pt-3 text-xs space-y-1.5"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-gold)' }}>
@@ -941,13 +1229,23 @@ export const ContractTransferTab: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                     <span>
-                      母队：<strong style={{ color: 'var(--text-primary)' }}>{world.clubs[player.parentContract.clubId]?.name ?? player.parentContract.clubId}</strong>
+                      母队：
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        {frozenParentClub?.name ?? player.parentContract.clubId}
+                      </strong>
                     </span>
                     <span>
-                      原周薪：<strong style={{ color: 'var(--text-primary)' }}>{formatWage(player.parentContract.weeklyWageGross)}</strong>（税后 {formatWage(player.parentContract.weeklyWageNet)}）
+                      原周薪：
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        {formatWage(player.parentContract.weeklyWageGross)}
+                      </strong>
+                      （税后 {formatWage(player.parentContract.weeklyWageNet)}）
                     </span>
                     <span>
-                      承诺地位：<strong style={{ color: 'var(--text-primary)' }}>{SQUAD_STATUS_META[player.parentContract.squadStatus].label}</strong>
+                      承诺地位：
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        {(safeGet(SQUAD_STATUS_META, player.parentContract.squadStatus) ?? SQUAD_STATUS_META.rotation).label}
+                      </strong>
                     </span>
                   </div>
                 </div>
@@ -956,20 +1254,22 @@ export const ContractTransferTab: React.FC = () => {
           )}
         </div>
 
-        {/* Squad Status Promise Tracker */}
+        {/* Squad Status Promise Tracker (GLASS HUD) */}
         <div
-          className="xl:col-span-5 rounded-2xl border p-5 flex flex-col justify-between gap-4"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: pt.justifiedTransferUnlocked
-              ? 'color-mix(in srgb, var(--accent-crimson) 48%, transparent)'
-              : 'var(--border-subtle)',
-          }}
+          className="xl:col-span-5 glass-hud rounded-2xl p-5 flex flex-col justify-between gap-4"
+          style={
+            pt.justifiedTransferUnlocked
+              ? { borderColor: 'color-mix(in srgb, var(--accent-crimson) 52%, transparent)' }
+              : undefined
+          }
         >
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4" style={{ color: pt.justifiedTransferUnlocked ? 'var(--accent-crimson)' : 'var(--accent-sky)' }} />
+                <ShieldAlert
+                  className="h-4 w-4"
+                  style={{ color: pt.justifiedTransferUnlocked ? 'var(--accent-crimson)' : 'var(--accent-sky)' }}
+                />
                 <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
                   承诺地位履约追踪器
                 </h3>
@@ -979,21 +1279,21 @@ export const ContractTransferTab: React.FC = () => {
               </span>
             </div>
 
-            <div className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-center justify-between text-xs">
+            <div className="border-t pt-3.5 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center justify-between text-xs gap-2">
                 <span style={{ color: 'var(--text-secondary)' }}>合同承诺地位</span>
                 <span className="font-black" style={{ color: isFreeAgent ? 'var(--text-muted)' : 'var(--accent-gold)' }}>
                   {isFreeAgent
                     ? '无（自由身）'
-                    : `${SQUAD_STATUS_META[pt.promisedStatus].label}（预期 ≥${expectedPct}%）`}
+                    : `${promisedStatusMeta.label}（预期 ≥${expectedPct}%）`}
                 </span>
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
+              <div className="space-y-2">
+                <div className="flex items-baseline justify-between text-xs">
                   <span style={{ color: 'var(--text-secondary)' }}>实际首发率</span>
                   <span
-                    className="font-black tabular-nums"
+                    className="font-display text-2xl font-bold leading-none tabular-nums"
                     style={{
                       color: actualPct + 10 >= expectedPct ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
                     }}
@@ -1001,12 +1301,16 @@ export const ContractTransferTab: React.FC = () => {
                     {actualPct}%
                   </span>
                 </div>
-                <div className="relative h-3 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                <div
+                  className="relative h-2.5 w-full overflow-hidden rounded-full"
+                  style={{ backgroundColor: 'var(--bg-surface)' }}
+                >
                   <div
                     className="h-full rounded-full transition-all"
                     style={{
                       width: `${clamp(actualPct, 0, 100)}%`,
-                      backgroundColor: actualPct + 10 >= expectedPct ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
+                      backgroundColor:
+                        actualPct + 10 >= expectedPct ? 'var(--accent-emerald)' : 'var(--accent-crimson)',
                     }}
                   />
                   {/* Expected threshold marker */}
@@ -1042,13 +1346,12 @@ export const ContractTransferTab: React.FC = () => {
             )}
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 pt-1">
             <button
               type="button"
               disabled={Boolean(activeNeg) || isFreeAgent}
               onClick={startRenewal}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+              className="cta-stadium w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <FileSignature className="h-4 w-4" />
               发起续约谈判
@@ -1057,14 +1360,14 @@ export const ContractTransferTab: React.FC = () => {
               type="button"
               disabled={pt.transferRequested || isFreeAgent}
               onClick={submitTransferRequest}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               style={{
                 borderColor: pt.justifiedTransferUnlocked
                   ? 'var(--accent-crimson)'
                   : 'var(--border-strong)',
                 backgroundColor: pt.justifiedTransferUnlocked
-                  ? 'color-mix(in srgb, var(--accent-crimson) 16%, transparent)'
-                  : 'var(--bg-elevated)',
+                  ? 'color-mix(in srgb, var(--accent-crimson) 14%, var(--bg-surface))'
+                  : 'var(--bg-surface)',
                 color: pt.justifiedTransferUnlocked ? 'var(--accent-crimson)' : 'var(--text-secondary)',
               }}
             >
@@ -1129,9 +1432,9 @@ export const ContractTransferTab: React.FC = () => {
                 key={opt.path}
                 type="button"
                 onClick={() => submitWinterExitRequest(opt.path)}
-                className="text-left rounded-xl border p-3.5 space-y-1.5 transition-all cursor-pointer hover:-translate-y-0.5"
+                className="text-left rounded-xl border p-3.5 space-y-1.5 transition-all cursor-pointer hover:-translate-y-0.5 hover:bg-[var(--bg-hover)]"
                 style={{
-                  backgroundColor: 'var(--bg-elevated)',
+                  backgroundColor: 'var(--bg-surface)',
                   borderColor: `color-mix(in srgb, ${opt.accent} 40%, var(--border-subtle))`,
                 }}
               >
@@ -1158,7 +1461,7 @@ export const ContractTransferTab: React.FC = () => {
         </div>
       )}
 
-      {/* =============== ROW 2: TRANSFER / LOAN / BOSMAN OFFERS =============== */}
+      {/* =============== ROW 2: TRANSFER / LOAN / BOSMAN OFFERS (MATTE SURFACE) =============== */}
       <div
         className="rounded-2xl border p-5 space-y-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -1174,7 +1477,10 @@ export const ContractTransferTab: React.FC = () => {
             <span
               className="rounded-full px-2.5 py-0.5 font-bold"
               style={{
-                backgroundColor: summerOpen || winterOpen ? 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)' : 'var(--bg-elevated)',
+                backgroundColor:
+                  summerOpen || winterOpen
+                    ? 'color-mix(in srgb, var(--accent-emerald) 16%, transparent)'
+                    : 'var(--bg-elevated)',
                 color: summerOpen || winterOpen ? 'var(--accent-emerald)' : 'var(--text-muted)',
               }}
             >
@@ -1197,7 +1503,9 @@ export const ContractTransferTab: React.FC = () => {
                 onClick={() => setShowOfferCompare((v) => !v)}
                 className="rounded-full border px-2.5 py-0.5 font-bold cursor-pointer inline-flex items-center gap-1"
                 style={{
-                  backgroundColor: showOfferCompare ? 'color-mix(in srgb, var(--accent-sky) 14%, transparent)' : 'var(--bg-elevated)',
+                  backgroundColor: showOfferCompare
+                    ? 'color-mix(in srgb, var(--accent-sky) 14%, transparent)'
+                    : 'var(--bg-elevated)',
                   borderColor: showOfferCompare ? 'var(--accent-sky)' : 'var(--border-subtle)',
                   color: showOfferCompare ? 'var(--accent-sky)' : 'var(--text-secondary)',
                 }}
@@ -1212,34 +1520,38 @@ export const ContractTransferTab: React.FC = () => {
         {/* Offer Comparison: Desktop Sticky-Column Table + Mobile Dual-Card Selector */}
         {pendingOffers.length >= 2 && showOfferCompare && (
           <>
-            {/* Desktop Horizontal Comparison Table with sticky left club column */}
+            {/* Desktop Horizontal Comparison Table (Matte --bg-surface + hairline dividers + ClubCrest 18px) */}
             <div
-              className="hidden sm:block overflow-x-auto rounded-xl border"
-              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+              className="hidden sm:block overflow-x-auto border-y"
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
               <table className="w-full min-w-[700px] border-collapse text-[11.5px] tabular-nums">
                 <thead>
-                  <tr className="border-b text-[10.5px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  <tr
+                    className="border-b text-[10.5px]"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                  >
                     <th
-                      className="sticky left-0 z-10 py-2 pl-3 pr-2 text-left"
-                      style={{ backgroundColor: 'var(--bg-elevated)' }}
+                      className="sticky left-0 z-10 py-2.5 pl-2 pr-2 text-left"
+                      style={{ backgroundColor: 'var(--bg-surface)' }}
                     >
                       俱乐部
                     </th>
-                    <th className="py-2 px-2 text-left">签约方式</th>
-                    <th className="py-2 px-2 text-right">税后周薪</th>
-                    <th className="py-2 px-2 text-center">年限</th>
-                    <th className="py-2 px-2 text-center">承诺地位</th>
-                    <th className="py-2 px-2 text-center">战术契合</th>
-                    <th className="py-2 px-2 text-center">欧战</th>
-                    <th className="py-2 px-2 text-right">解约金/费用</th>
-                    <th className="py-2 pl-2 pr-3 text-right">操作</th>
+                    <th className="py-2.5 px-2 text-left">签约方式</th>
+                    <th className="py-2.5 px-2 text-right">税后周薪</th>
+                    <th className="py-2.5 px-2 text-center">年限</th>
+                    <th className="py-2.5 px-2 text-center">承诺地位</th>
+                    <th className="py-2.5 px-2 text-center">战术契合</th>
+                    <th className="py-2.5 px-2 text-center">欧战</th>
+                    <th className="py-2.5 px-2 text-right">解约金/费用</th>
+                    <th className="py-2.5 pl-2 pr-2 text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pendingOffers.map((offer) => {
                     const badge = renderOfferTypeBadge(offer);
-                    const offerTax = COUNTRIES_MAP[offer.countryCode]?.taxRate ?? offer.initialTerms.taxRate;
+                    const offerClub = safeGet(world.clubs, offer.clubId);
+                    const offerTax = safeGet(COUNTRIES_MAP, offer.countryCode)?.taxRate ?? offer.initialTerms.taxRate;
                     const netW = computeNetWage(offer.initialTerms.weeklyWageGross, offerTax);
                     const feeLabel =
                       offer.acquisitionRoute === 'free_agent' || offer.type === 'bosman'
@@ -1252,19 +1564,30 @@ export const ContractTransferTab: React.FC = () => {
                     return (
                       <tr
                         key={`cmp-${offer.id}`}
-                        className="border-b last:border-b-0 hover:bg-[var(--bg-hover)]"
+                        className="border-b last:border-b-0 hover:bg-[var(--bg-hover)] transition-colors"
                         style={{ borderColor: 'var(--border-subtle)' }}
                       >
                         <td
-                          className="sticky left-0 z-10 py-2 pl-3 pr-2 font-bold"
-                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+                          className="sticky left-0 z-10 py-2.5 pl-2 pr-2 font-bold"
+                          style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
                         >
-                          {offer.clubName}
-                          <div className="text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                            {offer.leagueName}
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ClubCrest
+                              clubId={offer.clubId}
+                              clubName={offerClub?.name ?? offer.clubName}
+                              primaryColor={offerClub?.primaryColor}
+                              secondaryColor={offerClub?.secondaryColor}
+                              size={18}
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate">{offer.clubName}</div>
+                              <div className="text-[10px] font-normal truncate" style={{ color: 'var(--text-muted)' }}>
+                                {offer.leagueName}
+                              </div>
+                            </div>
                           </div>
                         </td>
-                        <td className="py-2 px-2">
+                        <td className="py-2.5 px-2">
                           <span
                             className="inline-block rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
                             style={{
@@ -1275,31 +1598,44 @@ export const ContractTransferTab: React.FC = () => {
                             {badge.label}
                           </span>
                         </td>
-                        <td className="py-2 px-2 text-right font-black" style={{ color: 'var(--accent-emerald)' }}>
+                        <td
+                          className="py-2.5 px-2 text-right font-display text-sm font-bold tabular-nums"
+                          style={{ color: 'var(--accent-emerald)' }}
+                        >
                           {formatWage(netW)}
                         </td>
-                        <td className="py-2 px-2 text-center" style={{ color: 'var(--text-primary)' }}>
+                        <td className="py-2.5 px-2 text-center" style={{ color: 'var(--text-primary)' }}>
                           {offer.initialTerms.years}年
                         </td>
-                        <td className="py-2 px-2 text-center" style={{ color: 'var(--text-secondary)' }}>
-                          {SQUAD_STATUS_META[offer.initialTerms.squadStatus].label}
+                        <td className="py-2.5 px-2 text-center" style={{ color: 'var(--text-secondary)' }}>
+                          {(safeGet(SQUAD_STATUS_META, offer.initialTerms.squadStatus) ?? SQUAD_STATUS_META.rotation).label}
                         </td>
-                        <td className="py-2 px-2 text-center font-bold" style={{ color: offer.tacticalFitScore >= 75 ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
+                        <td
+                          className="py-2.5 px-2 text-center font-display text-sm font-bold tabular-nums"
+                          style={{ color: offer.tacticalFitScore >= 75 ? 'var(--accent-emerald)' : 'var(--text-primary)' }}
+                        >
                           {offer.tacticalFitScore}
                         </td>
-                        <td className="py-2 px-2 text-center" style={{ color: offer.continentalQualification === 'NONE' ? 'var(--text-muted)' : 'var(--accent-gold)' }}>
+                        <td
+                          className="py-2.5 px-2 text-center"
+                          style={{
+                            color: offer.continentalQualification === 'NONE' ? 'var(--text-muted)' : 'var(--accent-gold)',
+                          }}
+                        >
                           {offer.continentalQualification === 'NONE' ? '—' : offer.continentalQualification}
                         </td>
-                        <td className="py-2 px-2 text-right font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        <td
+                          className="py-2.5 px-2 text-right font-display text-sm font-bold tabular-nums"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
                           {feeLabel}
                         </td>
-                        <td className="py-2 pl-2 pr-3 text-right">
+                        <td className="py-2.5 pl-2 pr-2 text-right">
                           <button
                             type="button"
                             disabled={Boolean(activeNeg)}
                             onClick={() => startOfferNegotiation(offer.id)}
-                            className="rounded-md px-2.5 py-1 text-[10.5px] font-bold cursor-pointer disabled:opacity-40"
-                            style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                            className="cta-stadium rounded-md px-2.5 py-1 text-[10.5px] font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             谈判
                           </button>
@@ -1344,8 +1680,8 @@ export const ContractTransferTab: React.FC = () => {
 
               return (
                 <div
-                  className="sm:hidden rounded-xl border p-3 space-y-3"
-                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  className="sm:hidden border-y py-3 space-y-3"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
@@ -1370,7 +1706,7 @@ export const ContractTransferTab: React.FC = () => {
                               borderColor: checked ? 'var(--accent-emerald)' : 'var(--border-subtle)',
                               backgroundColor: checked
                                 ? 'color-mix(in srgb, var(--accent-emerald) 16%, var(--bg-surface))'
-                                : 'var(--bg-surface)',
+                                : 'var(--bg-elevated)',
                               color: checked ? 'var(--accent-emerald)' : 'var(--text-secondary)',
                             }}
                           >
@@ -1382,30 +1718,43 @@ export const ContractTransferTab: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2.5">
                     {pairOffers.map((offer) => {
-                      const offerTax = COUNTRIES_MAP[offer.countryCode]?.taxRate ?? offer.initialTerms.taxRate;
+                      const offerClub = safeGet(world.clubs, offer.clubId);
+                      const offerTax = safeGet(COUNTRIES_MAP, offer.countryCode)?.taxRate ?? offer.initialTerms.taxRate;
                       const netW = computeNetWage(offer.initialTerms.weeklyWageGross, offerTax);
                       const topComp = offer.competitors[0];
                       return (
                         <div
                           key={`mob-cmp-${offer.id}`}
-                          className="rounded-lg border p-2.5 flex flex-col gap-2 text-[11px]"
+                          className="rounded-xl border p-2.5 flex flex-col gap-2 text-[11px]"
                           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
                         >
-                          <div className="min-w-0">
-                            <div className="font-black text-xs truncate" style={{ color: 'var(--text-primary)' }}>
-                              {offer.clubName}
-                            </div>
-                            <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                              {offer.leagueName}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <ClubCrest
+                              clubId={offer.clubId}
+                              clubName={offerClub?.name ?? offer.clubName}
+                              primaryColor={offerClub?.primaryColor}
+                              secondaryColor={offerClub?.secondaryColor}
+                              size={20}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-black text-xs truncate" style={{ color: 'var(--text-primary)' }}>
+                                {offer.clubName}
+                              </div>
+                              <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                                {offer.leagueName}
+                              </div>
                             </div>
                           </div>
 
-                          <div className="space-y-1.5 tabular-nums">
-                            <div className="flex justify-between gap-1">
+                          <div className="space-y-1.5 tabular-nums border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                            <div className="flex justify-between gap-1 items-baseline">
                               <span style={{ color: 'var(--text-muted)' }}>税后周薪</span>
-                              <span className="font-black" style={{ color: 'var(--accent-emerald)' }}>
+                              <span
+                                className="font-display text-sm font-bold tabular-nums"
+                                style={{ color: 'var(--accent-emerald)' }}
+                              >
                                 {formatWage(netW)}
                               </span>
                             </div>
@@ -1417,13 +1766,26 @@ export const ContractTransferTab: React.FC = () => {
                             </div>
                             <div className="flex justify-between gap-1">
                               <span style={{ color: 'var(--text-muted)' }}>战术契合</span>
-                              <span className="font-bold" style={{ color: offer.tacticalFitScore >= 75 ? 'var(--accent-emerald)' : 'var(--text-primary)' }}>
+                              <span
+                                className="font-display text-xs font-bold tabular-nums"
+                                style={{
+                                  color: offer.tacticalFitScore >= 75 ? 'var(--accent-emerald)' : 'var(--text-primary)',
+                                }}
+                              >
                                 {offer.tacticalFitScore}
                               </span>
                             </div>
                             <div className="flex justify-between gap-1">
                               <span style={{ color: 'var(--text-muted)' }}>欧战平台</span>
-                              <span className="font-bold" style={{ color: offer.continentalQualification === 'NONE' ? 'var(--text-muted)' : 'var(--accent-gold)' }}>
+                              <span
+                                className="font-bold"
+                                style={{
+                                  color:
+                                    offer.continentalQualification === 'NONE'
+                                      ? 'var(--text-muted)'
+                                      : 'var(--accent-gold)',
+                                }}
+                              >
                                 {offer.continentalQualification === 'NONE' ? '无' : offer.continentalQualification}
                               </span>
                             </div>
@@ -1439,8 +1801,7 @@ export const ContractTransferTab: React.FC = () => {
                             type="button"
                             disabled={Boolean(activeNeg)}
                             onClick={() => startOfferNegotiation(offer.id)}
-                            className="mt-auto w-full rounded-lg py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-40"
-                            style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                            className="cta-stadium mt-auto w-full rounded-lg py-1.5 text-[11px] font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             进入谈判
                           </button>
@@ -1466,54 +1827,72 @@ export const ContractTransferTab: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {pendingOffers.map((offer) => {
               const badge = renderOfferTypeBadge(offer);
+              const offerClub = safeGet(world.clubs, offer.clubId);
               const expanded = expandedOfferId === offer.id;
-              const compIdx = selectedCompetitorIdx[offer.id] ?? 0;
+              const compIdx = safeGet(selectedCompetitorIdx, offer.id) ?? 0;
               const activeComp = offer.competitors[compIdx] ?? offer.competitors[0] ?? null;
-              const offerTax = COUNTRIES_MAP[offer.countryCode]?.taxRate ?? offer.initialTerms.taxRate;
+              const offerTax = safeGet(COUNTRIES_MAP, offer.countryCode)?.taxRate ?? offer.initialTerms.taxRate;
+              const offerCountryName = safeGet(COUNTRIES_MAP, offer.countryCode)?.name ?? offer.countryCode;
 
               return (
                 <div
                   key={offer.id}
                   className="rounded-2xl border p-4 space-y-3 flex flex-col"
                   style={{
-                    backgroundColor: 'var(--bg-elevated)',
+                    backgroundColor: 'var(--bg-surface)',
                     borderColor: offer.summonedByMentorName
                       ? 'color-mix(in srgb, var(--accent-gold) 52%, transparent)'
-                      : 'var(--border-subtle)',
+                      : 'var(--border-strong)',
                   }}
                 >
-                  {/* Top Title */}
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                        <span
-                          className="rounded px-2 py-0.5 text-[10px] font-bold"
-                          style={{
-                            color: badge.color,
-                            backgroundColor: `color-mix(in srgb, ${badge.color} 15%, transparent)`,
-                          }}
-                        >
-                          {badge.label}
-                        </span>
-                        <span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
-                          {offer.continentalQualification === 'NONE' ? '无欧战' : offer.continentalQualification}
-                        </span>
-                        <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                          截止 W{offer.expiresWeek}
-                        </span>
-                      </div>
-                      <h4 className="text-base font-black" style={{ color: 'var(--text-primary)' }}>
-                        {offer.clubName}
-                      </h4>
-                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {offer.leagueName} · {COUNTRIES_MAP[offer.countryCode]?.name ?? offer.countryCode} · 财政{offer.clubFinancialHealth}
+                  {/* Top Title with ClubCrest 32px */}
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <ClubCrest
+                        clubId={offer.clubId}
+                        clubName={offerClub?.name ?? offer.clubName}
+                        primaryColor={offerClub?.primaryColor}
+                        secondaryColor={offerClub?.secondaryColor}
+                        size={32}
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span
+                            className="rounded px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              color: badge.color,
+                              backgroundColor: `color-mix(in srgb, ${badge.color} 15%, transparent)`,
+                            }}
+                          >
+                            {badge.label}
+                          </span>
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px] font-bold"
+                            style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                          >
+                            {offer.continentalQualification === 'NONE' ? '无欧战' : offer.continentalQualification}
+                          </span>
+                          <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                            截止 W{offer.expiresWeek}
+                          </span>
+                        </div>
+                        <h4 className="text-base font-black truncate" style={{ color: 'var(--text-primary)' }}>
+                          {offer.clubName}
+                        </h4>
+                        <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {offer.leagueName} · {offerCountryName} · 财政{offer.clubFinancialHealth}
+                        </div>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
                       <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                         {offer.type === 'bosman' ? '免签转会费' : offer.type === 'loan' ? '买断费参考' : '转会费'}
                       </div>
-                      <div className="text-sm font-black tabular-nums" style={{ color: badge.color }}>
+                      <div
+                        className="font-display text-lg font-bold leading-tight tabular-nums"
+                        style={{ color: badge.color }}
+                      >
                         {offer.type === 'bosman'
                           ? '€0 (免签)'
                           : offer.type === 'loan'
@@ -1531,7 +1910,7 @@ export const ContractTransferTab: React.FC = () => {
                       className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold"
                       style={{
                         color: 'var(--accent-gold)',
-                        backgroundColor: 'color-mix(in srgb, var(--accent-gold) 14%, var(--bg-surface))',
+                        backgroundColor: 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-elevated))',
                         borderColor: 'color-mix(in srgb, var(--accent-gold) 45%, transparent)',
                       }}
                     >
@@ -1544,31 +1923,47 @@ export const ContractTransferTab: React.FC = () => {
                     {offer.reasonText}
                   </p>
 
-                  {/* Metrics Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-[0.85fr_1.15fr_1.15fr] gap-2 text-center text-[11px]">
-                    <div className="rounded-lg border p-2 flex flex-col justify-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                  {/* Hairline-divided Metrics Strip (zero redundant box-in-box) */}
+                  <div
+                    className="grid grid-cols-2 sm:grid-cols-[0.85fr_1.15fr_1.15fr] border-y py-2.5 gap-y-2 text-center text-[11px] sm:divide-x"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="px-2 flex flex-col justify-center" style={{ borderColor: 'var(--border-subtle)' }}>
                       <div style={{ color: 'var(--text-muted)' }}>战术契合</div>
-                      <div className="font-black tabular-nums mt-0.5" style={{ color: 'var(--accent-emerald)' }}>
+                      <div
+                        className="font-display text-base font-bold leading-tight tabular-nums mt-0.5"
+                        style={{ color: 'var(--accent-emerald)' }}
+                      >
                         {offer.tacticalFitScore} / 100
                       </div>
                     </div>
-                    <div className="rounded-lg border p-2 flex flex-col justify-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                    <div className="px-2 flex flex-col justify-center" style={{ borderColor: 'var(--border-subtle)' }}>
                       <div style={{ color: 'var(--text-muted)' }}>预期出场</div>
                       <div className="font-bold leading-snug break-words mt-0.5" style={{ color: 'var(--text-primary)' }}>
                         {offer.expectedPlayingTimeLabel}
                       </div>
                     </div>
-                    <div className="col-span-2 sm:col-span-1 rounded-lg border p-2 flex flex-col justify-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                    <div
+                      className="col-span-2 sm:col-span-1 px-2 flex flex-col justify-center border-t sm:border-t-0 pt-2 sm:pt-0"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
                       <div style={{ color: 'var(--text-muted)' }}>首轮税前 / 税后</div>
-                      <div className="font-bold tabular-nums leading-snug mt-0.5" style={{ color: 'var(--accent-gold)' }}>
-                        {formatWage(offer.initialTerms.weeklyWageGross)} / {formatWage(computeNetWage(offer.initialTerms.weeklyWageGross, offerTax))}
+                      <div
+                        className="font-display text-sm font-bold tabular-nums leading-snug mt-0.5"
+                        style={{ color: 'var(--accent-gold)' }}
+                      >
+                        {formatWage(offer.initialTerms.weeklyWageGross)} /{' '}
+                        {formatWage(computeNetWage(offer.initialTerms.weeklyWageGross, offerTax))}
                       </div>
                     </div>
                   </div>
 
                   {/* Expandable Dual-Layer Competitor Radar Comparison */}
                   {activeComp && (
-                    <div className="rounded-xl border overflow-hidden" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                    <div
+                      className="rounded-xl border overflow-hidden"
+                      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                    >
                       <button
                         type="button"
                         onClick={() => setExpandedOfferId(expanded ? null : offer.id)}
@@ -1595,7 +1990,10 @@ export const ContractTransferTab: React.FC = () => {
                                   }
                                   className="rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer"
                                   style={{
-                                    backgroundColor: ci === compIdx ? 'color-mix(in srgb, var(--accent-amber) 18%, transparent)' : 'var(--bg-elevated)',
+                                    backgroundColor:
+                                      ci === compIdx
+                                        ? 'color-mix(in srgb, var(--accent-amber) 18%, transparent)'
+                                        : 'var(--bg-surface)',
                                     borderColor: ci === compIdx ? 'var(--accent-amber)' : 'var(--border-subtle)',
                                     color: ci === compIdx ? 'var(--accent-amber)' : 'var(--text-secondary)',
                                   }}
@@ -1645,8 +2043,7 @@ export const ContractTransferTab: React.FC = () => {
                       type="button"
                       disabled={Boolean(activeNeg)}
                       onClick={() => startOfferNegotiation(offer.id)}
-                      className="flex-1 rounded-xl px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                      className="cta-stadium flex-1 rounded-xl px-4 py-2.5 text-xs font-black cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       进入谈判桌
                     </button>
@@ -1659,7 +2056,7 @@ export const ContractTransferTab: React.FC = () => {
                           ? '该报价正在谈判中，如需放弃请先在谈判桌点击「终止谈判离席」'
                           : undefined
                       }
-                      className="rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      className="rounded-xl border px-4 py-2.5 text-xs font-bold cursor-pointer transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed"
                       style={{
                         borderColor: 'var(--border-strong)',
                         backgroundColor: 'var(--bg-surface)',
@@ -1676,7 +2073,7 @@ export const ContractTransferTab: React.FC = () => {
         )}
       </div>
 
-      {/* =============== ROW 3: PERSONAL FINANCES & LIFESTYLE RATCHET =============== */}
+      {/* =============== ROW 3: PERSONAL FINANCES & LIFESTYLE RATCHET (MATTE SURFACE) =============== */}
       <div
         className="rounded-2xl border p-5 space-y-5"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -1693,41 +2090,65 @@ export const ContractTransferTab: React.FC = () => {
           </span>
         </div>
 
-        {/* Summary KPIs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+        {/* Summary KPIs (Hairline-divided strip, broadcast display numerals) */}
+        <div
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-y divide-y sm:divide-y-0 lg:divide-x"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="py-3.5 sm:pr-4" style={{ borderColor: 'var(--border-subtle)' }}>
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>当前账户余额</div>
-            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: fin.balance >= 0 ? 'var(--accent-gold)' : 'var(--accent-crimson)' }}>
+            <div
+              className="mt-1 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums"
+              style={{ color: fin.balance >= 0 ? 'var(--accent-gold)' : 'var(--accent-crimson)' }}
+            >
               {formatMoney(fin.balance)}
             </div>
           </div>
-          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+          <div
+            className="py-3.5 sm:px-4 sm:border-l lg:border-l-0"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>生涯总净收入</div>
-            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: 'var(--text-primary)' }}>
+            <div
+              className="mt-1 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums"
+              style={{ color: 'var(--text-primary)' }}
+            >
               {formatMoney(fin.careerEarningsNet)}
             </div>
           </div>
-          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+          <div
+            className="py-3.5 sm:pr-4 lg:px-4 sm:border-t lg:border-t-0"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
             <div className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--accent-amber)' }}>
               <Lock className="h-3 w-3" />
               棘轮锁定最低周开销
             </div>
-            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: 'var(--accent-amber)' }}>
+            <div
+              className="mt-1 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums"
+              style={{ color: 'var(--accent-amber)' }}
+            >
               {formatMoney(fin.ratchetFloorWeeklyExpense)} / 周
             </div>
           </div>
-          <div className="rounded-xl border p-3.5" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}>
+          <div
+            className="py-3.5 sm:pl-4 sm:border-t sm:border-l lg:border-t-0 lg:border-l-0"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>本周预计净现金流</div>
-            <div className="mt-1 text-xl font-black tabular-nums" style={{ color: weeklyNetFlow >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}>
+            <div
+              className="mt-1 font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums"
+              style={{ color: weeklyNetFlow >= 0 ? 'var(--accent-emerald)' : 'var(--accent-crimson)' }}
+            >
               {weeklyNetFlow >= 0 ? `+${formatMoney(weeklyNetFlow)}` : formatMoney(weeklyNetFlow)}
             </div>
           </div>
         </div>
 
-        {/* Weekly Breakdown Bar */}
+        {/* Weekly Breakdown Hairline Strip */}
         <div
-          className="rounded-xl border p-3.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs tabular-nums"
-          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+          className="border-b pb-3.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs tabular-nums"
+          style={{ borderColor: 'var(--border-subtle)' }}
         >
           <span className="inline-flex items-center gap-1 font-bold" style={{ color: 'var(--text-secondary)' }}>
             <Coins className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
@@ -1740,51 +2161,62 @@ export const ContractTransferTab: React.FC = () => {
         </div>
 
         {/* 4 Lifestyle Cards */}
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold" style={{ color: 'var(--text-secondary)' }}>生活消费档位切换</span>
             <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--accent-amber)' }}>
-              <AlertTriangle className="h-3.5 w-3.5" />
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               注意：受生活方式棘轮影响，主动降档将承受士气打击，且最低开销不会低于锁定底线
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {LIFESTYLE_ORDER.map((tier) => {
-              const meta = LIFESTYLE_META[tier];
+              const meta = safeGet(LIFESTYLE_META, tier) ?? LIFESTYLE_META.comfortable;
+              const desc = safeGet(LIFESTYLE_DESC, tier) ?? '';
               const isCurrent = fin.lifestyleTier === tier;
-              const isDowngrade = meta.rank < LIFESTYLE_META[fin.lifestyleTier].rank;
+              const isDowngrade = meta.rank < currentLifestyleMeta.rank;
               return (
                 <button
                   key={tier}
                   type="button"
                   disabled={isCurrent}
                   onClick={() => setLifestyle(tier)}
-                  className="text-left rounded-xl border p-3.5 space-y-1.5 transition-all cursor-pointer disabled:cursor-default"
+                  className="text-left rounded-xl border p-3.5 space-y-1.5 transition-all cursor-pointer disabled:cursor-default hover:bg-[var(--bg-hover)] disabled:hover:bg-transparent"
                   style={{
                     backgroundColor: isCurrent
-                      ? 'color-mix(in srgb, var(--accent-gold) 14%, var(--bg-elevated))'
-                      : 'var(--bg-elevated)',
-                    borderColor: isCurrent
-                      ? 'var(--accent-gold)'
-                      : 'var(--border-subtle)',
+                      ? 'color-mix(in srgb, var(--accent-gold) 12%, var(--bg-surface))'
+                      : 'var(--bg-surface)',
+                    borderColor: isCurrent ? 'var(--accent-gold)' : 'var(--border-subtle)',
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-black" style={{ color: isCurrent ? 'var(--accent-gold)' : 'var(--text-primary)' }}>
+                    <span
+                      className="text-sm font-black"
+                      style={{ color: isCurrent ? 'var(--accent-gold)' : 'var(--text-primary)' }}
+                    >
                       {meta.label}
                     </span>
                     {isCurrent ? (
-                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-gold)' }}>当前档位</span>
+                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-gold)' }}>
+                        当前档位
+                      </span>
                     ) : isDowngrade ? (
-                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-crimson)' }}>降档扣士气</span>
+                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-crimson)' }}>
+                        降档扣士气
+                      </span>
                     ) : (
-                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-emerald)' }}>升级消费</span>
+                      <span className="text-[10px] font-bold" style={{ color: 'var(--accent-emerald)' }}>
+                        升级消费
+                      </span>
                     )}
                   </div>
                   <p className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                    {LIFESTYLE_DESC[tier]}
+                    {desc}
                   </p>
-                  <div className="pt-1 text-[10px] font-semibold tabular-nums flex flex-wrap gap-x-2" style={{ color: 'var(--text-muted)' }}>
+                  <div
+                    className="pt-1 text-[10px] font-semibold tabular-nums flex flex-wrap gap-x-2"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
                     <span>涨粉 ×{meta.followerMult}</span>
                     <span>代言 ×{meta.sponsorMult}</span>
                     <span>底线 ≥{formatMoney(meta.minWeeklyFloor)}</span>
@@ -1795,41 +2227,76 @@ export const ContractTransferTab: React.FC = () => {
           </div>
         </div>
 
-        {/* Private Staff Quick Upgrades */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-          {STAFF_META.map((st) => {
-            const lvl = fin.privateStaff[st.field];
+        {/* Private Staff Quick Upgrades (Hairline-divided 3 columns) */}
+        <div
+          className="grid grid-cols-1 md:grid-cols-3 border-t pt-4 gap-4 md:gap-0 md:divide-x"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          {STAFF_META.map((st, idx) => {
+            const rawLvl = fin.privateStaff?.[st.field];
+            const validLvl = isValidStaffLevel(rawLvl);
+            const lvl = normalizeStaffLevel(rawLvl);
             const isMax = lvl >= 3;
-            const nextCost = lvl === 3 ? 0 : PRIVATE_STAFF_UPGRADE_COSTS[st.type][lvl];
-            const curFee = PRIVATE_STAFF_WEEKLY_FEES[st.type][lvl];
+            const nextCost = getStaffUpgradeCost(st.type, rawLvl);
+            const curFee = getStaffWeeklyFee(st.type, rawLvl);
+            const canUpgrade =
+              validLvl && !isMax && Number.isFinite(fin.balance) && fin.balance >= nextCost;
             return (
               <div
                 key={st.type}
-                className="rounded-xl border p-3.5 flex flex-col justify-between gap-2.5"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                className={`flex flex-col justify-between gap-2.5 ${
+                  idx === 0 ? 'md:pr-4' : idx === 1 ? 'md:px-4' : 'md:pl-4'
+                }`}
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-xs sm:text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                    <span
+                      className="text-xs sm:text-sm font-bold flex items-center gap-1.5"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
                       <Banknote className="h-3.5 w-3.5" style={{ color: 'var(--accent-emerald)' }} />
                       {st.label}
                     </span>
-                    <span className="rounded px-1.5 py-0.5 text-[10px] font-black tabular-nums" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--accent-gold)' }}>
+                    <span
+                      className="rounded border px-1.5 py-0.5 text-[10px] font-black tabular-nums"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--accent-gold)',
+                      }}
+                    >
                       Lv.{lvl} / 3
                     </span>
                   </div>
-                  <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{st.desc}</p>
+                  <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    {st.desc}
+                  </p>
                 </div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                     周薪维护：{formatWage(curFee)}
                   </span>
                   <button
                     type="button"
-                    disabled={isMax || fin.balance < nextCost}
-                    onClick={() => upgradeStaff(st.type)}
-                    className="rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    style={{ backgroundColor: 'var(--accent-emerald)', color: '#06150e' }}
+                    disabled={!canUpgrade}
+                    onClick={() => {
+                      if (validLvl) upgradeStaff(st.type);
+                    }}
+                    className={
+                      canUpgrade
+                        ? 'cta-stadium rounded-lg px-2.5 py-1 text-[11px] font-black cursor-pointer'
+                        : 'rounded-lg border px-2.5 py-1 text-[11px] font-bold opacity-50 cursor-not-allowed'
+                    }
+                    style={
+                      canUpgrade
+                        ? undefined
+                        : {
+                            backgroundColor: 'var(--bg-elevated)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
                   >
                     {isMax ? '已满级' : `升级 ${formatMoney(nextCost)}`}
                   </button>

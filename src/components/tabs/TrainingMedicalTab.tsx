@@ -41,11 +41,12 @@ import {
   PRIVATE_STAFF_WEEKLY_FEES,
   type PrivateStaffType,
 } from '../../engine/contractAndTransfer';
+import { safeGet } from '../../engine/safeLookup';
 import { AcwrGauge } from '../common/AcwrGauge';
 import { BodyInjuryMap } from '../common/BodyInjuryMap';
 
 // ============================================================================
-// Metadata & Config
+// Metadata, Safe Fallbacks & Config
 // ============================================================================
 
 const TRAINING_FOCUS_ORDER: TrainingFocus[] = [
@@ -59,15 +60,14 @@ const TRAINING_FOCUS_ORDER: TrainingFocus[] = [
   'recovery',
 ];
 
-const FOCUS_META: Record<
-  TrainingFocus,
-  {
-    desc: string;
-    gkDesc?: string;
-    accent: string;
-    icon: React.FC<{ className?: string; style?: React.CSSProperties }>;
-  }
-> = {
+interface FocusMetaEntry {
+  desc: string;
+  gkDesc?: string;
+  accent: string;
+  icon: React.FC<{ className?: string; style?: React.CSSProperties }>;
+}
+
+const FOCUS_META: Record<TrainingFocus, FocusMetaEntry> = {
   pace: {
     desc: '冲刺启动与折返爆发，拉开纵深空间',
     gkDesc: '侧扑腾空与爆发移动，拓展门线覆盖面',
@@ -147,6 +147,15 @@ const SEVERITY_META: Record<InjurySeverity, { label: string; accent: string }> =
   catastrophic: { label: '毁灭性重伤', accent: 'var(--accent-crimson)' },
 };
 
+const DEFAULT_SEVERITY_META = { label: '伤病', accent: 'var(--accent-amber)' };
+const DEFAULT_BODY_PART_META = { label: '未知部位', zone: 'core' as const };
+const DEFAULT_SQUAD_STATUS_META = {
+  label: '一线队成员',
+  expectedStartRatio: 0.5,
+  rank: 3,
+  wageWeight: 1,
+};
+
 const STAFF_CARDS: {
   type: PrivateStaffType;
   levelKey: 'physioLevel' | 'fitnessCoachLevel' | 'prTeamLevel';
@@ -210,14 +219,20 @@ export const TrainingMedicalTab: React.FC = () => {
 
   const problemParts = useMemo(() => {
     if (!game) return [];
-    const entries = Object.entries(game.player.medical.bodyPartHistory) as [
+    const rawHistory = game.player.medical.bodyPartHistory ?? {};
+    const entries = Object.entries(rawHistory).filter(
+      ([part, hist]) =>
+        Boolean(safeGet(BODY_PART_META, part)) &&
+        hist !== null &&
+        typeof hist === 'object',
+    ) as [
       BodyPart,
       (typeof game.player.medical.bodyPartHistory)[BodyPart],
     ][];
     return entries
       .filter(([part, hist]) => {
         const isCurrent = game.player.medical.activeInjury?.bodyPart === part;
-        const hasPenalty = Object.values(hist.permanentPenalty).some(
+        const hasPenalty = Object.values(hist.permanentPenalty ?? {}).some(
           (v) => typeof v === 'number' && v !== 0,
         );
         return isCurrent || hist.count > 0 || hist.chronicRisk > 0 || hasPenalty;
@@ -261,6 +276,13 @@ export const TrainingMedicalTab: React.FC = () => {
   };
 
   const activeInjury = med.activeInjury;
+  const activeSeverityMeta = activeInjury
+    ? safeGet(SEVERITY_META, activeInjury.severity) ?? DEFAULT_SEVERITY_META
+    : DEFAULT_SEVERITY_META;
+  const activeBodyPartMeta = activeInjury
+    ? safeGet(BODY_PART_META, activeInjury.bodyPart) ?? DEFAULT_BODY_PART_META
+    : DEFAULT_BODY_PART_META;
+
   const isHighAcwr = med.acwr > 1.5;
   const isCautionAcwr = med.acwr >= 1.3 && med.acwr <= 1.5;
   const isRiskyCombo =
@@ -275,7 +297,8 @@ export const TrainingMedicalTab: React.FC = () => {
   const actualAppRatio = player.currentSeasonStats.appearances / playedFixturesCount;
   const isFreeAgent = getRegisteredClubId(player) === null || Boolean(player.isFreeAgent);
   const pendingSuspensions = getPendingSuspensionSummary(player);
-  const promisedMeta = SQUAD_STATUS_META[player.contract.squadStatus];
+  const promisedMeta =
+    safeGet(SQUAD_STATUS_META, player.contract.squadStatus) ?? DEFAULT_SQUAD_STATUS_META;
   const appearanceHealth =
     actualAppRatio >= 0.7
       ? { label: '成长主权充沛', accent: 'var(--accent-emerald)' }
@@ -283,7 +306,12 @@ export const TrainingMedicalTab: React.FC = () => {
         ? { label: '成长节奏稳定', accent: 'var(--accent-sky)' }
         : { label: '出场偏少·成长受限', accent: 'var(--accent-amber)' };
 
-  const activeIntensityMeta = TRAINING_INTENSITY_META[player.trainingIntensity];
+  const activeIntensityMeta =
+    safeGet(TRAINING_INTENSITY_META, player.trainingIntensity) ??
+    TRAINING_INTENSITY_META.standard;
+  const activeIntensityStyle =
+    safeGet(INTENSITY_STYLE, player.trainingIntensity) ?? INTENSITY_STYLE.standard;
+  const activeFocusLabel = safeGet(focusLabelMap, player.trainingFocus) ?? '战术磨合';
 
   // Forecast load trend for the next 1-2 weeks
   const upcomingWeekMatches = game.fixtures.filter(
@@ -311,31 +339,36 @@ export const TrainingMedicalTab: React.FC = () => {
     Object.entries(med.permanentLoss ?? {}) as [keyof typeof attrLabels, number | undefined][]
   ).filter(([, val]) => typeof val === 'number' && val > 0);
 
+  const healthyStatusAccent = isHighAcwr
+    ? 'var(--accent-crimson)'
+    : isCautionAcwr
+      ? 'var(--accent-amber)'
+      : 'var(--accent-emerald)';
+
   return (
-    <div className="flex flex-col gap-4 pb-6">
+    <div className="flex flex-col gap-5 pb-6 animate-stage-in">
       {/* ====================================================================
-          1. SCIENTIFIC LOAD & INJURY DASHBOARD (ACWR + Current Status Card)
+          1. SCIENTIFIC LOAD & INJURY DASHBOARD (.glass-hud Hero Pair)
       ==================================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-4 items-stretch">
         <AcwrGauge medical={med} />
 
         <div className="flex flex-col gap-4">
-          {/* Current Injury / Recovery Hero Card */}
+          {/* Current Injury / Recovery Hero Card (.glass-hud) */}
           <section
-            className="rounded-2xl border p-4 flex flex-col gap-3 flex-1 justify-between"
+            className="glass-hud rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 flex-1 justify-between"
             style={{
-              backgroundColor: 'var(--bg-surface)',
               borderColor: activeInjury
                 ? 'color-mix(in srgb, var(--accent-crimson) 48%, transparent)'
                 : med.rehabObservationWeeks > 0
                   ? 'color-mix(in srgb, var(--accent-amber) 42%, transparent)'
-                  : 'color-mix(in srgb, var(--accent-emerald) 30%, var(--border-subtle))',
+                  : 'color-mix(in srgb, var(--accent-emerald) 30%, var(--glass-border))',
             }}
           >
             {activeInjury ? (
               <>
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
                       className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
                       style={{
@@ -345,66 +378,61 @@ export const TrainingMedicalTab: React.FC = () => {
                     >
                       <AlertTriangle className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10.5px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-crimson)' }}>
                         当前伤病状态 · 伤停康复中
                       </div>
-                      <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                      <h3 className="text-base font-extrabold truncate" style={{ color: 'var(--text-primary)' }}>
                         {activeInjury.name}
                       </h3>
                     </div>
                   </div>
                   <span
-                    className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border shrink-0"
+                    className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border shrink-0"
                     style={{
-                      color: SEVERITY_META[activeInjury.severity].accent,
-                      backgroundColor: `color-mix(in srgb, ${SEVERITY_META[activeInjury.severity].accent} 14%, transparent)`,
-                      borderColor: `color-mix(in srgb, ${SEVERITY_META[activeInjury.severity].accent} 38%, transparent)`,
+                      color: activeSeverityMeta.accent,
+                      backgroundColor: `color-mix(in srgb, ${activeSeverityMeta.accent} 14%, transparent)`,
+                      borderColor: `color-mix(in srgb, ${activeSeverityMeta.accent} 38%, transparent)`,
                     }}
                   >
-                    {SEVERITY_META[activeInjury.severity].label}
+                    {activeSeverityMeta.label}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div
-                    className="rounded-xl border px-3 py-2"
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
+                {/* Hairline-divided injury readout */}
+                <div
+                  className="grid grid-cols-2 border-y py-2.5"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="pr-3">
                     <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                       受伤部位
                     </div>
-                    <div className="text-xs font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>
-                      {BODY_PART_META[activeInjury.bodyPart].label}
+                    <div className="text-xs font-bold mt-1" style={{ color: 'var(--text-primary)' }}>
+                      {activeBodyPartMeta.label}
                     </div>
                   </div>
                   <div
-                    className="rounded-xl border px-3 py-2"
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
+                    className="pl-3 border-l"
+                    style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                       预计剩余
                     </div>
-                    <div className="text-sm font-black tabular-nums mt-0.5" style={{ color: 'var(--accent-crimson)' }}>
+                    <div className="font-display text-xl font-bold leading-none tabular-nums mt-1" style={{ color: 'var(--accent-crimson)' }}>
                       {activeInjury.weeksRemaining} 周
                     </div>
                   </div>
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between text-[11px] mb-1 tabular-nums">
+                  <div className="flex items-baseline justify-between text-[11px] mb-1.5">
                     <span style={{ color: 'var(--text-secondary)' }}>康复进度</span>
-                    <span style={{ color: 'var(--text-primary)' }}>
+                    <span className="font-display text-sm font-bold leading-none tabular-nums" style={{ color: 'var(--text-primary)' }}>
                       {Math.max(0, activeInjury.totalWeeks - activeInjury.weeksRemaining)} / {activeInjury.totalWeeks} 周
                     </span>
                   </div>
-                  <div className="h-2.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-elevated)' }}>
+                  <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-elevated)' }}>
                     <div
                       className="h-full rounded-full transition-all duration-300"
                       style={{
@@ -424,14 +452,14 @@ export const TrainingMedicalTab: React.FC = () => {
                 </div>
 
                 <div
-                  className="rounded-xl border px-3 py-2 text-xs flex items-center gap-2"
+                  className="rounded-xl border-l-2 px-3 py-2 text-xs flex items-center gap-2"
                   style={{
                     backgroundColor: activeInjury.canPlayWithInjection
                       ? 'color-mix(in srgb, var(--accent-amber) 11%, transparent)'
                       : 'color-mix(in srgb, var(--accent-crimson) 11%, transparent)',
-                    borderColor: activeInjury.canPlayWithInjection
-                      ? 'color-mix(in srgb, var(--accent-amber) 35%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-crimson) 35%, transparent)',
+                    borderLeftColor: activeInjury.canPlayWithInjection
+                      ? 'var(--accent-amber)'
+                      : 'var(--accent-crimson)',
                     color: activeInjury.canPlayWithInjection
                       ? 'var(--accent-amber)'
                       : 'var(--accent-crimson)',
@@ -448,7 +476,7 @@ export const TrainingMedicalTab: React.FC = () => {
             ) : med.rehabObservationWeeks > 0 ? (
               <>
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
                       className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
                       style={{
@@ -458,17 +486,17 @@ export const TrainingMedicalTab: React.FC = () => {
                     >
                       <Activity className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10.5px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-amber)' }}>
                         复出观察期 · 脆弱窗口
                       </div>
                       <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
-                        伤愈归队第 {med.rehabObservationWeeks} 周倒计时
+                        伤愈归队第 <span className="font-display tabular-nums">{med.rehabObservationWeeks}</span> 周倒计时
                       </h3>
                     </div>
                   </div>
                   <span
-                    className="px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums border"
+                    className="px-2.5 py-0.5 rounded-full text-[11px] font-display font-bold tabular-nums border shrink-0"
                     style={{
                       color: 'var(--accent-amber)',
                       backgroundColor: 'color-mix(in srgb, var(--accent-amber) 14%, transparent)',
@@ -486,21 +514,20 @@ export const TrainingMedicalTab: React.FC = () => {
                 </p>
 
                 <div
-                  className="rounded-xl border px-3 py-2 text-[11.5px] flex items-center gap-2"
+                  className="pt-2.5 border-t text-[11.5px] flex items-center gap-2"
                   style={{
-                    backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-secondary)',
                   }}
                 >
                   <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-emerald)' }} />
-                  度过观察期后，旧伤部位急性复发风险将回归正常水平。
+                  <span>度过观察期后，旧伤部位急性复发风险将回归正常水平。</span>
                 </div>
               </>
             ) : (
               <>
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
                       className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
                       style={{
@@ -510,7 +537,7 @@ export const TrainingMedicalTab: React.FC = () => {
                     >
                       <CheckCircle2 className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10.5px] font-bold uppercase tracking-wider" style={{ color: 'var(--accent-emerald)' }}>
                         健康状态 · 可正常出战
                       </div>
@@ -520,15 +547,11 @@ export const TrainingMedicalTab: React.FC = () => {
                     </div>
                   </div>
                   <span
-                    className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+                    className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border shrink-0"
                     style={{
-                      color: isHighAcwr
-                        ? 'var(--accent-crimson)'
-                        : isCautionAcwr
-                          ? 'var(--accent-amber)'
-                          : 'var(--accent-emerald)',
-                      backgroundColor: 'var(--bg-elevated)',
-                      borderColor: 'var(--border-subtle)',
+                      color: healthyStatusAccent,
+                      backgroundColor: `color-mix(in srgb, ${healthyStatusAccent} 13%, transparent)`,
+                      borderColor: `color-mix(in srgb, ${healthyStatusAccent} 36%, transparent)`,
                     }}
                   >
                     {isHighAcwr ? '负荷过载' : isCautionAcwr ? '注意轮换' : '随时待命'}
@@ -537,28 +560,44 @@ export const TrainingMedicalTab: React.FC = () => {
 
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   身体机能良好，可承接全队合练与正式比赛负荷。将 ACWR 控制在
-                  <strong className="tabular-nums" style={{ color: 'var(--accent-emerald)' }}> 0.8–1.3 </strong>
+                  <strong className="font-display tabular-nums text-sm mx-1" style={{ color: 'var(--accent-emerald)' }}>0.8–1.3</strong>
                   甜区，即可兼顾属性成长与长期出勤率。
                 </p>
 
-                <div className="grid grid-cols-3 gap-2">
+                {/* Hairline-divided 3-KPI readout inside glass card */}
+                <div
+                  className="grid grid-cols-3 border-t pt-3 text-center"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
                   {[
-                    { label: '当前体能', value: Math.round(med.condition), accent: med.condition >= 75 ? 'var(--accent-emerald)' : 'var(--accent-amber)' },
-                    { label: '竞技状态', value: Math.round(med.sharpness), accent: 'var(--accent-sky)' },
-                    { label: '打封闭史', value: `${med.injectionsTaken}次`, accent: med.injectionsTaken > 0 ? 'var(--accent-amber)' : 'var(--text-primary)' },
-                  ].map((k) => (
+                    {
+                      label: '当前体能',
+                      value: `${Math.round(med.condition)}`,
+                      accent: med.condition >= 75 ? 'var(--accent-emerald)' : 'var(--accent-amber)',
+                    },
+                    {
+                      label: '竞技状态',
+                      value: `${Math.round(med.sharpness)}`,
+                      accent: 'var(--accent-sky)',
+                    },
+                    {
+                      label: '打封闭史',
+                      value: `${med.injectionsTaken}次`,
+                      accent: med.injectionsTaken > 0 ? 'var(--accent-amber)' : 'var(--text-primary)',
+                    },
+                  ].map((k, idx) => (
                     <div
                       key={k.label}
-                      className="rounded-xl border px-2.5 py-2 text-center"
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        borderColor: 'var(--border-subtle)',
-                      }}
+                      className={`px-2 ${idx > 0 ? 'border-l' : ''}`}
+                      style={idx > 0 ? { borderColor: 'var(--border-subtle)' } : undefined}
                     >
                       <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                         {k.label}
                       </div>
-                      <div className="text-sm font-black tabular-nums mt-0.5" style={{ color: k.accent }}>
+                      <div
+                        className="font-display text-xl font-bold leading-none tabular-nums mt-1"
+                        style={{ color: k.accent }}
+                      >
                         {k.value}
                       </div>
                     </div>
@@ -568,23 +607,26 @@ export const TrainingMedicalTab: React.FC = () => {
             )}
           </section>
 
-          {/* Growth Tip Card: Playing Time Governs Growth */}
+          {/* Growth Tip Card: Matte Surface + Hairline KPI Row */}
           <section
-            className="rounded-2xl border p-4 flex flex-col gap-2.5"
+            className="rounded-2xl border p-4 sm:p-5 flex flex-col gap-3"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
             }}
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent-gold)' }} />
-                <h3 className="text-xs font-bold tracking-wider uppercase" style={{ color: 'var(--text-secondary)' }}>
+            <div
+              className="flex items-center justify-between gap-2 pb-2.5 border-b"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <TrendingUp className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-gold)' }} />
+                <h3 className="text-xs font-bold tracking-wider uppercase truncate" style={{ color: 'var(--text-secondary)' }}>
                   成长机制 · 出场时间决定成长主权
                 </h3>
               </div>
               <span
-                className="px-2 py-0.5 rounded-full text-[10.5px] font-bold"
+                className="px-2 py-0.5 rounded-full text-[10.5px] font-bold shrink-0"
                 style={{
                   color: appearanceHealth.accent,
                   backgroundColor: `color-mix(in srgb, ${appearanceHealth.accent} 14%, transparent)`,
@@ -600,39 +642,47 @@ export const TrainingMedicalTab: React.FC = () => {
               长期枯坐板凳即使魔鬼加练，收益也会大幅缩水。
             </p>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            <div
+              className="grid grid-cols-2 sm:grid-cols-4 border-t pt-3 gap-y-2.5 text-center"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
               {[
                 {
                   label: '本季出场',
                   value: `${player.currentSeasonStats.appearances}场`,
+                  isNumeric: true,
                 },
                 {
                   label: '首发次数',
                   value: `${player.currentSeasonStats.starts}次`,
+                  isNumeric: true,
                 },
                 {
                   label: '当前首发率',
                   value: `${Math.round(actualStartRatio * 100)}%`,
                   accent: appearanceHealth.accent,
+                  isNumeric: true,
                 },
                 {
                   label: '承诺地位',
                   value: isFreeAgent ? '无（自由身）' : promisedMeta.label,
+                  isNumeric: false,
                 },
-              ].map((cell) => (
+              ].map((cell, idx) => (
                 <div
                   key={cell.label}
-                  className="rounded-lg border px-2 py-1.5"
-                  style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: 'var(--border-subtle)',
-                  }}
+                  className={`px-2 ${idx % 2 === 1 ? 'border-l' : ''} ${idx >= 2 ? 'sm:border-l' : ''}`}
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
-                  <div className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                     {cell.label}
                   </div>
                   <div
-                    className="text-xs font-extrabold tabular-nums mt-0.5"
+                    className={
+                      cell.isNumeric
+                        ? 'font-display text-lg font-bold leading-tight tabular-nums mt-0.5'
+                        : 'text-xs font-extrabold mt-1'
+                    }
                     style={{ color: cell.accent ?? 'var(--text-primary)' }}
                   >
                     {cell.value}
@@ -648,16 +698,17 @@ export const TrainingMedicalTab: React.FC = () => {
       {pendingSuspensions.length > 0 && (
         <section
           aria-label="纪律停赛警示"
-          className="rounded-2xl border px-4 py-3 flex flex-wrap items-start justify-between gap-2.5 text-xs"
+          className="rounded-2xl border border-l-2 px-4 py-3 flex flex-wrap items-start justify-between gap-2.5 text-xs"
           style={{
-            backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-surface))',
-            borderColor: 'color-mix(in srgb, var(--accent-crimson) 42%, transparent)',
+            backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 9%, var(--bg-surface))',
+            borderColor: 'color-mix(in srgb, var(--accent-crimson) 34%, var(--border-subtle))',
+            borderLeftColor: 'var(--accent-crimson)',
             color: 'var(--accent-crimson)',
           }}
         >
           <div className="flex items-start gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="space-y-0.5 min-w-0">
+            <div className="space-y-1 min-w-0">
               <div className="font-extrabold">当前处于纪律停赛状态</div>
               <div className="text-[11.5px] opacity-90 flex flex-wrap items-center gap-1.5">
                 {pendingSuspensions.map((s) => (
@@ -665,15 +716,15 @@ export const TrainingMedicalTab: React.FC = () => {
                     key={s.bucket}
                     className="px-2 py-0.5 rounded-full font-bold tabular-nums"
                     style={{
-                      backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 16%, transparent)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 15%, transparent)',
                     }}
                   >
-                    {s.label} 停赛剩余 {s.games} 场
+                    {s.label} 停赛剩余 <span className="font-display">{s.games}</span> 场
                   </span>
                 ))}
               </div>
               {player.discipline?.lastDismissalNote && (
-                <div className="text-[11px] opacity-80 break-words">
+                <div className="text-[11px] opacity-85 break-words">
                   最近记录：{player.discipline.lastDismissalNote}
                 </div>
               )}
@@ -686,16 +737,19 @@ export const TrainingMedicalTab: React.FC = () => {
       )}
 
       {/* ====================================================================
-          2. WEEKLY TRAINING PLAN MATRIX (8 Focus Modules + 4 Intensities)
+          2. WEEKLY TRAINING PLAN MATRIX (Matte --bg-surface + Hairlines)
       ==================================================================== */}
       <section
-        className="rounded-2xl border p-4 flex flex-col gap-4"
+        className="rounded-2xl border p-4 sm:p-5 flex flex-col gap-4"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <div>
             <h3 className="text-xs font-bold tracking-wider uppercase" style={{ color: 'var(--text-secondary)' }}>
               周度训练计划矩阵
@@ -703,17 +757,17 @@ export const TrainingMedicalTab: React.FC = () => {
             <p className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
               当前方案：
               <strong style={{ color: 'var(--text-primary)' }}>
-                {focusLabelMap[player.trainingFocus]}
+                {activeFocusLabel}
               </strong>
               {' · '}
-              <strong style={{ color: INTENSITY_STYLE[player.trainingIntensity].accent }}>
+              <strong style={{ color: activeIntensityStyle.accent }}>
                 {activeIntensityMeta.label}
               </strong>
               {isGK ? '（已自动切换为门将专属训练项）' : ''}
             </p>
           </div>
           <span
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums border"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border"
             style={{
               backgroundColor: 'var(--bg-elevated)',
               borderColor: 'var(--border-subtle)',
@@ -721,21 +775,27 @@ export const TrainingMedicalTab: React.FC = () => {
             }}
           >
             <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent-gold)' }} />
-            成长系数 ×{activeIntensityMeta.growthMult.toFixed(2)}
+            <span>成长系数</span>
+            <span className="font-display text-sm font-bold leading-none tabular-nums" style={{ color: 'var(--accent-gold)' }}>
+              ×{activeIntensityMeta.growthMult.toFixed(2)}
+            </span>
           </span>
         </div>
 
         {/* Scientific High-ACWR Warning Banner */}
         {(isHighAcwr || isCautionAcwr || isRiskyCombo) && (
           <div
-            className="rounded-xl border px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+            className="rounded-xl border border-l-2 px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
             style={{
               backgroundColor: isHighAcwr || isRiskyCombo
-                ? 'color-mix(in srgb, var(--accent-crimson) 10%, var(--bg-elevated))'
-                : 'color-mix(in srgb, var(--accent-amber) 10%, var(--bg-elevated))',
+                ? 'color-mix(in srgb, var(--accent-crimson) 9%, var(--bg-surface))'
+                : 'color-mix(in srgb, var(--accent-amber) 9%, var(--bg-surface))',
               borderColor: isHighAcwr || isRiskyCombo
-                ? 'color-mix(in srgb, var(--accent-crimson) 42%, transparent)'
-                : 'color-mix(in srgb, var(--accent-amber) 42%, transparent)',
+                ? 'color-mix(in srgb, var(--accent-crimson) 32%, var(--border-subtle))'
+                : 'color-mix(in srgb, var(--accent-amber) 32%, var(--border-subtle))',
+              borderLeftColor: isHighAcwr || isRiskyCombo
+                ? 'var(--accent-crimson)'
+                : 'var(--accent-amber)',
               color: isHighAcwr || isRiskyCombo
                 ? 'var(--accent-crimson)'
                 : 'var(--accent-amber)',
@@ -755,31 +815,32 @@ export const TrainingMedicalTab: React.FC = () => {
           </div>
         )}
 
-        {/* 8 Training Focus Cards */}
+        {/* 8 Training Focus Modules */}
         <div>
-          <div className="text-[11px] font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+          <div className="text-[11px] font-semibold mb-2.5" style={{ color: 'var(--text-secondary)' }}>
             1. 选择主攻模块（点击即时生效）
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {TRAINING_FOCUS_ORDER.map((focus) => {
-              const meta = FOCUS_META[focus];
+              const meta = safeGet(FOCUS_META, focus) ?? FOCUS_META.tactical;
               const Icon = meta.icon;
               const selected = player.trainingFocus === focus;
               const desc = isGK && meta.gkDesc ? meta.gkDesc : meta.desc;
+              const label = safeGet(focusLabelMap, focus) ?? focus;
 
               return (
                 <button
                   key={focus}
                   type="button"
                   onClick={() => updateTrainingPlan(focus, player.trainingIntensity)}
-                  className="text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col gap-2 hover:-translate-y-0.5"
+                  className="text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col gap-2 hover:bg-[var(--bg-elevated)]"
                   style={{
                     backgroundColor: selected
-                      ? `color-mix(in srgb, ${meta.accent} 12%, var(--bg-elevated))`
-                      : 'var(--bg-elevated)',
+                      ? `color-mix(in srgb, ${meta.accent} 10%, var(--bg-surface))`
+                      : 'transparent',
                     borderColor: selected ? meta.accent : 'var(--border-subtle)',
                     boxShadow: selected
-                      ? `0 0 0 1px color-mix(in srgb, ${meta.accent} 32%, transparent)`
+                      ? `inset 0 0 0 1px color-mix(in srgb, ${meta.accent} 28%, transparent)`
                       : 'none',
                   }}
                 >
@@ -787,7 +848,7 @@ export const TrainingMedicalTab: React.FC = () => {
                     <span
                       className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
                       style={{
-                        backgroundColor: `color-mix(in srgb, ${meta.accent} 16%, transparent)`,
+                        backgroundColor: `color-mix(in srgb, ${meta.accent} 15%, transparent)`,
                         color: meta.accent,
                       }}
                     >
@@ -795,10 +856,11 @@ export const TrainingMedicalTab: React.FC = () => {
                     </span>
                     {selected && (
                       <span
-                        className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                        className="px-2 py-0.5 rounded-full text-[10px] font-bold border"
                         style={{
-                          backgroundColor: meta.accent,
-                          color: '#09110c',
+                          color: meta.accent,
+                          backgroundColor: `color-mix(in srgb, ${meta.accent} 15%, transparent)`,
+                          borderColor: `color-mix(in srgb, ${meta.accent} 40%, transparent)`,
                         }}
                       >
                         当前主攻
@@ -810,7 +872,7 @@ export const TrainingMedicalTab: React.FC = () => {
                       className="text-xs font-extrabold"
                       style={{ color: 'var(--text-primary)' }}
                     >
-                      {focusLabelMap[focus]}
+                      {label}
                     </div>
                     <p
                       className="mt-1 text-[11px] leading-snug"
@@ -825,15 +887,17 @@ export const TrainingMedicalTab: React.FC = () => {
           </div>
         </div>
 
-        {/* 4 Training Intensity Selectors */}
-        <div className="pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-          <div className="text-[11px] font-semibold mb-2" style={{ color: 'var(--text-secondary)' }}>
+        {/* 4 Training Intensity Selectors (hairline internal metrics, zero triple nesting) */}
+        <div className="pt-3.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold mb-2.5" style={{ color: 'var(--text-secondary)' }}>
             2. 选择周训练强度
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {INTENSITY_ORDER.map((intensity) => {
-              const meta = TRAINING_INTENSITY_META[intensity];
-              const style = INTENSITY_STYLE[intensity];
+              const meta =
+                safeGet(TRAINING_INTENSITY_META, intensity) ?? TRAINING_INTENSITY_META.standard;
+              const style =
+                safeGet(INTENSITY_STYLE, intensity) ?? INTENSITY_STYLE.standard;
               const selected = player.trainingIntensity === intensity;
               const isDangerTier =
                 (intensity === 'high' || intensity === 'extreme') &&
@@ -844,16 +908,22 @@ export const TrainingMedicalTab: React.FC = () => {
                   key={intensity}
                   type="button"
                   onClick={() => updateTrainingPlan(player.trainingFocus, intensity)}
-                  className="text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col gap-2"
+                  className="text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col gap-2.5 hover:bg-[var(--bg-elevated)]"
                   style={{
                     backgroundColor: selected
-                      ? `color-mix(in srgb, ${style.accent} 13%, var(--bg-elevated))`
-                      : 'var(--bg-elevated)',
+                      ? `color-mix(in srgb, ${style.accent} 11%, var(--bg-surface))`
+                      : 'transparent',
                     borderColor: selected ? style.accent : 'var(--border-subtle)',
+                    boxShadow: selected
+                      ? `inset 0 0 0 1px color-mix(in srgb, ${style.accent} 28%, transparent)`
+                      : 'none',
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold" style={{ color: selected ? style.accent : 'var(--text-primary)' }}>
+                    <span
+                      className="inline-flex items-center gap-1.5 text-xs font-extrabold"
+                      style={{ color: selected ? style.accent : 'var(--text-primary)' }}
+                    >
                       {intensity === 'extreme' && <Flame className="w-3.5 h-3.5" />}
                       {meta.label}
                     </span>
@@ -862,29 +932,45 @@ export const TrainingMedicalTab: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
-                    <div className="rounded-md py-1" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      <div className="text-[9px]" style={{ color: 'var(--text-muted)' }}>
+                  {/* Clean hairline-divided metric strip */}
+                  <div
+                    className="grid grid-cols-3 border-y py-1.5 text-center"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="px-1">
+                      <div className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
                         负荷
                       </div>
-                      <div className="text-[11px] font-bold" style={{ color: style.accent }}>
+                      <div
+                        className="font-display text-sm font-bold leading-tight tabular-nums mt-0.5"
+                        style={{ color: style.accent }}
+                      >
                         +{meta.loadAdd}
                       </div>
                     </div>
-                    <div className="rounded-md py-1" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      <div className="text-[9px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="px-1 border-l"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
                         成长
                       </div>
-                      <div className="text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                      <div
+                        className="font-display text-sm font-bold leading-tight tabular-nums mt-0.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
                         ×{meta.growthMult.toFixed(2)}
                       </div>
                     </div>
-                    <div className="rounded-md py-1" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                      <div className="text-[9px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="px-1 border-l"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <div className="text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
                         体能
                       </div>
                       <div
-                        className="text-[11px] font-bold"
+                        className="font-display text-sm font-bold leading-tight tabular-nums mt-0.5"
                         style={{
                           color:
                             meta.fatigueDelta > 0
@@ -908,38 +994,35 @@ export const TrainingMedicalTab: React.FC = () => {
           </div>
         </div>
 
-        {/* Compact Next-Week Load Forecast */}
+        {/* Integrated Next-Week Load Forecast Footer (hairline divider, no nested box) */}
         <div
-          className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: `color-mix(in srgb, ${forecastTone.accent} 32%, var(--border-subtle))`,
-          }}
+          className="pt-3.5 border-t flex flex-wrap items-center justify-between gap-2.5 text-xs"
+          style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
             <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
               下周负荷预测
             </span>
             <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              本周待战 <strong>{nextWeekOnlyMatches}</strong> 场 · 未来两周共{' '}
-              <strong>{upcomingWeekMatches}</strong> 场
+              本周待战 <strong className="font-display text-sm" style={{ color: 'var(--text-primary)' }}>{nextWeekOnlyMatches}</strong> 场 · 未来两周共{' '}
+              <strong className="font-display text-sm" style={{ color: 'var(--text-primary)' }}>{upcomingWeekMatches}</strong> 场
             </span>
             <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              预计周负荷 <strong style={{ color: 'var(--text-primary)' }}>{estWeeklyLoad}</strong>
+              预计周负荷 <strong className="font-display text-sm" style={{ color: 'var(--text-primary)' }}>{estWeeklyLoad}</strong>
             </span>
             <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
               预计 ACWR 走向{' '}
-              <strong style={{ color: forecastTone.accent }}>
+              <strong className="font-display text-sm" style={{ color: forecastTone.accent }}>
                 {med.acwr.toFixed(2)} → ~{projectedAcwr.toFixed(2)}
               </strong>
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <span
-              className="px-2 py-0.5 rounded-full text-[10.5px] font-bold border"
+              className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border"
               style={{
                 color: forecastTone.accent,
-                backgroundColor: `color-mix(in srgb, ${forecastTone.accent} 12%, transparent)`,
+                backgroundColor: `color-mix(in srgb, ${forecastTone.accent} 13%, transparent)`,
                 borderColor: `color-mix(in srgb, ${forecastTone.accent} 36%, transparent)`,
               }}
             >
@@ -955,10 +1038,10 @@ export const TrainingMedicalTab: React.FC = () => {
       {/* ====================================================================
           3. INTERACTIVE BODY INJURY HISTORY MAP & CAREER MEDICAL LOG
       ==================================================================== */}
-      <section className="flex flex-col gap-3">
-        {/* Career Medical Summary Strip */}
+      <section className="flex flex-col gap-3.5">
+        {/* Career Medical Summary Strip (single matte bar with hairline dividers) */}
         <div
-          className="rounded-2xl border p-4 grid grid-cols-2 lg:grid-cols-4 gap-2.5"
+          className="rounded-2xl border grid grid-cols-2 lg:grid-cols-4 overflow-hidden"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -989,20 +1072,20 @@ export const TrainingMedicalTab: React.FC = () => {
               unit: '/ 10',
               accent: problemParts.length >= 3 ? 'var(--accent-amber)' : 'var(--accent-emerald)',
             },
-          ].map((kpi) => (
+          ].map((kpi, idx) => (
             <div
               key={kpi.label}
-              className="rounded-xl border px-3 py-2.5"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-subtle)',
-              }}
+              className={`px-4 py-3.5 ${idx % 2 === 1 ? 'border-l' : ''} ${idx >= 2 ? 'border-t lg:border-t-0 lg:border-l' : ''}`}
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
-              <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              <div className="text-[10.5px] font-medium" style={{ color: 'var(--text-muted)' }}>
                 {kpi.label}
               </div>
-              <div className="mt-0.5 flex items-baseline gap-1 tabular-nums">
-                <span className="text-xl font-black leading-none" style={{ color: kpi.accent }}>
+              <div className="mt-1 flex items-baseline gap-1 tabular-nums">
+                <span
+                  className="font-display text-2xl sm:text-[26px] font-bold leading-none tabular-nums"
+                  style={{ color: kpi.accent }}
+                >
                   {kpi.value}
                 </span>
                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -1022,10 +1105,11 @@ export const TrainingMedicalTab: React.FC = () => {
 
         {permanentLossEntries.length > 0 && (
           <div
-            className="rounded-2xl border px-4 py-3 flex flex-wrap items-start gap-2.5 text-xs"
+            className="rounded-2xl border border-l-2 px-4 py-3 flex flex-wrap items-start gap-2.5 text-xs"
             style={{
               backgroundColor: 'color-mix(in srgb, var(--accent-crimson) 8%, var(--bg-surface))',
-              borderColor: 'color-mix(in srgb, var(--accent-crimson) 38%, transparent)',
+              borderColor: 'color-mix(in srgb, var(--accent-crimson) 32%, var(--border-subtle))',
+              borderLeftColor: 'var(--accent-crimson)',
             }}
           >
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent-crimson)' }} />
@@ -1036,19 +1120,22 @@ export const TrainingMedicalTab: React.FC = () => {
               <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 历次重伤或带伤打封闭已对身体上限造成不可逆影响：
                 <span className="ml-1.5 inline-flex flex-wrap gap-1.5 align-middle">
-                  {permanentLossEntries.map(([attrKey, loss]) => (
-                    <span
-                      key={attrKey}
-                      className="px-2 py-0.5 rounded-md font-bold tabular-nums border"
-                      style={{
-                        color: 'var(--accent-crimson)',
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'color-mix(in srgb, var(--accent-crimson) 32%, transparent)',
-                      }}
-                    >
-                      {attrLabels[attrKey]} -{loss}
-                    </span>
-                  ))}
+                  {permanentLossEntries.map(([attrKey, loss]) => {
+                    const attrName = safeGet(attrLabels, attrKey) ?? String(attrKey);
+                    return (
+                      <span
+                        key={attrKey}
+                        className="px-2 py-0.5 rounded-md font-bold tabular-nums border"
+                        style={{
+                          color: 'var(--accent-crimson)',
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'color-mix(in srgb, var(--accent-crimson) 32%, transparent)',
+                        }}
+                      >
+                        {attrName} <span className="font-display">-{loss}</span>
+                      </span>
+                    );
+                  })}
                 </span>
               </p>
             </div>
@@ -1068,23 +1155,24 @@ export const TrainingMedicalTab: React.FC = () => {
             </span>
             {problemParts.map(([part, hist]) => {
               const isCurrent = med.activeInjury?.bodyPart === part;
+              const isSelected = selectedPart === part;
+              const partMeta = safeGet(BODY_PART_META, part) ?? DEFAULT_BODY_PART_META;
+              const tone = isCurrent ? 'var(--accent-crimson)' : 'var(--accent-amber)';
               return (
                 <button
                   key={part}
                   type="button"
                   onClick={() => setSelectedPart(part)}
-                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer tabular-nums"
+                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer tabular-nums transition-colors"
                   style={{
-                    color: isCurrent ? 'var(--accent-crimson)' : 'var(--accent-amber)',
-                    backgroundColor: isCurrent
-                      ? 'color-mix(in srgb, var(--accent-crimson) 12%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-amber) 12%, transparent)',
-                    borderColor: isCurrent
-                      ? 'color-mix(in srgb, var(--accent-crimson) 38%, transparent)'
-                      : 'color-mix(in srgb, var(--accent-amber) 38%, transparent)',
+                    color: tone,
+                    backgroundColor: `color-mix(in srgb, ${tone} ${isSelected ? '20%' : '11%'}, transparent)`,
+                    borderColor: isSelected
+                      ? tone
+                      : `color-mix(in srgb, ${tone} 36%, transparent)`,
                   }}
                 >
-                  {BODY_PART_META[part].label} · {hist.count}次 / {hist.totalWeeksMissed}周
+                  {partMeta.label} · {hist.count}次 / {hist.totalWeeksMissed}周
                 </button>
               );
             })}
@@ -1093,16 +1181,19 @@ export const TrainingMedicalTab: React.FC = () => {
       </section>
 
       {/* ====================================================================
-          4. PRIVATE MEDICAL & SUPPORT TEAM UPGRADES
+          4. PRIVATE MEDICAL & SUPPORT TEAM UPGRADES (Matte + Hairline Columns)
       ==================================================================== */}
       <section
-        className="rounded-2xl border p-4 flex flex-col gap-3.5"
+        className="rounded-2xl border overflow-hidden"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="px-4 sm:px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-2"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <div>
             <h3 className="text-xs font-bold tracking-wider uppercase" style={{ color: 'var(--text-secondary)' }}>
               私人医疗与保障团队
@@ -1115,41 +1206,56 @@ export const TrainingMedicalTab: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold tabular-nums"
             style={{
               backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-strong)',
+              borderColor: 'var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
           >
-            <Wallet className="w-3.5 h-3.5" style={{ color: 'var(--accent-gold)' }} />
-            个人存款：{formatMoney(player.finance.balance)}
+            <Wallet className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-gold)' }} />
+            <span style={{ color: 'var(--text-secondary)' }}>个人存款：</span>
+            <span className="font-display text-sm font-bold leading-none tabular-nums" style={{ color: 'var(--text-primary)' }}>
+              {formatMoney(player.finance.balance)}
+            </span>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {STAFF_CARDS.map((card) => {
+        <div className="grid grid-cols-1 md:grid-cols-3">
+          {STAFF_CARDS.map((card, colIdx) => {
             const Icon = card.icon;
-            const currentLevel = player.finance.privateStaff[card.levelKey];
-            const isMax = currentLevel >= 3;
-            const currentWeeklyFee = PRIVATE_STAFF_WEEKLY_FEES[card.type][currentLevel];
+            const rawLevel = player.finance.privateStaff?.[card.levelKey];
+            const isValidLevel =
+              typeof rawLevel === 'number' &&
+              Number.isInteger(rawLevel) &&
+              rawLevel >= 0 &&
+              rawLevel <= 3;
+            const currentLevel: 0 | 1 | 2 | 3 = isValidLevel ? (rawLevel as 0 | 1 | 2 | 3) : 0;
+            const isMax = currentLevel === 3;
+            const weeklyFees = safeGet(PRIVATE_STAFF_WEEKLY_FEES, card.type);
+            const upgradeCosts = safeGet(PRIVATE_STAFF_UPGRADE_COSTS, card.type);
+            const currentWeeklyFee = weeklyFees?.[currentLevel] ?? 0;
             const nextCost =
               currentLevel === 3
                 ? 0
-                : PRIVATE_STAFF_UPGRADE_COSTS[card.type][currentLevel];
+                : (upgradeCosts?.[currentLevel] ?? 0);
             const nextWeeklyFee =
               currentLevel === 3
                 ? currentWeeklyFee
-                : PRIVATE_STAFF_WEEKLY_FEES[card.type][(currentLevel + 1) as 1 | 2 | 3];
-            const canAfford = !isMax && player.finance.balance >= nextCost;
+                : (weeklyFees?.[(currentLevel + 1) as 1 | 2 | 3] ?? currentWeeklyFee);
+            const canAfford =
+              isValidLevel &&
+              !isMax &&
+              Number.isFinite(player.finance.balance) &&
+              player.finance.balance >= nextCost;
 
             return (
               <div
                 key={card.type}
-                className="rounded-xl border p-4 flex flex-col gap-3"
+                className={`p-4 sm:p-5 flex flex-col gap-3.5 ${colIdx > 0 ? 'border-t md:border-t-0 md:border-l' : ''}`}
                 style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor:
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor:
                     currentLevel > 0
-                      ? `color-mix(in srgb, ${card.accent} 38%, transparent)`
-                      : 'var(--border-subtle)',
+                      ? `color-mix(in srgb, ${card.accent} 4%, var(--bg-surface))`
+                      : 'var(--bg-surface)',
                 }}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -1157,7 +1263,7 @@ export const TrainingMedicalTab: React.FC = () => {
                     <span
                       className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
                       style={{
-                        backgroundColor: `color-mix(in srgb, ${card.accent} 16%, transparent)`,
+                        backgroundColor: `color-mix(in srgb, ${card.accent} 15%, transparent)`,
                         color: card.accent,
                       }}
                     >
@@ -1174,13 +1280,13 @@ export const TrainingMedicalTab: React.FC = () => {
                             className="w-5 h-1.5 rounded-full"
                             style={{
                               backgroundColor:
-                                pip <= currentLevel ? card.accent : 'var(--bg-surface)',
+                                pip <= currentLevel ? card.accent : 'var(--bg-elevated)',
                               border: `1px solid ${pip <= currentLevel ? card.accent : 'var(--border-subtle)'}`,
                             }}
                           />
                         ))}
                         <span
-                          className="ml-1 text-[10.5px] font-bold tabular-nums"
+                          className="ml-1 font-display text-xs font-bold leading-none tabular-nums"
                           style={{ color: card.accent }}
                         >
                           Lv.{currentLevel}
@@ -1194,7 +1300,7 @@ export const TrainingMedicalTab: React.FC = () => {
                   {card.tagline}
                 </p>
 
-                <ul className="space-y-1 text-[11px] flex-1">
+                <ul className="space-y-1.5 text-[11px] flex-1">
                   {card.tiers.map((tierText, idx) => {
                     const unlocked = idx + 1 <= currentLevel;
                     return (
@@ -1218,14 +1324,14 @@ export const TrainingMedicalTab: React.FC = () => {
                 </ul>
 
                 <div
-                  className="pt-2.5 border-t flex items-center justify-between text-[11px] tabular-nums"
+                  className="pt-3 border-t flex items-baseline justify-between text-[11px] tabular-nums"
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <span style={{ color: 'var(--text-muted)' }}>每周维护费</span>
-                  <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                  <span className="font-display text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                     {formatMoney(currentWeeklyFee)} / 周
                     {!isMax && (
-                      <span style={{ color: 'var(--text-muted)' }}>
+                      <span className="font-sans text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
                         {' '}
                         → {formatMoney(nextWeeklyFee)}
                       </span>
@@ -1235,25 +1341,24 @@ export const TrainingMedicalTab: React.FC = () => {
 
                 <button
                   type="button"
-                  disabled={isMax || !canAfford}
-                  onClick={() => upgradeStaff(card.type)}
-                  className="w-full py-2.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all disabled:opacity-45 disabled:cursor-not-allowed hover:opacity-92 tabular-nums"
-                  style={{
-                    backgroundColor: isMax
-                      ? 'var(--bg-surface)'
-                      : canAfford
-                        ? card.accent
-                        : 'var(--bg-surface)',
-                    color: isMax
-                      ? 'var(--text-muted)'
-                      : canAfford
-                        ? '#09110c'
-                        : 'var(--text-muted)',
-                    border:
-                      isMax || !canAfford
-                        ? '1px solid var(--border-subtle)'
-                        : 'none',
+                  disabled={!isValidLevel || isMax || !canAfford}
+                  onClick={() => {
+                    if (isValidLevel) upgradeStaff(card.type);
                   }}
+                  className={
+                    canAfford
+                      ? 'w-full py-2.5 px-3 rounded-xl text-xs font-extrabold cursor-pointer tabular-nums cta-stadium'
+                      : 'w-full py-2.5 px-3 rounded-xl text-xs font-bold border tabular-nums disabled:opacity-60 disabled:cursor-not-allowed'
+                  }
+                  style={
+                    canAfford
+                      ? undefined
+                      : {
+                          backgroundColor: 'var(--bg-elevated)',
+                          color: 'var(--text-muted)',
+                          borderColor: 'var(--border-subtle)',
+                        }
+                  }
                 >
                   {isMax
                     ? '已达顶级配置 (MAX)'
