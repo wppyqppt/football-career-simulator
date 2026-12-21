@@ -914,6 +914,11 @@ export interface KeyMomentChoice {
   signatureTraitId?: string;
   signatureTraitName?: string;
   signatureTraitStage?: 2 | 3; // 2=招牌专属, 3=化境专属
+  /** Wave 11: qualitative mind-game badge (zero numbers/percentages) */
+  mindGameTag?: string;
+  mindGameTone?: TacticalClueTone;
+  /** Wave 11: marks a counter-feint / anti-adaptation play for in-match tactical memory */
+  isCounterFeint?: boolean;
   onSuccess: {
     goal?: boolean;
     assist?: boolean;
@@ -935,6 +940,30 @@ export interface KeyMomentChoice {
     moraleDelta: number;
     commentary: string;
   };
+}
+
+export type TacticalPatternId =
+  | 'direct_finish'
+  | 'playmake_link'
+  | 'dribble_feint'
+  | 'aggressive_duel'
+  | 'composed_read';
+
+export interface MatchTacticalPatternEntry {
+  minute: number;
+  pattern: TacticalPatternId;
+  choiceId: string;
+  succeeded: boolean;
+  wasCounterFeint?: boolean;
+}
+
+export interface MatchTacticalMemory {
+  recentPatterns: MatchTacticalPatternEntry[];
+  anticipatedPattern: TacticalPatternId | null;
+  adaptationLevel: 0 | 1 | 2;
+  feintsSucceeded: number;
+  timesReadByOpponent: number;
+  lastMindGameNote?: string;
 }
 
 export interface KeyMomentPrompt {
@@ -987,6 +1016,8 @@ export interface LiveMatchState {
   dismissedAtMinute?: number | null; // set when sent off (2nd yellow or straight red)
   opponentTacticalProfile?: OpponentTacticalProfile;
   activeInstruction?: TacticalInstructionChoice | null;
+  /** Wave 11: transient in-match tactical adaptation & counter-feint memory (released at FT) */
+  tacticalMemory?: MatchTacticalMemory;
   extraTimePlayed?: boolean;
   penaltyShootout?: { homePen: number; awayPen: number } | null;
   winnerTeamId?: string | null;

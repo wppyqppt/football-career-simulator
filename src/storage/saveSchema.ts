@@ -54,12 +54,15 @@ import type {
   ManagerEntity,
   MatchFixture,
   MatchResult,
+  MatchTacticalMemory,
+  MatchTacticalPatternEntry,
   OpponentTacticalProfile,
   PlayerMatchStats,
   PreMatchMedicalDilemma,
   SeasonStats,
   TacticalContextClue,
   TacticalInstructionChoice,
+  TacticalPatternId,
 } from '../engine/types';
 
 // ============================================================================
@@ -1716,14 +1719,143 @@ export function isValidPendingTraitXpEntry(
   return isPlainObject(raw) && isNonEmptyString(raw.traitId) && isFiniteNumber(raw.amount);
 }
 
-export function isValidKeyMomentChoice(raw: unknown): raw is KeyMomentChoice {
+export const TACTICAL_PATTERN_SET: ReadonlySet<TacticalPatternId> = new Set<TacticalPatternId>([
+  'direct_finish',
+  'playmake_link',
+  'dribble_feint',
+  'aggressive_duel',
+  'composed_read',
+]);
+
+const MAX_TACTICAL_MEMORY_ENTRIES = 8;
+const MAX_MIND_GAME_COUNTER = 8;
+const MAX_MIND_GAME_NOTE_LENGTH = 240;
+
+const MIND_GAME_TAG_TONE_MAP: Readonly<Record<string, 'emerald' | 'amber' | 'crimson' | 'sky'>> =
+  Object.freeze({
+    对手重点布防: 'crimson',
+    对手已有防备: 'amber',
+    尾声防线松动: 'sky',
+    体能窗口微开: 'sky',
+    假动作破局: 'emerald',
+    诱骗反制: 'emerald',
+    变招反制: 'emerald',
+    节奏变化: 'emerald',
+  });
+
+const FORBIDDEN_MIND_GAME_LEAK_RE = /[%％]|internalSuccessProb|hidden\.pa|\b0\.\d+/i;
+
+function isStrictPlainObject(raw: unknown): raw is Record<string, unknown> {
   if (!isPlainObject(raw)) return false;
+  const proto = Object.getPrototypeOf(raw);
+  return proto === Object.prototype || proto === null;
+}
+
+function isValidPairedMindGameBadge(tag: unknown, tone: unknown): boolean {
+  if (tag === undefined && tone === undefined) return true;
+  if (typeof tag !== 'string' || typeof tone !== 'string') return false;
+  const expectedTone = safeGet(MIND_GAME_TAG_TONE_MAP, tag);
+  return expectedTone !== undefined && tone === expectedTone;
+}
+
+function isValidMatchTacticalPatternEntry(raw: unknown): raw is MatchTacticalPatternEntry {
+  if (!isStrictPlainObject(raw)) return false;
   if (
+    !hasOwn(raw, 'minute') ||
+    !hasOwn(raw, 'pattern') ||
+    !hasOwn(raw, 'choiceId') ||
+    !hasOwn(raw, 'succeeded')
+  ) {
+    return false;
+  }
+  return (
+    isFiniteNumber(raw.minute) &&
+    Number.isInteger(raw.minute) &&
+    raw.minute >= 0 &&
+    raw.minute <= 130 &&
+    isEnumValue(raw.pattern, TACTICAL_PATTERN_SET) &&
+    isNonEmptyString(raw.choiceId) &&
+    typeof raw.succeeded === 'boolean' &&
+    (!hasOwn(raw, 'wasCounterFeint') || isOptionalBoolean(raw.wasCounterFeint))
+  );
+}
+
+export function isValidMatchTacticalMemory(raw: unknown): raw is MatchTacticalMemory {
+  if (!isStrictPlainObject(raw)) return false;
+  if (
+    !hasOwn(raw, 'recentPatterns') ||
+    !hasOwn(raw, 'anticipatedPattern') ||
+    !hasOwn(raw, 'adaptationLevel') ||
+    !hasOwn(raw, 'feintsSucceeded') ||
+    !hasOwn(raw, 'timesReadByOpponent')
+  ) {
+    return false;
+  }
+  if (!Array.isArray(raw.recentPatterns) || raw.recentPatterns.length > MAX_TACTICAL_MEMORY_ENTRIES) {
+    return false;
+  }
+  for (let i = 0; i < raw.recentPatterns.length; i += 1) {
+    if (!isValidMatchTacticalPatternEntry(raw.recentPatterns[i])) {
+      return false;
+    }
+  }
+  if (raw.anticipatedPattern !== null && !isEnumValue(raw.anticipatedPattern, TACTICAL_PATTERN_SET)) {
+    return false;
+  }
+  if (raw.adaptationLevel !== 0 && raw.adaptationLevel !== 1 && raw.adaptationLevel !== 2) {
+    return false;
+  }
+  const consistentAdaptation =
+    raw.adaptationLevel === 0
+      ? raw.anticipatedPattern === null
+      : raw.anticipatedPattern !== null;
+  if (!consistentAdaptation) return false;
+  if (
+    !isFiniteNumber(raw.feintsSucceeded) ||
+    !Number.isInteger(raw.feintsSucceeded) ||
+    raw.feintsSucceeded < 0 ||
+    raw.feintsSucceeded > MAX_MIND_GAME_COUNTER
+  ) {
+    return false;
+  }
+  if (
+    !isFiniteNumber(raw.timesReadByOpponent) ||
+    !Number.isInteger(raw.timesReadByOpponent) ||
+    raw.timesReadByOpponent < 0 ||
+    raw.timesReadByOpponent > MAX_MIND_GAME_COUNTER
+  ) {
+    return false;
+  }
+  if (hasOwn(raw, 'lastMindGameNote')) {
+    if (
+      !isOptionalString(raw.lastMindGameNote) ||
+      (raw.lastMindGameNote !== undefined &&
+        (raw.lastMindGameNote.length > MAX_MIND_GAME_NOTE_LENGTH ||
+          FORBIDDEN_MIND_GAME_LEAK_RE.test(raw.lastMindGameNote)))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isValidKeyMomentChoice(raw: unknown): raw is KeyMomentChoice {
+  if (!isStrictPlainObject(raw)) return false;
+  if (
+    !hasOwn(raw, 'id') ||
+    !hasOwn(raw, 'label') ||
+    !hasOwn(raw, 'description') ||
+    !hasOwn(raw, 'oddsLabel') ||
+    !hasOwn(raw, 'internalSuccessProb') ||
+    !hasOwn(raw, 'styleTag') ||
+    !hasOwn(raw, 'statHint') ||
     !isNonEmptyString(raw.id) ||
     typeof raw.label !== 'string' ||
     typeof raw.description !== 'string' ||
     !isEnumValue(raw.oddsLabel, QUALITATIVE_ODDS_SET) ||
     !isFiniteNumber(raw.internalSuccessProb) ||
+    raw.internalSuccessProb < 0 ||
+    raw.internalSuccessProb > 1 ||
     typeof raw.styleTag !== 'string' ||
     typeof raw.statHint !== 'string' ||
     !isOptionalString(raw.riskWarning) ||
@@ -1731,7 +1863,10 @@ export function isValidKeyMomentChoice(raw: unknown): raw is KeyMomentChoice {
     !isOptionalString(raw.signatureTraitName) ||
     (raw.signatureTraitStage !== undefined &&
       raw.signatureTraitStage !== 2 &&
-      raw.signatureTraitStage !== 3)
+      raw.signatureTraitStage !== 3) ||
+    !isValidPairedMindGameBadge(raw.mindGameTag, raw.mindGameTone) ||
+    !isOptionalBoolean(raw.isCounterFeint) ||
+    (raw.isCounterFeint === true && !raw.id.startsWith('feint_'))
   ) {
     return false;
   }
@@ -1763,17 +1898,30 @@ export function isValidKeyMomentChoice(raw: unknown): raw is KeyMomentChoice {
 }
 
 export function isValidKeyMomentPrompt(raw: unknown): raw is KeyMomentPrompt {
-  if (!isPlainObject(raw)) return false;
-  return (
-    isNonEmptyString(raw.id) &&
-    isFiniteNumber(raw.minute) &&
-    typeof raw.title === 'string' &&
-    typeof raw.situation === 'string' &&
-    isValidContextClues(raw.contextClues) &&
-    Array.isArray(raw.choices) &&
-    raw.choices.length > 0 &&
-    raw.choices.every((c) => isValidKeyMomentChoice(c))
-  );
+  if (!isStrictPlainObject(raw)) return false;
+  if (
+    !hasOwn(raw, 'id') ||
+    !hasOwn(raw, 'minute') ||
+    !hasOwn(raw, 'title') ||
+    !hasOwn(raw, 'situation') ||
+    !hasOwn(raw, 'choices') ||
+    !isNonEmptyString(raw.id) ||
+    !isFiniteNumber(raw.minute) ||
+    typeof raw.title !== 'string' ||
+    typeof raw.situation !== 'string' ||
+    !isValidContextClues(raw.contextClues) ||
+    !Array.isArray(raw.choices) ||
+    raw.choices.length === 0
+  ) {
+    return false;
+  }
+  const seenIds = new Set<string>();
+  for (const c of raw.choices) {
+    if (!isValidKeyMomentChoice(c)) return false;
+    if (seenIds.has(c.id)) return false;
+    seenIds.add(c.id);
+  }
+  return true;
 }
 
 export function isValidPreMatchMedicalDilemma(raw: unknown): raw is PreMatchMedicalDilemma {
@@ -2436,6 +2584,12 @@ export function validateSavePayloadForImport(candidate: Record<string, unknown>)
     if (!isValidOptionalOppProfile(live.fixture.opponentTacticalProfile)) {
       throw new Error('存档导入失败：实时比赛赛程对手战术画像 opponentTacticalProfile 字段格式损坏。');
     }
+    if (
+      live.tacticalMemory !== undefined &&
+      !isValidMatchTacticalMemory(live.tacticalMemory)
+    ) {
+      throw new Error('存档导入失败：实时比赛战术记忆 tacticalMemory 字段格式损坏。');
+    }
     // R6-P1-03 + R7-P1-01 + R7-P2: Strict fixtureId check & international live snapshot reconciliation
     if (
       live.fixtureId !== undefined &&
@@ -2750,6 +2904,25 @@ export function sanitizePersistedFieldsOnLoad(state: GameState): void {
           live.pendingMoment.contextClues = rawClues.filter((c) => isValidTacticalClue(c));
         }
       }
+      // Wave 11 (P1-02): Strip malformed optional decorative mind-game fields on load
+      // so a corrupted badge never discards the entire live match checkpoint.
+      if (Array.isArray(live.pendingMoment.choices)) {
+        for (const ch of live.pendingMoment.choices) {
+          if (!isPlainObject(ch)) continue;
+          const chObj = ch as unknown as Record<string, unknown>;
+          if (!isValidPairedMindGameBadge(chObj.mindGameTag, chObj.mindGameTone)) {
+            delete chObj.mindGameTag;
+            delete chObj.mindGameTone;
+          }
+          if (
+            !isOptionalBoolean(chObj.isCounterFeint) ||
+            (chObj.isCounterFeint === true &&
+              (typeof chObj.id !== 'string' || !chObj.id.startsWith('feint_')))
+          ) {
+            delete chObj.isCounterFeint;
+          }
+        }
+      }
     }
     if (!isValidOptionalInstruction(live.activeInstruction)) {
       live.activeInstruction = null;
@@ -2832,6 +3005,12 @@ export function sanitizePersistedFieldsOnLoad(state: GameState): void {
           isValidPendingTraitXpEntry(entry),
         );
       }
+    }
+    if (
+      liveObj.tacticalMemory !== undefined &&
+      !isValidMatchTacticalMemory(liveObj.tacticalMemory)
+    ) {
+      delete liveObj.tacticalMemory;
     }
   }
 

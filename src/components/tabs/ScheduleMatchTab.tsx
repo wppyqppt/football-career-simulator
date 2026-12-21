@@ -59,6 +59,7 @@ import type { AdvanceStopReason } from '../../engine/gameController';
 import { QualitativeBadge } from '../common/QualitativeBadge';
 import { ClubCrest } from '../common/ClubCrest';
 import { safeGet } from '../../engine/safeLookup';
+import { getMindGameHudSummary } from '../../engine/tacticalMindGames';
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 
@@ -588,6 +589,12 @@ export const ScheduleMatchTab: React.FC = () => {
   const liveTacticalDebrief = live
     ? live.tacticalDebrief ?? live.finalResult?.tacticalDebrief ?? null
     : null;
+  const liveMindGameHud = live
+    ? getMindGameHudSummary(live.tacticalMemory, live.minute)
+    : null;
+  const liveMindGameColor = liveMindGameHud
+    ? safeGet(TACTICAL_CLUE_TONE_COLOR, liveMindGameHud.tone) ?? 'var(--accent-sky)'
+    : 'var(--accent-sky)';
   const liveTotalMinutes = live?.extraTimePlayed ? 120 : 90;
   const lastStopMeta = lastAdvanceNotice?.stopReason
     ? safeGet(STOP_REASON_META, lastAdvanceNotice.stopReason)
@@ -1009,6 +1016,68 @@ export const ScheduleMatchTab: React.FC = () => {
             </div>
           </div>
 
+          {/* ---- Wave 11 In-Match Tactical Mind Games Telemetry Strip ---- */}
+          {liveMindGameHud && !live.pendingPreMatchDilemma && (
+            <div
+              data-testid="mind-game-status"
+              className="relative mx-3 sm:mx-4 mb-3 rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+              style={{
+                backgroundColor: `color-mix(in srgb, ${liveMindGameColor} 9%, var(--bg-surface))`,
+                borderColor: `color-mix(in srgb, ${liveMindGameColor} 36%, var(--border-subtle))`,
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shrink-0 whitespace-nowrap"
+                  style={{
+                    color: 'var(--text-primary)',
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: `color-mix(in srgb, ${liveMindGameColor} 50%, var(--border-subtle))`,
+                  }}
+                >
+                  <Zap className="w-3 h-3 shrink-0" style={{ color: liveMindGameColor }} />
+                  {liveMindGameHud.headline}
+                </span>
+                <span
+                  className="text-xs leading-snug min-w-0 break-words"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {liveMindGameHud.detail}
+                </span>
+              </div>
+              {(liveMindGameHud.feintsSucceeded > 0 || liveMindGameHud.timesReadByOpponent > 0) && (
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap tabular-nums">
+                  {liveMindGameHud.feintsSucceeded > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap"
+                      style={{
+                        color: 'var(--text-primary)',
+                        backgroundColor: 'var(--bg-elevated)',
+                        borderColor: 'color-mix(in srgb, var(--accent-emerald) 48%, var(--border-subtle))',
+                      }}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--accent-emerald)' }} />
+                      反制破局 {liveMindGameHud.feintsSucceeded} 次
+                    </span>
+                  )}
+                  {liveMindGameHud.timesReadByOpponent > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap"
+                      style={{
+                        color: 'var(--text-primary)',
+                        backgroundColor: 'var(--bg-elevated)',
+                        borderColor: 'color-mix(in srgb, var(--accent-crimson) 48%, var(--border-subtle))',
+                      }}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: 'var(--accent-crimson)' }} />
+                      被识破 {liveMindGameHud.timesReadByOpponent} 次
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ---- Pre-Match Medical Injection Dilemma ---- */}
           {live.pendingPreMatchDilemma && (
             <div
@@ -1226,6 +1295,13 @@ export const ScheduleMatchTab: React.FC = () => {
                   const isStage2 = choice.signatureTraitStage === 2;
                   const hasSignature = isStage2 || isStage3;
                   const sigColor = isStage3 ? 'var(--accent-gold)' : 'var(--accent-amber)';
+                  const hasMindGameTag =
+                    typeof choice.mindGameTag === 'string' && choice.mindGameTag.trim().length > 0;
+                  const mindGameColor =
+                    (choice.mindGameTone
+                      ? safeGet(TACTICAL_CLUE_TONE_COLOR, choice.mindGameTone)
+                      : undefined) ??
+                    (choice.isCounterFeint ? 'var(--accent-emerald)' : 'var(--accent-sky)');
                   return (
                     <button
                       key={choice.id}
@@ -1235,26 +1311,51 @@ export const ScheduleMatchTab: React.FC = () => {
                       style={{
                         backgroundColor: hasSignature
                           ? `color-mix(in srgb, ${sigColor} 11%, var(--bg-surface))`
-                          : 'color-mix(in srgb, var(--bg-surface) 90%, transparent)',
-                        borderColor: hasSignature ? sigColor : 'var(--border-strong)',
+                          : choice.isCounterFeint
+                            ? 'color-mix(in srgb, var(--accent-emerald) 7%, var(--bg-surface))'
+                            : 'color-mix(in srgb, var(--bg-surface) 90%, transparent)',
+                        borderColor: hasSignature
+                          ? sigColor
+                          : choice.isCounterFeint
+                            ? 'color-mix(in srgb, var(--accent-emerald) 48%, var(--border-strong))'
+                            : 'var(--border-strong)',
                         boxShadow: hasSignature
                           ? `0 0 0 1px color-mix(in srgb, ${sigColor} 35%, transparent), 0 8px 20px color-mix(in srgb, ${sigColor} 16%, transparent)`
                           : undefined,
                       }}
                     >
-                      {hasSignature && (
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black tracking-wide"
-                            style={{
-                              backgroundColor: sigColor,
-                              color: '#1b1404',
-                            }}
-                          >
-                            <Sparkles className="w-3 h-3" />
-                            {isStage3 ? '化境专属' : '招牌专属'}
-                            {choice.signatureTraitName ? ` · ${choice.signatureTraitName}` : ''}
-                          </span>
+                      {(hasSignature || hasMindGameTag) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {hasSignature && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black tracking-wide"
+                              style={{
+                                backgroundColor: sigColor,
+                                color: '#1b1404',
+                              }}
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              {isStage3 ? '化境专属' : '招牌专属'}
+                              {choice.signatureTraitName ? ` · ${choice.signatureTraitName}` : ''}
+                            </span>
+                          )}
+                          {hasMindGameTag && (
+                            <span
+                              data-testid="choice-mind-game-tag"
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold border"
+                              style={{
+                                color: 'var(--text-primary)',
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: `color-mix(in srgb, ${mindGameColor} 52%, var(--border-subtle))`,
+                              }}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: mindGameColor }}
+                              />
+                              {choice.mindGameTag}
+                            </span>
+                          )}
                         </div>
                       )}
                       <div className="flex items-start justify-between gap-2">

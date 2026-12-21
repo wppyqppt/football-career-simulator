@@ -40,6 +40,12 @@ import {
 import { isSuspendedForCompetition } from './discipline';
 import { recordCareerMemory, summarizeCareerMemories } from './careerMemories';
 import { buildMatchContextClues, composeTacticalDebrief } from './tacticalClues';
+import {
+  buildCounterFeintChoice,
+  classifyChoicePattern,
+  evaluateMindGameModifier,
+  updateTacticalMemoryAfterChoice,
+} from './tacticalMindGames';
 
 export { buildMatchContextClues, composeTacticalDebrief };
 export type { TacticalClueParams, TacticalDebriefParams } from './tacticalClues';
@@ -1846,6 +1852,13 @@ function buildKeyMomentPrompt(
       params.manager.tacticalStyle,
       c.styleTag,
     );
+    const pattern = classifyChoicePattern(c.id, c.styleTag, group);
+    const mg = evaluateMindGameModifier(
+      liveState.tacticalMemory,
+      pattern,
+      minute,
+      Boolean(c.isCounterFeint),
+    );
     const p = clamp(
       baseProb +
         latePressure +
@@ -1854,6 +1867,7 @@ function buildKeyMomentPrompt(
         composureMod +
         bigMatchMod +
         counterMods.successProbDelta +
+        mg.probDelta +
         getWeakFootFactor(player, usesWeakFoot),
       0.16,
       0.9,
@@ -1862,6 +1876,10 @@ function buildKeyMomentPrompt(
       ...c,
       internalSuccessProb: round2(p),
       oddsLabel: probabilityToQualitativeOdds(p),
+      ...(mg.mindGameTag
+        ? { mindGameTag: mg.mindGameTag, mindGameTone: mg.mindGameTone }
+        : {}),
+      ...(c.isCounterFeint ? { isCounterFeint: true } : {}),
     };
   };
 
@@ -1885,6 +1903,18 @@ function buildKeyMomentPrompt(
     playerGoalsNow <= oppGoalsNow,
     makeChoice,
   );
+
+  const counterFeintChoice = buildCounterFeintChoice({
+    memory: liveState.tacticalMemory,
+    posGroup: group,
+    position: pos,
+    attr,
+    player,
+    oppDefNorm,
+    oppAttNorm,
+    makeChoice,
+  });
+  const counterFeintChoices = counterFeintChoice ? [counterFeintChoice] : [];
 
   if (pos === 'GK') {
     const scenarios = [
@@ -1910,6 +1940,7 @@ function buildKeyMomentPrompt(
       contextClues,
       choices: [
         ...signatureChoices,
+        ...counterFeintChoices,
         makeChoice(
           {
             id: 'rush_out',
@@ -2015,6 +2046,7 @@ function buildKeyMomentPrompt(
       contextClues,
       choices: [
         ...signatureChoices,
+        ...counterFeintChoices,
         makeChoice(
           {
             id: 'sliding_tackle',
@@ -2146,6 +2178,7 @@ function buildKeyMomentPrompt(
       contextClues,
       choices: [
         ...signatureChoices,
+        ...counterFeintChoices,
         makeChoice(
           {
             id: 'killer_through',
@@ -2275,6 +2308,7 @@ function buildKeyMomentPrompt(
     contextClues,
     choices: [
       ...signatureChoices,
+      ...counterFeintChoices,
       makeChoice(
         {
           id: 'curled_finesse',
@@ -3457,6 +3491,7 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
       manager,
       selectionStatus: liveState.selectionStatus,
       activeInstruction: liveState.activeInstruction,
+      tacticalMemory: liveState.tacticalMemory,
       extraTime: liveState.extraTimePlayed || undefined,
       penaltyShootout: liveState.penaltyShootout ?? undefined,
       winnerTeamId: liveState.winnerTeamId ?? undefined,
@@ -3562,6 +3597,7 @@ export function stepLiveMatch(liveState: LiveMatchState, params: LiveMatchParams
     manager,
     selectionStatus: liveState.selectionStatus,
     activeInstruction: liveState.activeInstruction,
+    tacticalMemory: liveState.tacticalMemory,
     extraTime: liveState.extraTimePlayed || undefined,
     penaltyShootout: liveState.penaltyShootout ?? undefined,
     winnerTeamId: liveState.winnerTeamId ?? undefined,
@@ -3890,6 +3926,18 @@ export function resolveKeyMomentChoice(
   const outcomeTag = `${prompt.minute}' ${choice.label} → ${success ? '成功' : '失手'}`;
   liveState.decisionOutcomes.push(outcomeTag);
 
+  if (prompt.id.startsWith('km_')) {
+    liveState.tacticalMemory = updateTacticalMemoryAfterChoice(liveState.tacticalMemory, {
+      minute: prompt.minute,
+      choiceId: choice.id,
+      styleTag: choice.styleTag,
+      posGroup: POSITION_META[player.position].group,
+      succeeded: success,
+      isCounterFeint: Boolean(choice.isCounterFeint),
+      opponentName: liveState.fixture.opponentName,
+    });
+  }
+
   // Deduplicate repeated key-moment commentary if the player chooses the same action multiple times
   if (liveState.events.some((e) => e.text === commentary)) {
     const altPool = success
@@ -3951,7 +3999,7 @@ export function resolveKeyMomentChoice(
 
 /**
  * Anti-cheat choice selector for auto-skip:
- * Strictly driven by player personality & AutoPlayStyle — NEVER reads internalSuccessProb!
+ * Strictly driven by player personality & AutoPlayStyle — NEVER reads internalSuccessProb or mindGameTag!
  */
 export function pickAutoPlayChoice(
   choices: KeyMomentChoice[],
@@ -3977,6 +4025,7 @@ export function pickAutoPlayChoice(
       ch.styleTag.includes('团队') ||
       ch.styleTag.includes('冷静');
     const isCreative =
+      ch.id.startsWith('feint_') ||
       ch.id.includes('killer') ||
       ch.id.includes('curled') ||
       ch.id.includes('beat_press') ||
@@ -4072,6 +4121,7 @@ export function buildMatchResultFromLiveState(
       manager: null,
       selectionStatus: liveState.selectionStatus,
       activeInstruction: liveState.activeInstruction,
+      tacticalMemory: liveState.tacticalMemory,
       extraTime: liveState.extraTimePlayed || undefined,
       penaltyShootout: liveState.penaltyShootout ?? undefined,
       winnerTeamId: liveState.winnerTeamId ?? undefined,

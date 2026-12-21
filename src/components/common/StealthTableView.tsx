@@ -55,6 +55,7 @@ import {
 } from '../../engine/careerMuseum';
 import { safeGet } from '../../engine/safeLookup';
 import { computeNetWage } from '../../engine/contractAndTransfer';
+import { getMindGameHudSummary } from '../../engine/tacticalMindGames';
 
 export interface StealthPendingAction {
   id: string;
@@ -474,6 +475,9 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
   const liveOppProfile = activeLiveMatch
     ? activeLiveMatch.opponentTacticalProfile ?? activeLiveMatch.fixture.opponentTacticalProfile
     : undefined;
+  const liveMindGameHud = activeLiveMatch
+    ? getMindGameHudSummary(activeLiveMatch.tacticalMemory, activeLiveMatch.minute)
+    : null;
 
   return (
     <div
@@ -641,6 +645,35 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
               </span>
             </div>
 
+            {liveMindGameHud && !activeLiveMatch.pendingPreMatchDilemma && (
+              <div
+                data-testid="stealth-mind-game-status"
+                className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11px] text-[var(--text-secondary)] break-words tabular-nums"
+              >
+                <span className="font-semibold text-[var(--text-primary)]">
+                  心理博弈：{liveMindGameHud.headline}
+                </span>
+                {' — '}
+                <span>{liveMindGameHud.detail}</span>
+                {(liveMindGameHud.feintsSucceeded > 0 || liveMindGameHud.timesReadByOpponent > 0) && (
+                  <span className="ml-1.5 font-medium text-[var(--text-primary)]">
+                    (
+                    {[
+                      liveMindGameHud.feintsSucceeded > 0
+                        ? `反制破局 ${liveMindGameHud.feintsSucceeded} 次`
+                        : '',
+                      liveMindGameHud.timesReadByOpponent > 0
+                        ? `被识破 ${liveMindGameHud.timesReadByOpponent} 次`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' / ')}
+                    )
+                  </span>
+                )}
+              </div>
+            )}
+
             {activeLiveMatch.pendingPreMatchDilemma && onDecidePreMatchMedical && (
               <div className="p-2.5 border-b border-[var(--border-subtle)] space-y-2 text-[11.5px]">
                 <div className="font-semibold">
@@ -696,6 +729,7 @@ export const StealthTableView: React.FC<StealthTableViewProps> = ({
                       onClick={() => onMakeLiveMatchChoice(ch.id)}
                     >
                       [{idx + 1}] {ch.label} [{ch.oddsLabel}]
+                      {ch.mindGameTag ? ` [${ch.mindGameTag}]` : ''}
                       {ch.signatureTraitStage === 3
                         ? ' [化境]'
                         : ch.signatureTraitStage === 2

@@ -10,6 +10,7 @@ import type {
   ManagerEntity,
   MatchFixture,
   MatchSelectionStatus,
+  MatchTacticalMemory,
   OpponentTacticalProfile,
   PlayerMatchStats,
   PlayerState,
@@ -20,6 +21,7 @@ import type {
 import { TACTICAL_STYLE_LABELS } from './constants';
 import { safeGet } from './safeLookup';
 import { TRAITS_MAP, canonicalizeTraitId } from '../data/rolesAndTraits';
+import { buildMindGameContextClue, buildMindGameDebriefSentence } from './tacticalMindGames';
 
 // ============================================================================
 // Public Parameter Interfaces
@@ -38,6 +40,7 @@ export interface TacticalClueParams {
     | 'extraTimePlayed'
     | 'playerStats'
     | 'selectionStatus'
+    | 'tacticalMemory'
   >;
   opponentTacticalProfile?: OpponentTacticalProfile | null;
   /** Club manager metadata — strictly ignored for international fixtures (#87). */
@@ -58,6 +61,7 @@ export interface TacticalDebriefParams {
   manager?: Pick<ManagerEntity, 'name' | 'tacticalStyle'> | null;
   selectionStatus?: MatchSelectionStatus;
   activeInstruction?: TacticalInstructionChoice | null;
+  tacticalMemory?: MatchTacticalMemory | null;
   extraTime?: boolean;
   penaltyShootout?: { homePen: number; awayPen: number } | null;
   winnerTeamId?: string | null;
@@ -222,6 +226,7 @@ export function buildMatchContextClues(params: TacticalClueParams): TacticalCont
   const { player, fixture, liveState, promptKind = 'moment' } = params;
   const isIntl = isInternationalFixture(fixture);
   const oppName = params.opponentName || fixture.opponentName;
+  const minute = liveState.minute ?? 0;
   const oppProfile: OpponentTacticalProfile =
     params.opponentTacticalProfile ??
     liveState.opponentTacticalProfile ??
@@ -254,6 +259,14 @@ export function buildMatchContextClues(params: TacticalClueParams): TacticalCont
       text: '你已身背黄牌，再次莽撞犯规将面临两黄变红的风险。',
       tone: 'crimson',
     });
+  }
+
+  // 2.5. Wave 11 in-match tactical mind-game clue (moment prompts only, strictly zero %)
+  if (promptKind === 'moment') {
+    const mindGameClue = buildMindGameContextClue(liveState.tacticalMemory, minute, oppName);
+    if (mindGameClue) {
+      pushClue(mindGameClue);
+    }
   }
 
   // 3. Opponent tactical profile (always truthful & actionable, safe against malformed persisted values)
@@ -301,7 +314,6 @@ export function buildMatchContextClues(params: TacticalClueParams): TacticalCont
   const playerGoals = fixture.isHome ? liveState.homeScore : liveState.awayScore;
   const oppGoals = fixture.isHome ? liveState.awayScore : liveState.homeScore;
   const diff = playerGoals - oppGoals;
-  const minute = liveState.minute ?? 0;
 
   if (liveState.extraTimePlayed || minute > 90) {
     pushClue({
@@ -489,10 +501,12 @@ export function composeTacticalDebrief(params: TacticalDebriefParams): string {
   const debriefInstMeta = getSafeInstructionMeta(activeInstruction);
   const instNote = debriefInstMeta ? `并执行${debriefInstMeta.debriefLabel}` : '';
   const ratingText = `评分 ${playerStats.rating.toFixed(1)}`;
+  const mindGameClause = buildMindGameDebriefSentence(params.tacticalMemory, oppName);
+  const mindGameSuffix = mindGameClause ?? '';
 
   if (isIntl) {
     const intlPrefix = `国家队${fixture.competitionName}${fixture.roundName}对阵${oppName}`;
-    return `${intlPrefix}，你${durationLabel}${instNote}，${contribText}，${ratingText}，球队最终以 ${outcomePhrase}。`;
+    return `${intlPrefix}，你${durationLabel}${instNote}，${contribText}，${ratingText}，球队最终以 ${outcomePhrase}。${mindGameSuffix}`;
   }
 
   const tacticPart = oppProfileLabel
@@ -500,5 +514,5 @@ export function composeTacticalDebrief(params: TacticalDebriefParams): string {
     : `面对${oppName}`;
   const stylePart = clubStyleLabel ? `你在${clubStyleLabel}部署下` : '你';
 
-  return `${tacticPart}，${stylePart}${durationLabel}${instNote}，${contribText}，${ratingText}，随队以 ${outcomePhrase}。`;
+  return `${tacticPart}，${stylePart}${durationLabel}${instNote}，${contribText}，${ratingText}，随队以 ${outcomePhrase}。${mindGameSuffix}`;
 }
